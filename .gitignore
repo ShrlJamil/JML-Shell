@@ -11,3 +11,8 @@ build/
 
 # Local notes
 *.local.md
+
+
+# Added by cargo
+
+/target
