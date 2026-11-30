@@ -1,0 +1,122 @@
+//! Hyprland IPC: window queries and the event stream.
+//!
+//! Talks to Hyprland's own sockets under $XDG_RUNTIME_DIR/hypr/<sig>/:
+//! `.socket.sock` answers one-shot requests (we ask for `j/clients`),
+//! `.socket2.sock` streams compositor events. No polling anywhere:
+//! the bar only re-reads the window list when an event says it changed.
+
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Workspace {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Client {
+    pub address: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub mapped: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    pub workspace: Workspace,
+    #[serde(default, rename = "focusHistoryID")]
+    pub focus_history: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum HyprEvent {
+    /// The window list may have changed; re-query it.
+    WindowsChanged,
+    /// A different window became active (address, e.g. "0x55cc...").
+    ActiveChanged(String),
+}
+
+fn hypr_dir() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let base = PathBuf::from(runtime).join("hypr");
+    if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let dir = base.join(sig);
+        if dir.join(".socket2.sock").exists() {
+            return Some(dir);
+        }
+    }
+    // Fallback: the single instance directory that holds the event socket.
+    let entries = std::fs::read_dir(&base).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if dir.join(".socket2.sock").exists() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+fn request(command: &str) -> Option<String> {
+    let dir = hypr_dir()?;
+    let mut stream = UnixStream::connect(dir.join(".socket.sock")).ok()?;
+    stream.write_all(command.as_bytes()).ok()?;
+    stream.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut out = String::new();
+    stream.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// All currently mapped windows, as Hyprland reports them.
+pub fn query_clients() -> Vec<Client> {
+    request("j/clients")
+        .and_then(|text| serde_json::from_str::<Vec<Client>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.mapped && !c.hidden && !c.class.is_empty())
+        .collect()
+}
+
+/// Focus one window by address ("0x..."). Uses the Lua dispatcher form,
+/// which is the form this Hyprland build accepts.
+pub fn focus_window(address: &str) {
+    let expr = format!("hl.dsp.focus({{ window = 'address:{address}' }})");
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", &expr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Stream compositor events forever, forwarding them into `tx`.
+/// Reconnects after a pause if the socket drops (e.g. Hyprland restart).
+pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {
+    loop {
+        if let Some(dir) = hypr_dir() {
+            if let Ok(stream) = UnixStream::connect(dir.join(".socket2.sock")) {
+                let reader = BufReader::new(stream);
+                for line in reader.lines() {
+                    let Ok(line) = line else { break };
+                    let event = if line.starts_with("activewindowv2>>") {
+                        let addr = line["activewindowv2>>".len()..].trim().to_string();
+                        HyprEvent::ActiveChanged(addr)
+                    } else if line.starts_with("openwindow>>")
+                        || line.starts_with("closewindow>>")
+                        || line.starts_with("movewindow>>")
+                        || line.starts_with("windowtitle>>")
+                    {
+                        HyprEvent::WindowsChanged
+                    } else {
+                        continue;
+                    };
+                    if tx.send_blocking(event).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
