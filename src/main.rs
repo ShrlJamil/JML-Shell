@@ -32,6 +32,8 @@ const SHELL_CSS: &str = "
 window.cc-window { background: transparent; }
 .flat-btn { background: rgba(255,255,255,0.06); border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
+.flat-btn.cc-open { background: rgba(110,150,210,0.40); }
+.flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
 .cc-panel { background-color: #26282c; border-radius: 18px; padding: 16px; }
 .cc-title { font-size: 15px; font-weight: bold; }
 .cc-tile { background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 12px; padding: 10px 6px; }
@@ -118,7 +120,7 @@ fn build_shell(app: &Application) {
     let cc_window = cc.window.clone();
     let cc_refresh = cc.refresh.clone();
     let cluster_refresh = cluster.refresh.clone();
-    cc_button.connect_clicked(move |_| {
+    cc_button.connect_clicked(move |btn| {
         let show = !cc_window.is_visible();
         if show {
             cc_refresh();
@@ -127,6 +129,12 @@ fn build_shell(app: &Application) {
             cluster_refresh();
         }
         cc_window.set_visible(show);
+        // The pill carries an active background while its panel is open.
+        if show {
+            btn.add_css_class("cc-open");
+        } else {
+            btn.remove_css_class("cc-open");
+        }
     });
 
     // Radios and volume also change outside the panel (volume keys,
