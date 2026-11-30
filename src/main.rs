@@ -30,8 +30,8 @@ const SIDEBAR_WIDTH: i32 = 52;
 
 const SHELL_CSS: &str = "
 window.cc-window { background: transparent; }
-.flat-btn { background: transparent; border: none; box-shadow: none; padding: 6px 0; border-radius: 12px; }
-.flat-btn:hover { background: rgba(255,255,255,0.08); }
+.flat-btn { background: rgba(255,255,255,0.06); border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
+.flat-btn:hover { background: rgba(255,255,255,0.12); }
 .cc-panel { background-color: #26282c; border-radius: 18px; padding: 16px; }
 .cc-title { font-size: 15px; font-weight: bold; }
 .cc-tile { background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 12px; padding: 10px 6px; }
@@ -151,6 +151,8 @@ fn build_shell(app: &Application) {
     });
 
     cc_button.set_halign(gtk4::Align::Fill);
+    cc_button.set_margin_start(4);
+    cc_button.set_margin_end(4);
 
     let system_zone = GtkBox::new(Orientation::Vertical, 6);
     system_zone.append(&cc_button);
