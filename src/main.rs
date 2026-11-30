@@ -30,7 +30,7 @@ const SIDEBAR_WIDTH: i32 = 52;
 
 const SHELL_CSS: &str = "
 window.cc-window { background: transparent; }
-.flat-btn { background: rgba(255,255,255,0.06); border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
+.flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
 .flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
