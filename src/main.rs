@@ -159,8 +159,8 @@ fn build_shell(app: &Application) {
     });
 
     cc_button.set_halign(gtk4::Align::Fill);
-    cc_button.set_margin_start(4);
-    cc_button.set_margin_end(4);
+    cc_button.set_margin_start(11);
+    cc_button.set_margin_end(11);
 
     let system_zone = GtkBox::new(Orientation::Vertical, 6);
     system_zone.append(&cc_button);
