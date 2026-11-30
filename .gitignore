@@ -1,0 +1,13 @@
+# Build output
+/target/
+build/
+*.o
+*.so
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Local notes
+*.local.md
