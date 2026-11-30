@@ -16,8 +16,8 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, CenterBox, Image, Label, Orientation,
-    ToggleButton,
+    Application, ApplicationWindow, Box as GtkBox, CenterBox, CssProvider, Image, Label,
+    Orientation, ToggleButton,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use hypr::{Client, HyprEvent};
@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 const APP_ID: &str = "dev.sahruljamil.JMLShell";
-const BAR_HEIGHT: i32 = 44;
-const ICON_SIZE: i32 = 24;
+const SIDEBAR_WIDTH: i32 = 52;
+const ICON_SIZE: i32 = 28;
 
 #[derive(Default)]
 struct State {
@@ -46,19 +46,34 @@ fn main() {
     app.run();
 }
 
+const TASK_CSS: &str = "
+.task-button { background: transparent; border: none; box-shadow: none; outline: none; padding: 3px; }
+.task-button:hover, .task-button:checked, .task-button:active { background: transparent; }
+";
+
 fn build_bar(app: &Application) {
+    let provider = CssProvider::new();
+    provider.load_from_data(TASK_CSS);
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
     let window = ApplicationWindow::builder()
         .application(app)
         .title("JML Shell")
         .build();
 
     window.init_layer_shell();
-    window.set_namespace(Some("jml-shell-bar"));
+    window.set_namespace(Some("jml-shell-sidebar"));
     window.set_layer(Layer::Top);
     window.set_anchor(Edge::Left, true);
-    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Top, true);
     window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Top, false);
+    window.set_anchor(Edge::Right, false);
     window.auto_exclusive_zone_enable();
 
     let state = Rc::new(RefCell::new(State {
@@ -71,7 +86,7 @@ fn build_bar(app: &Application) {
     menu_box.append(&Label::new(Some("JML")));
 
     // Centre: the task area.
-    let tasks = GtkBox::new(Orientation::Horizontal, 4);
+    let tasks = GtkBox::new(Orientation::Vertical, 4);
 
     // Right: clock.
     let clock = Label::new(None);
@@ -85,13 +100,19 @@ fn build_bar(app: &Application) {
         None => glib::ControlFlow::Break,
     });
 
+    clock.set_justify(gtk4::Justification::Center);
+    clock.set_halign(gtk4::Align::Center);
+    menu_box.set_halign(gtk4::Align::Center);
+    tasks.set_halign(gtk4::Align::Center);
+
     let bar = CenterBox::new();
+    bar.set_orientation(Orientation::Vertical);
     bar.set_start_widget(Some(&menu_box));
     bar.set_center_widget(Some(&tasks));
     bar.set_end_widget(Some(&clock));
-    bar.set_margin_start(12);
-    bar.set_margin_end(12);
-    bar.set_height_request(BAR_HEIGHT);
+    bar.set_margin_top(12);
+    bar.set_margin_bottom(12);
+    bar.set_width_request(SIDEBAR_WIDTH);
 
     window.set_child(Some(&bar));
     window.present();
@@ -156,6 +177,7 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox) {
             .unwrap_or_else(|| class.clone());
 
         let button = ToggleButton::new();
+        button.add_css_class("task-button");
         button.set_child(Some(&icon_for_class(&theme, &st.icons, class)));
         button.set_tooltip_text(Some(&tooltip));
         button.set_active(is_active);
@@ -223,6 +245,6 @@ fn collect_app_icons() -> HashMap<String, gio::Icon> {
 
 fn update_clock(label: &Label) {
     let now = glib::DateTime::now_local().expect("local time");
-    let text = now.format("%H:%M").expect("format clock");
+    let text = now.format("%H\n%M").expect("format clock");
     label.set_text(&text);
 }
