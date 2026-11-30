@@ -6,8 +6,12 @@
 // panel: Wi-Fi, Bluetooth and Dark Mode tiles and the Brightness and
 // Sound sliders are wired to the same system tools the QML services
 // used; the Night Light, Power Profile and Caffeine tiles are visual
-// placeholders for now. Its trigger icon is the Quickshell project's
-// own controls-symbolic.svg, kept under assets/.
+// placeholders for now. The panel's trigger is a port of the
+// Quickshell StatusCluster: Wi-Fi, Bluetooth and volume glyphs stacked
+// in one button, each following live system state. The Bluetooth and
+// volume glyphs are the Quickshell project's own svgrepo assets under
+// assets/ (black silhouettes there, tinted light here, the way the
+// QML ColorOverlay recoloured them); Wi-Fi uses icon-theme names.
 
 use gtk4::gdk;
 use gtk4::glib;
@@ -104,18 +108,33 @@ fn build_shell(app: &Application) {
     menu_box.set_halign(gtk4::Align::Center);
     menu_box.append(&Label::new(Some("JML")));
 
+    let cluster = build_status_cluster();
+    (cluster.refresh)();
+
     let cc_button = Button::new();
     cc_button.add_css_class("flat-btn");
-    cc_button.set_child(Some(&trigger_icon()));
+    cc_button.set_child(Some(&cluster.widget));
     cc_button.set_tooltip_text(Some("Control Center"));
     let cc_window = cc.window.clone();
     let cc_refresh = cc.refresh.clone();
+    let cluster_refresh = cluster.refresh.clone();
     cc_button.connect_clicked(move |_| {
         let show = !cc_window.is_visible();
         if show {
             cc_refresh();
+        } else {
+            // The panel may have changed radio or volume state.
+            cluster_refresh();
         }
         cc_window.set_visible(show);
+    });
+
+    // Radios and volume also change outside the panel (volume keys,
+    // network drops); a slow timer keeps the glyphs honest.
+    let timer_refresh = cluster.refresh.clone();
+    glib::timeout_add_seconds_local(10, move || {
+        timer_refresh();
+        glib::ControlFlow::Continue
     });
 
     let clock = Label::new(None);
@@ -148,26 +167,172 @@ fn build_shell(app: &Application) {
     window.present();
 }
 
-/// The Quickshell controls icon as the Control Center trigger.
-fn trigger_icon() -> Image {
-    let bytes = glib::Bytes::from_static(include_bytes!("../assets/controls-symbolic.svg"));
-    let stream = gtk4::gio::MemoryInputStream::from_bytes(&bytes);
+/// One tinted glyph texture from the bundled Quickshell assets.
+fn asset_texture(name: &str) -> Option<gdk::Texture> {
+    let bytes: &[u8] = match name {
+        "bluetooth-off" => include_bytes!("../assets/bluetooth-off-svgrepo-com.svg"),
+        "bluetooth-on" => include_bytes!("../assets/bluetooth-on-svgrepo-com.svg"),
+        "bluetooth-signal" => include_bytes!("../assets/bluetooth-signal-svgrepo-com.svg"),
+        "bluetooth-connect" => include_bytes!("../assets/bluetooth-connect-svgrepo-com.svg"),
+        "volume-off" => include_bytes!("../assets/volume-off-svgrepo-com.svg"),
+        "volume-low" => include_bytes!("../assets/volume-low-svgrepo-com.svg"),
+        "volume-medium" => include_bytes!("../assets/volume-medium-svgrepo-com.svg"),
+        "volume-high" => include_bytes!("../assets/volume-high-svgrepo-com.svg"),
+        _ => return None,
+    };
+    let stream = gtk4::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(bytes));
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,
         64,
         64,
         true,
         Option::<&gtk4::gio::Cancellable>::None,
-    );
-    match pixbuf {
-        Ok(pixbuf) => {
-            let texture = gdk::Texture::for_pixbuf(&pixbuf);
-            let image = Image::from_paintable(Some(&texture));
-            image.set_pixel_size(22);
-            image
+    )
+    .ok()?;
+    let pixbuf = if pixbuf.has_alpha() {
+        pixbuf
+    } else {
+        pixbuf.add_alpha(false, 0, 0, 0).ok()?
+    };
+    // The svgrepo glyphs are black silhouettes; the QML shell tinted
+    // them with a ColorOverlay, here the tint is baked into the pixels.
+    let width = pixbuf.width();
+    let height = pixbuf.height();
+    let channels = pixbuf.n_channels() as usize;
+    let rowstride = pixbuf.rowstride() as usize;
+    // Safety: the pixbuf outlives the slice, which is only read.
+    let src = unsafe { pixbuf.pixels() };
+    let mut out = vec![0u8; rowstride * height as usize];
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let i = y * rowstride + x * channels;
+            out[i] = 237;
+            out[i + 1] = 237;
+            out[i + 2] = 237;
+            out[i + 3] = src[i + 3];
         }
-        Err(_) => Image::from_icon_name("preferences-system-symbolic"),
     }
+    let processed = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(out),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        width,
+        height,
+        rowstride as i32,
+    );
+    Some(gdk::Texture::for_pixbuf(&processed))
+}
+
+struct StatusCluster {
+    widget: GtkBox,
+    refresh: Rc<dyn Fn()>,
+}
+
+/// The Control Center trigger: Wi-Fi, Bluetooth and volume glyphs
+/// stacked vertically (the sidebar's translation of the Quickshell
+/// bar's horizontal status cluster), each following live state.
+fn build_status_cluster() -> StatusCluster {
+    let widget = GtkBox::new(Orientation::Vertical, 3);
+    widget.set_halign(gtk4::Align::Center);
+
+    let wifi = Image::from_icon_name("network-wireless-symbolic");
+    wifi.set_pixel_size(15);
+    let bluetooth = Image::new();
+    bluetooth.set_pixel_size(15);
+    let volume = Image::new();
+    volume.set_pixel_size(15);
+    widget.append(&wifi);
+    widget.append(&bluetooth);
+    widget.append(&volume);
+
+    let textures: std::collections::HashMap<&'static str, gdk::Texture> = [
+        "bluetooth-off",
+        "bluetooth-on",
+        "bluetooth-signal",
+        "volume-off",
+        "volume-low",
+        "volume-medium",
+        "volume-high",
+    ]
+    .iter()
+    .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
+    .collect();
+
+    let refresh: Rc<dyn Fn()> = Rc::new(move || {
+        // Wi-Fi: theme glyph by radio, connection and signal level,
+        // dimmed while the radio is off, as in the QML cluster.
+        let radio_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
+        if !radio_on {
+            wifi.set_icon_name(Some("network-wireless-disabled-symbolic"));
+            wifi.set_opacity(0.45);
+        } else {
+            wifi.set_opacity(1.0);
+            let signal = cmd_out(
+                "nmcli",
+                &["-t", "-f", "IN-USE,SIGNAL", "device", "wifi", "list", "--rescan", "no"],
+            )
+            .and_then(|out| {
+                out.lines()
+                    .find(|line| line.starts_with('*'))
+                    .and_then(|line| line.split(':').nth(1).and_then(|s| s.parse::<i32>().ok()))
+            });
+            let glyph = match signal {
+                None => "network-wireless-offline-symbolic",
+                Some(s) if s >= 75 => "network-wireless-signal-excellent-symbolic",
+                Some(s) if s >= 50 => "network-wireless-signal-good-symbolic",
+                Some(s) if s >= 25 => "network-wireless-signal-ok-symbolic",
+                Some(s) if s > 0 => "network-wireless-signal-weak-symbolic",
+                Some(_) => "network-wireless-signal-none-symbolic",
+            };
+            wifi.set_icon_name(Some(glyph));
+        }
+
+        // Bluetooth: the glyph itself carries the state.
+        let powered = cmd_out("bluetoothctl", &["show"])
+            .map(|out| out.contains("Powered: yes"))
+            .unwrap_or(false);
+        let bt_name = if !powered {
+            "bluetooth-off"
+        } else if cmd_out("bluetoothctl", &["devices", "Connected"])
+            .map(|out| !out.is_empty())
+            .unwrap_or(false)
+        {
+            "bluetooth-signal"
+        } else {
+            "bluetooth-on"
+        };
+        if let Some(texture) = textures.get(bt_name) {
+            bluetooth.set_paintable(Some(texture));
+        }
+
+        // Volume: level bands and mute, as in the QML cluster.
+        let vol_name = match cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+            Some(out) => {
+                let level = out
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let pct = (level * 100.0) as i32;
+                if out.contains("MUTED") || pct <= 0 {
+                    "volume-off"
+                } else if pct < 34 {
+                    "volume-low"
+                } else if pct < 67 {
+                    "volume-medium"
+                } else {
+                    "volume-high"
+                }
+            }
+            None => "volume-off",
+        };
+        if let Some(texture) = textures.get(vol_name) {
+            volume.set_paintable(Some(texture));
+        }
+    });
+
+    StatusCluster { widget, refresh }
 }
 
 struct ControlCenter {
