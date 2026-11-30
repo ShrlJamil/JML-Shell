@@ -17,8 +17,8 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider, Grid, Image,
-    Label, Orientation, Scale, ToggleButton,
+    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Grid, Image, Label,
+    Orientation, Scale, ToggleButton,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use std::cell::Cell;
@@ -30,8 +30,8 @@ const SIDEBAR_WIDTH: i32 = 52;
 
 const SHELL_CSS: &str = "
 window.cc-window { background: transparent; }
-.flat-btn { background: transparent; border: none; box-shadow: none; padding: 4px; }
-.flat-btn:hover { background: rgba(255,255,255,0.08); border-radius: 8px; }
+.flat-btn { background: transparent; border: none; box-shadow: none; padding: 6px 0; border-radius: 12px; }
+.flat-btn:hover { background: rgba(255,255,255,0.08); }
 .cc-panel { background-color: #26282c; border-radius: 18px; padding: 16px; }
 .cc-title { font-size: 15px; font-weight: bold; }
 .cc-tile { background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 12px; padding: 10px 6px; }
@@ -150,15 +150,19 @@ fn build_shell(app: &Application) {
         None => glib::ControlFlow::Break,
     });
 
+    cc_button.set_halign(gtk4::Align::Fill);
+
     let system_zone = GtkBox::new(Orientation::Vertical, 6);
-    system_zone.set_halign(gtk4::Align::Center);
     system_zone.append(&cc_button);
     system_zone.append(&clock);
 
-    let bar = CenterBox::new();
-    bar.set_orientation(Orientation::Vertical);
-    bar.set_start_widget(Some(&menu_box));
-    bar.set_end_widget(Some(&system_zone));
+    let spacer = GtkBox::new(Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+
+    let bar = GtkBox::new(Orientation::Vertical, 0);
+    bar.append(&menu_box);
+    bar.append(&spacer);
+    bar.append(&system_zone);
     bar.set_margin_top(12);
     bar.set_margin_bottom(12);
     bar.set_width_request(SIDEBAR_WIDTH);
@@ -233,15 +237,15 @@ struct StatusCluster {
 /// stacked vertically (the sidebar's translation of the Quickshell
 /// bar's horizontal status cluster), each following live state.
 fn build_status_cluster() -> StatusCluster {
-    let widget = GtkBox::new(Orientation::Vertical, 3);
+    let widget = GtkBox::new(Orientation::Vertical, 6);
     widget.set_halign(gtk4::Align::Center);
 
     let wifi = Image::from_icon_name("network-wireless-symbolic");
-    wifi.set_pixel_size(15);
+    wifi.set_pixel_size(18);
     let bluetooth = Image::new();
-    bluetooth.set_pixel_size(15);
+    bluetooth.set_pixel_size(18);
     let volume = Image::new();
-    volume.set_pixel_size(15);
+    volume.set_pixel_size(18);
     widget.append(&wifi);
     widget.append(&bluetooth);
     widget.append(&volume);
