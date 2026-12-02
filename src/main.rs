@@ -1011,15 +1011,29 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
         tasks.append(&button);
     }
 
-    // The top bar shows the active window's class, nothing else.
+    // The top bar shows the active window's class with its
+    // first letter capitalised, and "Desktop" when no window
+    // is active.
     let st = state.borrow();
     let title_text = st
         .clients
         .iter()
         .find(|c| c.address == st.active_address)
-        .map(|c| c.class.clone())
-        .unwrap_or_default();
+        .map(|c| capitalize_first(&c.class))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Desktop".to_string());
     title.set_text(&title_text);
+}
+
+/// "kitty" -> "Kitty"; leaves the rest of the string untouched.
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => {
+            first.to_uppercase().collect::<String>() + chars.as_str()
+        }
+        None => String::new(),
+    }
 }
 
 /// The icon for one task button: the app's own icon with its
