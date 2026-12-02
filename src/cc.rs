@@ -924,6 +924,10 @@ struct Ui {
     bt_sig: RefCell<String>,
     audio_sig: RefCell<String>,
     pp_sig: RefCell<String>,
+    /// The notification server's session-bus connection (kept
+    /// alive for the shell's lifetime) and its list renderer.
+    notif_conn: Rc<RefCell<Option<gtk4::gio::DBusConnection>>>,
+    render_notifs: Rc<dyn Fn()>,
 }
 
 fn hoverable(widget: &impl IsA<gtk4::Widget>) {
@@ -1907,6 +1911,7 @@ fn show_pager_page(ui: &Rc<Ui>, page: &str) {
 }
 
 fn refresh_full(ui: &Rc<Ui>) {
+    (ui.render_notifs)();
     show_pager_page(ui, "cc");
     refresh_basics(&mut ui.sys.borrow_mut());
     apply_theme(ui);
@@ -2261,6 +2266,313 @@ pub(crate) mod rounded_clip {
     }
 }
 
+
+// ---------------------------------------------------------------------
+// Notification server: org.freedesktop.Notifications on the session
+// bus (gio D-Bus, dispatched on the GTK main context). Notifications
+// land in a bounded store (50; image payloads are never kept, only
+// the icon name/path) that the panel's second page renders. Closed
+// reasons follow the spec: 1 expired, 2 dismissed, 3 closed by call.
+// ---------------------------------------------------------------------
+
+const NOTIF_XML: &str = r#"<node>
+  <interface name="org.freedesktop.Notifications">
+    <method name="GetCapabilities">
+      <arg type="as" direction="out"/>
+    </method>
+    <method name="Notify">
+      <arg type="s" direction="in"/><arg type="u" direction="in"/>
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+      <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+      <arg type="u" direction="out"/>
+    </method>
+    <method name="CloseNotification">
+      <arg type="u" direction="in"/>
+    </method>
+    <method name="GetServerInformation">
+      <arg type="s" direction="out"/><arg type="s" direction="out"/>
+      <arg type="s" direction="out"/><arg type="s" direction="out"/>
+    </method>
+    <signal name="NotificationClosed">
+      <arg type="u"/><arg type="u"/>
+    </signal>
+    <signal name="ActionInvoked">
+      <arg type="u"/><arg type="s"/>
+    </signal>
+  </interface>
+</node>"#;
+
+const NOTIF_PATH: &str = "/org/freedesktop/Notifications";
+const NOTIF_IFACE: &str = "org.freedesktop.Notifications";
+const MAX_NOTIFS: usize = 50;
+
+#[derive(Clone)]
+struct Notif {
+    id: u32,
+    app_name: String,
+    app_icon: String,
+    summary: String,
+    body: String,
+    actions: Vec<(String, String)>,
+    received: std::time::SystemTime,
+}
+
+type NotifStore = Rc<RefCell<Vec<Notif>>>;
+type NotifConn = Rc<RefCell<Option<gtk4::gio::DBusConnection>>>;
+
+fn emit_notif_closed(conn: &NotifConn, id: u32, reason: u32) {
+    if let Some(c) = conn.borrow().as_ref() {
+        let _ = c.emit_signal(
+            None,
+            NOTIF_PATH,
+            NOTIF_IFACE,
+            "NotificationClosed",
+            Some(&(id, reason).to_variant()),
+        );
+    }
+}
+
+fn emit_action_invoked(conn: &NotifConn, id: u32, key: &str) {
+    if let Some(c) = conn.borrow().as_ref() {
+        let _ = c.emit_signal(
+            None,
+            NOTIF_PATH,
+            NOTIF_IFACE,
+            "ActionInvoked",
+            Some(&(id, key.to_string()).to_variant()),
+        );
+    }
+}
+
+/// Remove one notification from the store; true when it existed.
+fn notif_remove(store: &NotifStore, id: u32) -> bool {
+    let mut list = store.borrow_mut();
+    let before = list.len();
+    list.retain(|n| n.id != id);
+    list.len() != before
+}
+
+fn rel_time(at: std::time::SystemTime) -> String {
+    let secs = at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+    if secs < 60 {
+        "now".to_string()
+    } else if secs < 3600 {
+        format!("{} min", secs / 60)
+    } else if secs < 86400 {
+        format!("{} hr", secs / 3600)
+    } else {
+        format!("{} d", secs / 86400)
+    }
+}
+
+/// Own org.freedesktop.Notifications and serve it. The connection
+/// is shared with the panel (close buttons emit signals on it).
+/// Fills `conn_out` once the name is ours; a no-op if another
+/// daemon already holds the name.
+fn start_notification_server(store: NotifStore, changed: Rc<dyn Fn()>, conn_out: NotifConn) {
+    use gtk4::gio;
+    use gtk4::glib;
+    let connection = match gio::bus_get_sync(
+        gio::BusType::Session,
+        Option::<&gio::Cancellable>::None,
+    ) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let node = match gio::DBusNodeInfo::for_xml(NOTIF_XML) {
+        Ok(n) => n,
+        Err(_) => return,
+    };
+    let Some(interface) = node.lookup_interface(NOTIF_IFACE) else {
+        return;
+    };
+    let next_id = Rc::new(Cell::new(1u32));
+    let conn_slot = conn_out.clone();
+    let registered = connection
+        .register_object(NOTIF_PATH, &interface)
+        .method_call(
+            move |_conn: gio::DBusConnection,
+                  _sender: Option<&str>,
+                  _path: &str,
+                  _iface: Option<&str>,
+                  method: &str,
+                  params: glib::Variant,
+                  invocation: gio::DBusMethodInvocation| {
+            match method {
+                "GetCapabilities" => {
+                    let caps: Vec<String> = ["actions", "body", "icon-static", "persistence"]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect();
+                    invocation.return_value(Some(&(caps,).to_variant()));
+                }
+                "GetServerInformation" => {
+                    invocation.return_value(Some(&(
+                        "JML Shell".to_string(),
+                        "Sahrul Jamil".to_string(),
+                        env!("CARGO_PKG_VERSION").to_string(),
+                        "1.2".to_string(),
+                    )
+                        .to_variant()));
+                }
+                "Notify" => {
+                    if params.type_().as_str() != "(susssasa{sv}i)" {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.InvalidArgs",
+                            "Notify called with unexpected argument types",
+                        );
+                        return;
+                    }
+                    let Some((app_name, replaces_id, app_icon, summary, body, action_list, hints, expire_timeout)) =
+                        params.get::<(
+                            String,
+                            u32,
+                            String,
+                            String,
+                            String,
+                            Vec<String>,
+                            std::collections::HashMap<String, glib::Variant>,
+                            i32,
+                        )>()
+                    else {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.InvalidArgs",
+                            "Notify arguments could not be read",
+                        );
+                        return;
+                    };
+                    let mut actions: Vec<(String, String)> = Vec::new();
+                    let mut it = action_list.iter();
+                    while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                        actions.push((k.clone(), v.clone()));
+                    }
+                    let app_name = if app_name.is_empty() {
+                        hints
+                            .get("desktop-entry")
+                            .and_then(|v| v.get::<String>())
+                            .unwrap_or_else(|| "Notification".to_string())
+                    } else {
+                        app_name
+                    };
+                    let id = {
+                        let mut list = store.borrow_mut();
+                        if replaces_id != 0 {
+                            if let Some(existing) =
+                                list.iter_mut().find(|n| n.id == replaces_id)
+                            {
+                                existing.app_name = app_name.clone();
+                                existing.app_icon = app_icon.clone();
+                                existing.summary = summary.clone();
+                                existing.body = body.clone();
+                                existing.actions = actions.clone();
+                                existing.received = std::time::SystemTime::now();
+                                replaces_id
+                            } else {
+                                let id = replaces_id;
+                                next_id.set(next_id.get().max(id + 1));
+                                list.push(Notif {
+                                    id,
+                                    app_name: app_name.clone(),
+                                    app_icon: app_icon.clone(),
+                                    summary: summary.clone(),
+                                    body: body.clone(),
+                                    actions: actions.clone(),
+                                    received: std::time::SystemTime::now(),
+                                });
+                                id
+                            }
+                        } else {
+                            let id = next_id.get();
+                            next_id.set(id + 1);
+                            list.push(Notif {
+                                id,
+                                app_name: app_name.clone(),
+                                app_icon: app_icon.clone(),
+                                summary: summary.clone(),
+                                body: body.clone(),
+                                actions: actions.clone(),
+                                received: std::time::SystemTime::now(),
+                            });
+                            id
+                        }
+                    };
+                    {
+                        let mut list = store.borrow_mut();
+                        while list.len() > MAX_NOTIFS {
+                            list.remove(0);
+                        }
+                    }
+                    changed();
+                    if expire_timeout > 0 {
+                        let store_t = store.clone();
+                        let changed_t = changed.clone();
+                        let conn_t = conn_slot.clone();
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(expire_timeout as u64),
+                            move || {
+                                if notif_remove(&store_t, id) {
+                                    emit_notif_closed(&conn_t, id, 1);
+                                    changed_t();
+                                }
+                            },
+                        );
+                    }
+                    invocation.return_value(Some(&(id,).to_variant()));
+                }
+                "CloseNotification" => {
+                    let Some((id,)) = params.get::<(u32,)>() else {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.InvalidArgs",
+                            "CloseNotification needs a notification id",
+                        );
+                        return;
+                    };
+                    if notif_remove(&store, id) {
+                        emit_notif_closed(&conn_slot, id, 3);
+                        changed();
+                        invocation.return_value(None);
+                    } else {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.Notifications.Error.InvalidId",
+                            "Unknown notification id",
+                        );
+                    }
+                }
+                _ => {
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.UnknownMethod",
+                        "Unknown notification method",
+                    );
+                }
+            }
+            },
+        )
+        .build();
+    if registered.is_err() {
+        return;
+    }
+    let reply = connection.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "RequestName",
+        Some(&("org.freedesktop.Notifications".to_string(), 0u32).to_variant()),
+        Some(glib::VariantTy::new("(u)").unwrap()),
+        gio::DBusCallFlags::NONE,
+        -1,
+        Option::<&gio::Cancellable>::None,
+    );
+    match reply {
+        Ok(v) => {
+            if v.get::<(u32,)>() == Some((1,)) {
+                *conn_out.borrow_mut() = Some(connection);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
 pub fn build_control_center(app: &Application) -> ControlCenter {
     // The Power page's hold-to-confirm uses the long-press gesture;
     // qs holds for 1000 ms.
@@ -2440,11 +2752,12 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     }
     stack.add_named(&power_page, Some("power"));
 
-    // ---------- notifications page: LAYOUT DRAFT, no service yet ----
+    // ---------- notifications page: the server's store, rendered ----
     // The panel's second top-level page, sitting to the LEFT of the
-    // Control Center page: a rightward swipe (or the left dot, or
-    // the bar's bell button) brings it in. Sample cards with
-    // local-only close/clear until the notification server exists.
+    // Control Center page: a rightward swipe (or the left dot)
+    // brings it in. Cards render the notification server's store,
+    // newest first; closing a card dismisses (reason 2), Clear all
+    // dismisses everything, and action buttons invoke for real.
     let notif_page = GtkBox::new(Orientation::Vertical, 0);
     let notif_header = GtkBox::new(Orientation::Horizontal, 0);
     notif_header.set_margin_start(14);
@@ -2454,7 +2767,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     notif_title.add_css_class("qs-ptitle");
     notif_title.set_valign(gtk4::Align::Center);
     notif_header.append(&notif_title);
-    let notif_count = Label::new(Some("3"));
+    let notif_count = Label::new(Some("0"));
     notif_count.add_css_class("qs-hint");
     notif_count.set_margin_start(8);
     notif_count.set_valign(gtk4::Align::Center);
@@ -2478,130 +2791,219 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     notif_scroll.set_max_content_height(478);
     notif_scroll.set_propagate_natural_height(true);
     notif_scroll.set_child(Some(&notif_list));
+    notif_scroll.set_visible(false);
     notif_page.append(&notif_scroll);
     let notif_empty = Label::new(Some("No notifications"));
     notif_empty.add_css_class("qs-hint");
     notif_empty.set_margin_top(80);
-    notif_empty.set_visible(false);
     notif_page.append(&notif_empty);
 
-    let notif_left = Rc::new(Cell::new(3i32));
-    let sync_notif = {
-        let scroll = notif_scroll.clone();
-        let empty = notif_empty.clone();
-        let count = notif_count.clone();
-        let left = notif_left.clone();
+    let notif_store: NotifStore = Rc::new(RefCell::new(Vec::new()));
+    let notif_conn: NotifConn = Rc::new(RefCell::new(None));
+    // The renderer is created after the card handlers that call
+    // it, so they reach it through this slot.
+    let render_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let notif_changed: Rc<dyn Fn()> = {
+        let slot = render_slot.clone();
         Rc::new(move || {
-            let n = left.get();
-            count.set_text(&n.to_string());
-            scroll.set_visible(n > 0);
-            empty.set_visible(n == 0);
+            if let Some(render) = slot.borrow().as_ref() {
+                render();
+            }
         })
     };
-    let samples: [(&'static str, &str, &str, &str, &str); 3] = [
-        (
-            "settings",
-            "System",
-            "Update available",
-            "A system update is ready to install. Restart to finish applying it.",
-            "5 min",
-        ),
-        (
-            "record",
-            "Screen Recorder",
-            "Recording saved",
-            "Recording_20261202_150512.mp4 was saved to Videos/Screencasts.",
-            "26 min",
-        ),
-        (
-            "coffee",
-            "Focus",
-            "Break reminder",
-            "You have been focused for 50 minutes. Time for a short break.",
-            "1 hr",
-        ),
-    ];
-    for (glyph_name, app_name, title, body, when) in samples {
-        let card = GtkBox::new(Orientation::Horizontal, 0);
-        card.add_css_class("qs-notif");
-        let disc = GtkBox::new(Orientation::Horizontal, 0);
-        disc.add_css_class("qs-circle");
-        disc.set_size_request(40, 40);
-        disc.set_margin_start(12);
-        disc.set_margin_top(16);
-        disc.set_margin_bottom(12);
-        disc.set_valign(gtk4::Align::Start);
-        let img = glyph_image(glyph_name, theme0.icon, 18);
-        img.set_hexpand(true);
-        img.set_valign(gtk4::Align::Center);
-        disc.append(&img);
-        card.append(&disc);
-        let texts = GtkBox::new(Orientation::Vertical, 2);
-        texts.set_margin_start(10);
-        texts.set_margin_top(16);
-        texts.set_margin_bottom(12);
-        texts.set_hexpand(true);
-        let meta = GtkBox::new(Orientation::Horizontal, 0);
-        let app_label = Label::new(Some(app_name));
-        app_label.add_css_class("qs-hsub");
-        app_label.set_halign(gtk4::Align::Start);
-        app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        meta.append(&app_label);
-        let time_label = Label::new(Some(when));
-        time_label.add_css_class("qs-hsub");
-        time_label.set_halign(gtk4::Align::End);
-        time_label.set_hexpand(true);
-        meta.append(&time_label);
-        texts.append(&meta);
-        let title_label = Label::new(Some(title));
-        title_label.add_css_class("qs-ctitle");
-        title_label.set_halign(gtk4::Align::Start);
-        title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        texts.append(&title_label);
-        let body_label = Label::new(Some(body));
-        body_label.add_css_class("qs-csub");
-        body_label.set_halign(gtk4::Align::Start);
-        body_label.set_xalign(0.0);
-        body_label.set_wrap(true);
-        body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        body_label.set_lines(2);
-        body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        texts.append(&body_label);
-        card.append(&texts);
-        let close_btn = Button::new();
-        close_btn.add_css_class("qs-menubtn");
-        close_btn.set_size_request(28, 28);
-        close_btn.set_margin_top(8);
-        close_btn.set_margin_end(8);
-        close_btn.set_valign(gtk4::Align::Start);
-        close_btn.set_focusable(false);
-        let x_label = Label::new(Some("\u{00d7}"));
-        x_label.add_css_class("qs-x");
-        close_btn.set_child(Some(&x_label));
-        card.append(&close_btn);
-        notif_list.append(&card);
-        let list_c = notif_list.clone();
-        let card_c = card.clone();
-        let left_c = notif_left.clone();
-        let sync_c = sync_notif.clone();
-        close_btn.connect_clicked(move |_| {
-            list_c.remove(&card_c);
-            left_c.set(left_c.get() - 1);
-            sync_c();
-        });
-    }
-    {
-        let list_c = notif_list.clone();
-        let left_c = notif_left.clone();
-        let sync_c = sync_notif.clone();
-        clear_btn.connect_clicked(move |_| {
-            while let Some(child) = list_c.first_child() {
-                list_c.remove(&child);
+    let render_notifs: Rc<dyn Fn()> = {
+        let list = notif_list.clone();
+        let count = notif_count.clone();
+        let scroll = notif_scroll.clone();
+        let empty = notif_empty.clone();
+        let store = notif_store.clone();
+        let conn = notif_conn.clone();
+        let changed = notif_changed.clone();
+        Rc::new(move || {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
             }
-            left_c.set(0);
-            sync_c();
+            let items = store.borrow().clone();
+            count.set_text(&items.len().to_string());
+            scroll.set_visible(!items.is_empty());
+            empty.set_visible(items.is_empty());
+            let theme = gdk::Display::default()
+                .map(|d| gtk4::IconTheme::for_display(&d));
+            for n in items.iter().rev() {
+                let card = GtkBox::new(Orientation::Horizontal, 0);
+                card.add_css_class("qs-notif");
+                let disc = GtkBox::new(Orientation::Horizontal, 0);
+                disc.add_css_class("qs-circle");
+                disc.set_size_request(40, 40);
+                disc.set_margin_start(12);
+                disc.set_margin_top(16);
+                disc.set_margin_bottom(12);
+                disc.set_valign(gtk4::Align::Start);
+                let icon_widget: gtk4::Widget = if n.app_icon.starts_with('/')
+                    || n.app_icon.starts_with("file://")
+                {
+                    let path = n.app_icon.strip_prefix("file://").unwrap_or(&n.app_icon);
+                    let img = Image::from_file(path);
+                    img.set_pixel_size(20);
+                    img.upcast()
+                } else if !n.app_icon.is_empty()
+                    && theme
+                        .as_ref()
+                        .map(|t| t.has_icon(&n.app_icon))
+                        .unwrap_or(false)
+                {
+                    let img = Image::from_icon_name(&n.app_icon);
+                    img.set_pixel_size(20);
+                    img.upcast()
+                } else {
+                    let letter = n
+                        .app_name
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string();
+                    let label = Label::new(Some(&letter));
+                    label.add_css_class("qs-ctitle");
+                    label.upcast()
+                };
+                icon_widget.set_halign(gtk4::Align::Center);
+                icon_widget.set_valign(gtk4::Align::Center);
+                disc.append(&icon_widget);
+                card.append(&disc);
+                // The middle column holds the texts and, BELOW them,
+                // the action row: the buttons must not sit inside the
+                // texts box, whose click gesture (the default action)
+                // would compete with theirs for the same presses.
+                let middle = GtkBox::new(Orientation::Vertical, 0);
+                middle.set_margin_start(10);
+                middle.set_margin_top(16);
+                middle.set_margin_bottom(12);
+                middle.set_hexpand(true);
+                let texts = GtkBox::new(Orientation::Vertical, 2);
+                texts.set_hexpand(true);
+                let meta = GtkBox::new(Orientation::Horizontal, 0);
+                let app_label = Label::new(Some(&n.app_name));
+                app_label.add_css_class("qs-hsub");
+                app_label.set_halign(gtk4::Align::Start);
+                app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                meta.append(&app_label);
+                let time_label = Label::new(Some(&rel_time(n.received)));
+                time_label.add_css_class("qs-hsub");
+                time_label.set_halign(gtk4::Align::End);
+                time_label.set_hexpand(true);
+                meta.append(&time_label);
+                texts.append(&meta);
+                let title_label = Label::new(Some(&n.summary));
+                title_label.add_css_class("qs-ctitle");
+                title_label.set_halign(gtk4::Align::Start);
+                title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                texts.append(&title_label);
+                if !n.body.is_empty() {
+                    let body_label = Label::new(Some(&n.body));
+                    body_label.add_css_class("qs-csub");
+                    body_label.set_halign(gtk4::Align::Start);
+                    body_label.set_xalign(0.0);
+                    body_label.set_wrap(true);
+                    body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                    body_label.set_lines(2);
+                    body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    texts.append(&body_label);
+                }
+                let named: Vec<&(String, String)> = n
+                    .actions
+                    .iter()
+                    .filter(|(key, _)| key != "default")
+                    .collect();
+                let mut actions_row: Option<GtkBox> = None;
+                if !named.is_empty() {
+                    let row = GtkBox::new(Orientation::Horizontal, 6);
+                    row.set_margin_top(6);
+                    for (key, label) in named {
+                        let btn = Button::with_label(label);
+                        btn.add_css_class("qs-smallbtn");
+                        btn.set_focusable(false);
+                        let store_c = store.clone();
+                        let conn_c = conn.clone();
+                        let changed_c = changed.clone();
+                        let id = n.id;
+                        let key_c = key.clone();
+                        btn.connect_clicked(move |_| {
+                            emit_action_invoked(&conn_c, id, &key_c);
+                            if notif_remove(&store_c, id) {
+                                emit_notif_closed(&conn_c, id, 2);
+                            }
+                            changed_c();
+                        });
+                        row.append(&btn);
+                    }
+                    actions_row = Some(row);
+                }
+                if n.actions.iter().any(|(key, _)| key == "default") {
+                    let store_c = store.clone();
+                    let conn_c = conn.clone();
+                    let changed_c = changed.clone();
+                    let id = n.id;
+                    clickable(&texts, move || {
+                        emit_action_invoked(&conn_c, id, "default");
+                        if notif_remove(&store_c, id) {
+                            emit_notif_closed(&conn_c, id, 2);
+                        }
+                        changed_c();
+                    });
+                }
+                middle.append(&texts);
+                if let Some(row) = actions_row {
+                    middle.append(&row);
+                }
+                card.append(&middle);
+                let close_btn = Button::new();
+                close_btn.add_css_class("qs-menubtn");
+                close_btn.set_size_request(28, 28);
+                close_btn.set_margin_top(8);
+                close_btn.set_margin_end(8);
+                close_btn.set_valign(gtk4::Align::Start);
+                close_btn.set_focusable(false);
+                let x_label = Label::new(Some("\u{00d7}"));
+                x_label.add_css_class("qs-x");
+                close_btn.set_child(Some(&x_label));
+                card.append(&close_btn);
+                {
+                    let store_c = store.clone();
+                    let conn_c = conn.clone();
+                    let changed_c = changed.clone();
+                    let id = n.id;
+                    close_btn.connect_clicked(move |_| {
+                        if notif_remove(&store_c, id) {
+                            emit_notif_closed(&conn_c, id, 2);
+                        }
+                        changed_c();
+                    });
+                }
+                list.append(&card);
+            }
+        })
+    };
+    *render_slot.borrow_mut() = Some(render_notifs.clone());
+    {
+        let store_c = notif_store.clone();
+        let conn_c = notif_conn.clone();
+        let changed_c = notif_changed.clone();
+        clear_btn.connect_clicked(move |_| {
+            let ids: Vec<u32> = store_c.borrow().iter().map(|n| n.id).collect();
+            store_c.borrow_mut().clear();
+            for id in ids {
+                emit_notif_closed(&conn_c, id, 2);
+            }
+            changed_c();
         });
     }
+    start_notification_server(
+        notif_store.clone(),
+        notif_changed.clone(),
+        notif_conn.clone(),
+    );
+    notif_changed();
 
     // ---------- pager: Control Center page + notifications page -----
     let pager = Stack::new();
@@ -2676,6 +3078,8 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         bt_sig: RefCell::new(String::new()),
         audio_sig: RefCell::new(String::new()),
         pp_sig: RefCell::new(String::new()),
+        notif_conn,
+        render_notifs: notif_changed.clone(),
     });
     refresh_widgets(&ui);
 
