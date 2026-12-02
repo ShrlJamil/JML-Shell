@@ -30,6 +30,7 @@
 
 mod cc;
 mod hypr;
+mod ipc;
 mod menu;
 
 use gtk4::gdk;
@@ -83,6 +84,18 @@ window.cc-window { background: transparent; }
 ";
 
 fn main() {
+    // IPC client mode: `jml-shell --toggle-start-menu` forwards
+    // the command to the running shell and exits, so a keybind
+    // can drive the menu without starting a second shell.
+    if std::env::args().any(|a| a == "--toggle-start-menu") {
+        match ipc::send_command("toggle-start-menu") {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_bar);
     app.run();
@@ -243,18 +256,29 @@ fn build_bar(app: &Application) {
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
     let sm_refresh = start_menu.refresh.clone();
-    menu_button.connect_clicked(move |btn| {
-        let show = !sm_window.is_visible();
-        if show {
-            sm_refresh();
-        }
-        sm_window.set_visible(show);
-        if show {
-            btn.add_css_class("cc-open");
-        } else {
-            btn.remove_css_class("cc-open");
-        }
-    });
+    // One toggle shared by the start button and the IPC handler,
+    // so both paths also keep the button's open highlight in sync.
+    let toggle_start_menu: Rc<dyn Fn()> = {
+        let window = sm_window.clone();
+        let refresh = sm_refresh.clone();
+        let button = menu_button.clone();
+        Rc::new(move || {
+            let show = !window.is_visible();
+            if show {
+                refresh();
+            }
+            window.set_visible(show);
+            if show {
+                button.add_css_class("cc-open");
+            } else {
+                button.remove_css_class("cc-open");
+            }
+        })
+    };
+    {
+        let toggle = toggle_start_menu.clone();
+        menu_button.connect_clicked(move |_| toggle());
+    }
     menu_box.append(&menu_button);
 
     // Centre: the task area.
@@ -343,6 +367,20 @@ fn build_bar(app: &Application) {
                     state_events.borrow_mut().active_address = address;
                     refresh(&state_events, &tasks, &title_label);
                 }
+            }
+        }
+    });
+
+    // IPC commands from keybinds and scripts (see src/ipc.rs):
+    // the SUPER tap bind re-invokes this binary with
+    // --toggle-start-menu, which lands here.
+    let (ipc_tx, ipc_rx) = async_channel::unbounded::<String>();
+    ipc::serve(ipc_tx);
+    let toggle_ipc = toggle_start_menu.clone();
+    glib::MainContext::default().spawn_local(async move {
+        while let Ok(command) = ipc_rx.recv().await {
+            if command == "toggle-start-menu" {
+                toggle_ipc();
             }
         }
     });
