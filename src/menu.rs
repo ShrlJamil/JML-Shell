@@ -182,6 +182,83 @@ fn show_page(ui: &Rc<Ui>, page: &'static str) {
     }
 }
 
+/// The account identity as the system itself reports it: the
+/// real name from the passwd GECOS field (falling back to the
+/// login name when no name is set, as glib does), the initials
+/// derived from it, and the account picture when one exists
+/// (~/.face or the AccountsService icon). Nothing is hardcoded;
+/// set the name or picture at the system level and the menu
+/// follows, like GNOME's does.
+fn user_identity() -> (String, String, Option<PathBuf>) {
+    let name = glib::real_name().to_string_lossy().into_owned();
+    let name = if name.trim().is_empty() {
+        glib::user_name().to_string_lossy().into_owned()
+    } else {
+        name
+    };
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let initials = match words.as_slice() {
+        [first, second, ..] => format!(
+            "{}{}",
+            first.chars().next().unwrap_or('?').to_uppercase(),
+            second.chars().next().unwrap_or('?').to_uppercase()
+        ),
+        [only] => only
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string(),
+        [] => "?".to_string(),
+    };
+    let username = glib::user_name().to_string_lossy().into_owned();
+    let face = [
+        glib::home_dir().join(".face"),
+        glib::home_dir().join(".face.icon"),
+        PathBuf::from(format!("/var/lib/AccountsService/icons/{username}")),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    (name, initials, face)
+}
+
+/// The account picture as a round texture, centre-cropped to a
+/// square first so it fills the avatar circle without distortion.
+fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
+    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    let side = pixbuf.width().min(pixbuf.height());
+    let cropped = pixbuf.new_subpixbuf(
+        (pixbuf.width() - side) / 2,
+        (pixbuf.height() - side) / 2,
+        side,
+        side,
+    );
+    let scaled = cropped.scale_simple(
+        size,
+        size,
+        gtk4::gdk_pixbuf::InterpType::Bilinear,
+    )?;
+    let surface =
+        gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, size, size).ok()?;
+    let ctx = gtk4::cairo::Context::new(&surface).ok()?;
+    let c = size as f64 / 2.0;
+    ctx.arc(c, c, c, 0.0, 2.0 * std::f64::consts::PI);
+    ctx.clip();
+    ctx.set_source_pixbuf(&scaled, 0.0, 0.0);
+    ctx.paint().ok()?;
+    drop(ctx);
+    let stride = surface.stride() as usize;
+    let data = surface.take_data().ok()?;
+    Some(gtk4::gdk::MemoryTexture::new(
+        size,
+        size,
+        gtk4::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from_owned(data.to_vec()),
+        stride,
+    )
+    .upcast())
+}
+
 fn place_row(ui: &Rc<Ui>, label: &str, action: Rc<dyn Fn()>) -> Button {
     let btn = Button::new();
     btn.add_css_class("sm-row");
@@ -295,15 +372,24 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     userhead.set_margin_end(10);
     userhead.set_margin_top(12);
     userhead.set_margin_bottom(10);
-    // The avatar is a single label carrying both classes: a box
-    // wrapper would inherit the label's expand flags and stretch.
-    let avatar = Label::new(Some("SJ"));
-    avatar.add_css_class("sm-avatar");
-    avatar.add_css_class("sm-avatar-label");
-    avatar.set_size_request(34, 34);
-    avatar.set_valign(gtk4::Align::Center);
-    userhead.append(&avatar);
-    let username = Label::new(Some("Sahrul Jamil"));
+    let (real_name, initials, face) = user_identity();
+    if let Some(texture) = face.and_then(|p| round_face_texture(&p, 68)) {
+        let avatar = Image::from_paintable(Some(&texture));
+        avatar.set_pixel_size(34);
+        avatar.set_valign(gtk4::Align::Center);
+        userhead.append(&avatar);
+    } else {
+        // The avatar is a single label carrying both classes: a
+        // box wrapper would inherit the label's expand flags and
+        // stretch.
+        let avatar = Label::new(Some(&initials));
+        avatar.add_css_class("sm-avatar");
+        avatar.add_css_class("sm-avatar-label");
+        avatar.set_size_request(34, 34);
+        avatar.set_valign(gtk4::Align::Center);
+        userhead.append(&avatar);
+    }
+    let username = Label::new(Some(&real_name));
     username.add_css_class("sm-username");
     username.set_valign(gtk4::Align::Center);
     userhead.append(&username);
