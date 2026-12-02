@@ -295,6 +295,8 @@ fn theme_css(t: &Theme) -> String {
 .qs-tile.on .qs-tile-label {{ color: {on_active}; }}
 .qs-ptitle {{ font-size: 16px; font-weight: 600; color: {text}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
+.qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
+.qs-x {{ font-size: 15px; color: {muted}; }}
 .qs-row {{ background-color: {sunken}; border-radius: 14px; padding: 0 12px; }}
 .qs-row.qs-hover {{ background-color: {surface}; }}
 .qs-row-name {{ font-size: 13px; color: {text}; }}
@@ -2255,6 +2257,175 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         tiles.insert(key, tile);
     }
     main_page.append(&grid);
+
+    // ---------- notifications: LAYOUT DRAFT, no service yet ----------
+    // Sample cards with local-only close/clear, so the shape can be
+    // judged before the notification server exists. The section
+    // hides itself when the list empties and the panel falls back
+    // to the exact 464x580 Quickshell geometry; with cards present
+    // the panel grows upward and the list scrolls past ~3 cards.
+    let notif_section = GtkBox::new(Orientation::Vertical, 0);
+    notif_section.set_margin_start(14);
+    notif_section.set_margin_end(14);
+    notif_section.set_margin_bottom(14);
+    let notif_header = GtkBox::new(Orientation::Horizontal, 0);
+    let notif_title = Label::new(Some("Notifications"));
+    notif_title.add_css_class("qs-slabel");
+    notif_title.set_valign(gtk4::Align::Center);
+    notif_header.append(&notif_title);
+    let notif_count = Label::new(Some("3"));
+    notif_count.add_css_class("qs-hint");
+    notif_count.set_margin_start(8);
+    notif_count.set_valign(gtk4::Align::Center);
+    notif_header.append(&notif_count);
+    let notif_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    notif_spacer.set_hexpand(true);
+    notif_header.append(&notif_spacer);
+    let clear_btn = Button::with_label("Clear all");
+    clear_btn.add_css_class("qs-smallbtn");
+    clear_btn.set_focusable(false);
+    notif_header.append(&clear_btn);
+    notif_section.append(&notif_header);
+
+    let notif_list = GtkBox::new(Orientation::Vertical, 8);
+    notif_list.set_margin_top(10);
+    let notif_scroll = ScrolledWindow::new();
+    notif_scroll.add_css_class("qs-scroll");
+    notif_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    notif_scroll.set_max_content_height(232);
+    notif_scroll.set_propagate_natural_height(true);
+    notif_scroll.set_child(Some(&notif_list));
+    notif_section.append(&notif_scroll);
+    main_page.append(&notif_section);
+
+    let notif_left = Rc::new(Cell::new(3i32));
+    let sync_notif = {
+        let section = notif_section.clone();
+        let count = notif_count.clone();
+        let left = notif_left.clone();
+        let win = window.clone();
+        Rc::new(move || {
+            let n = left.get();
+            count.set_text(&n.to_string());
+            section.set_visible(n > 0);
+            // A layer window grows with its content but does not
+            // shrink on its own: pin the window back to the base
+            // geometry while the section is gone, and release the
+            // pin while it is shown so growth stays content-driven.
+            if n == 0 {
+                win.set_size_request(464, 580);
+                win.set_default_size(464, 580);
+            } else {
+                win.set_size_request(464, -1);
+                win.set_default_size(464, -1);
+            }
+            win.queue_resize();
+        })
+    };
+    let samples: [(&'static str, &str, &str, &str, &str); 3] = [
+        (
+            "settings",
+            "System",
+            "Update available",
+            "A system update is ready to install. Restart to finish applying it.",
+            "5 min",
+        ),
+        (
+            "record",
+            "Screen Recorder",
+            "Recording saved",
+            "Recording_20261202_150512.mp4 was saved to Videos/Screencasts.",
+            "26 min",
+        ),
+        (
+            "coffee",
+            "Focus",
+            "Break reminder",
+            "You have been focused for 50 minutes. Time for a short break.",
+            "1 hr",
+        ),
+    ];
+    for (glyph_name, app_name, title, body, when) in samples {
+        let card = GtkBox::new(Orientation::Horizontal, 0);
+        card.add_css_class("qs-notif");
+        let disc = GtkBox::new(Orientation::Horizontal, 0);
+        disc.add_css_class("qs-circle");
+        disc.set_size_request(40, 40);
+        disc.set_margin_start(12);
+        disc.set_margin_top(12);
+        disc.set_margin_bottom(12);
+        disc.set_valign(gtk4::Align::Start);
+        let img = glyph_image(glyph_name, theme0.icon, 18);
+        img.set_hexpand(true);
+        img.set_valign(gtk4::Align::Center);
+        disc.append(&img);
+        card.append(&disc);
+        let texts = GtkBox::new(Orientation::Vertical, 2);
+        texts.set_margin_start(10);
+        texts.set_margin_top(10);
+        texts.set_margin_bottom(10);
+        texts.set_hexpand(true);
+        let meta = GtkBox::new(Orientation::Horizontal, 0);
+        let app_label = Label::new(Some(app_name));
+        app_label.add_css_class("qs-hsub");
+        app_label.set_halign(gtk4::Align::Start);
+        meta.append(&app_label);
+        let time_label = Label::new(Some(when));
+        time_label.add_css_class("qs-hsub");
+        time_label.set_halign(gtk4::Align::End);
+        time_label.set_hexpand(true);
+        meta.append(&time_label);
+        texts.append(&meta);
+        let title_label = Label::new(Some(title));
+        title_label.add_css_class("qs-ctitle");
+        title_label.set_halign(gtk4::Align::Start);
+        title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        texts.append(&title_label);
+        let body_label = Label::new(Some(body));
+        body_label.add_css_class("qs-csub");
+        body_label.set_halign(gtk4::Align::Start);
+        body_label.set_xalign(0.0);
+        body_label.set_wrap(true);
+        body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        body_label.set_lines(2);
+        body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        texts.append(&body_label);
+        card.append(&texts);
+        let close_btn = Button::new();
+        close_btn.add_css_class("qs-menubtn");
+        close_btn.set_size_request(28, 28);
+        close_btn.set_margin_top(8);
+        close_btn.set_margin_end(8);
+        close_btn.set_valign(gtk4::Align::Start);
+        close_btn.set_focusable(false);
+        let x_label = Label::new(Some("\u{00d7}"));
+        x_label.add_css_class("qs-x");
+        close_btn.set_child(Some(&x_label));
+        card.append(&close_btn);
+        notif_list.append(&card);
+        let list_c = notif_list.clone();
+        let card_c = card.clone();
+        let left_c = notif_left.clone();
+        let sync_c = sync_notif.clone();
+        close_btn.connect_clicked(move |_| {
+            list_c.remove(&card_c);
+            left_c.set(left_c.get() - 1);
+            sync_c();
+        });
+    }
+    {
+        let list_c = notif_list.clone();
+        let left_c = notif_left.clone();
+        let sync_c = sync_notif.clone();
+        clear_btn.connect_clicked(move |_| {
+            while let Some(child) = list_c.first_child() {
+                list_c.remove(&child);
+            }
+            left_c.set(0);
+            sync_c();
+        });
+    }
+
     stack.add_named(&main_page, Some("main"));
 
     // ---------- sub-pages ----------
