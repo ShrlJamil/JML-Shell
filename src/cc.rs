@@ -2421,7 +2421,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         disc.add_css_class("qs-circle");
         disc.set_size_request(40, 40);
         disc.set_margin_start(12);
-        disc.set_margin_top(12);
+        disc.set_margin_top(16);
         disc.set_margin_bottom(12);
         disc.set_valign(gtk4::Align::Start);
         let img = glyph_image(glyph_name, theme0.icon, 18);
@@ -2429,9 +2429,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         img.set_valign(gtk4::Align::Center);
         disc.append(&img);
         card.append(&disc);
-        let texts = GtkBox::new(Orientation::Vertical, 3);
+        let texts = GtkBox::new(Orientation::Vertical, 2);
         texts.set_margin_start(10);
-        texts.set_margin_top(12);
+        texts.set_margin_top(16);
         texts.set_margin_bottom(12);
         texts.set_hexpand(true);
         let meta = GtkBox::new(Orientation::Horizontal, 0);
@@ -2445,9 +2445,6 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         time_label.set_halign(gtk4::Align::End);
         time_label.set_hexpand(true);
         meta.append(&time_label);
-        // The sender line gets its own air: jammed straight onto
-        // the title it read as clipped.
-        meta.set_margin_bottom(3);
         texts.append(&meta);
         let title_label = Label::new(Some(title));
         title_label.add_css_class("qs-ctitle");
