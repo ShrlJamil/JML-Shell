@@ -298,6 +298,7 @@ fn theme_css(t: &Theme) -> String {
 .qs-ptitle {{ font-size: 16px; font-weight: 600; color: {text}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
 .qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
+.qs-notif label {{ padding-top: 2px; padding-bottom: 2px; }}
 .qs-x {{ font-size: 15px; color: {muted}; }}
 .qs-dot {{ background-image: none; background-color: {muted}; opacity: 0.45; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-dot.on {{ background-color: {active}; opacity: 1; }}
