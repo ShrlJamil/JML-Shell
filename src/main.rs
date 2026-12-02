@@ -10,9 +10,8 @@
 // behaviour Noctalia documents for its dock: no windows launches the
 // app, one window focuses it, several windows cycle through them;
 // clicking the focused app just re-activates it (Hyprland has no
-// minimized state to toggle). App icons are drawn monochrome: each
-// icon is desaturated and tinted with the shell's light foreground,
-// luminance preserved, so the row reads as one family of glyphs.
+// minimized state to toggle). App icons are shown in their own
+// colours, exactly as the icon theme ships them.
 //
 // The Control Center (src/cc.rs) is a full port of the Quickshell
 // panel: same 464x580 geometry and layout, colours computed from
@@ -429,8 +428,8 @@ struct State {
     db: AppDb,
     /// Pinned desktop ids, in config order.
     pins: Vec<String>,
-    /// Group key -> monochrome icon texture, rendered once per app.
-    tinted: RefCell<HashMap<String, gdk::Texture>>,
+    /// Group key -> app icon texture, rendered once per app.
+    icon_textures: RefCell<HashMap<String, gdk::Texture>>,
     /// A task button's right-click menu is open; refresh() defers
     /// while it is, because rebuilding would destroy the menu's
     /// anchor button under it.
@@ -923,9 +922,9 @@ fn capitalize_first(text: &str) -> String {
     }
 }
 
-/// The icon for one task button: the app's own icon with its
-/// colours faded toward grey, cached per group key. Falls back
-/// to the untouched colour icon when the pixels cannot be
+/// The icon for one task button: the app's own icon in its
+/// original colours, cached per group key. Falls back to the
+/// themed icon untouched when the file behind it cannot be
 /// reached (e.g. a resource icon with no file behind it).
 fn task_icon(
     state: &Rc<RefCell<State>>,
@@ -933,7 +932,7 @@ fn task_icon(
     key: &str,
     entry: Option<&AppEntry>,
 ) -> Image {
-    if let Some(texture) = state.borrow().tinted.borrow().get(key) {
+    if let Some(texture) = state.borrow().icon_textures.borrow().get(key) {
         return Image::from_paintable(Some(texture));
     }
     let icon = entry.map(|app| app.icon.clone()).or_else(|| {
@@ -942,10 +941,10 @@ fn task_icon(
             .then(|| gio::ThemedIcon::new(key).upcast::<gio::Icon>())
     });
     if let Some(icon) = icon {
-        if let Some(texture) = tint_icon(theme, &icon) {
+        if let Some(texture) = icon_texture(theme, &icon) {
             state
                 .borrow()
-                .tinted
+                .icon_textures
                 .borrow_mut()
                 .insert(key.to_string(), texture.clone());
             return Image::from_paintable(Some(&texture));
@@ -955,12 +954,10 @@ fn task_icon(
     Image::from_icon_name("application-x-executable")
 }
 
-/// Fade an icon's colours: each pixel moves partway toward its
-/// own luminance, so brand colours stay recognisable but stop
-/// shouting against the dark bar. Alpha is untouched. (A full
-/// monochrome tint was tried first and read as muddy on colour
-/// icons; a designed monochrome pack does not need this at all.)
-fn tint_icon(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> {
+/// An app icon's texture in its own colours, exactly as the
+/// icon theme ships it. (The colours were faded toward grey
+/// for a while; the user asked for the icons as they are.)
+fn icon_texture(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> {
     let paintable = theme.lookup_by_gicon(
         icon,
         64,
@@ -970,46 +967,7 @@ fn tint_icon(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> 
     );
     let path = paintable.file()?.path()?;
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 64, 64, true).ok()?;
-    let pixbuf = if pixbuf.has_alpha() {
-        pixbuf
-    } else {
-        pixbuf.add_alpha(false, 0, 0, 0).ok()?
-    };
-    let width = pixbuf.width();
-    let height = pixbuf.height();
-    let channels = pixbuf.n_channels() as usize;
-    if channels < 4 {
-        return None;
-    }
-    let rowstride = pixbuf.rowstride() as usize;
-    // Safety: the pixbuf outlives the slice, which is only read.
-    let src = unsafe { pixbuf.pixels() };
-    // How much of each pixel's colour survives the fade; the
-    // rest is replaced by the pixel's own luminance.
-    const FADE_KEEP: f32 = 0.55;
-    let mut out = vec![0u8; rowstride * height as usize];
-    for y in 0..height as usize {
-        for x in 0..width as usize {
-            let i = y * rowstride + x * channels;
-            let lum = 0.299 * src[i] as f32
-                + 0.587 * src[i + 1] as f32
-                + 0.114 * src[i + 2] as f32;
-            for c in 0..3 {
-                out[i + c] = (lum + (src[i + c] as f32 - lum) * FADE_KEEP) as u8;
-            }
-            out[i + 3] = src[i + 3];
-        }
-    }
-    let processed = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
-        &glib::Bytes::from_owned(out),
-        gtk4::gdk_pixbuf::Colorspace::Rgb,
-        true,
-        8,
-        width,
-        height,
-        rowstride as i32,
-    );
-    Some(gdk::Texture::for_pixbuf(&processed))
+    Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
 // ---------- Status cluster ----------
