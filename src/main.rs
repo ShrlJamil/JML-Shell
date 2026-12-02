@@ -889,10 +889,10 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
     title.set_text(&title_text);
 }
 
-/// The monochrome icon for one task button: the app's own icon,
-/// desaturated and tinted, cached per group key. Falls back to the
-/// colour icon when the pixels cannot be reached (e.g. a resource
-/// icon with no file behind it).
+/// The icon for one task button: the app's own icon with its
+/// colours faded toward grey, cached per group key. Falls back
+/// to the untouched colour icon when the pixels cannot be
+/// reached (e.g. a resource icon with no file behind it).
 fn task_icon(
     state: &Rc<RefCell<State>>,
     theme: &gtk4::IconTheme,
@@ -921,9 +921,11 @@ fn task_icon(
     Image::from_icon_name("application-x-executable")
 }
 
-/// Desaturate an icon and tint it with the shell foreground, keeping
-/// its internal luminance contrasts (scaled into 30%..100% of the
-/// tint) so dark parts of an icon stay visible on the dark bar.
+/// Fade an icon's colours: each pixel moves partway toward its
+/// own luminance, so brand colours stay recognisable but stop
+/// shouting against the dark bar. Alpha is untouched. (A full
+/// monochrome tint was tried first and read as muddy on colour
+/// icons; a designed monochrome pack does not need this at all.)
 fn tint_icon(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> {
     let paintable = theme.lookup_by_gicon(
         icon,
@@ -948,19 +950,19 @@ fn tint_icon(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> 
     let rowstride = pixbuf.rowstride() as usize;
     // Safety: the pixbuf outlives the slice, which is only read.
     let src = unsafe { pixbuf.pixels() };
-    let (tr, tg, tb) = TINT;
+    // How much of each pixel's colour survives the fade; the
+    // rest is replaced by the pixel's own luminance.
+    const FADE_KEEP: f32 = 0.55;
     let mut out = vec![0u8; rowstride * height as usize];
     for y in 0..height as usize {
         for x in 0..width as usize {
             let i = y * rowstride + x * channels;
-            let lum = (0.299 * src[i] as f32
+            let lum = 0.299 * src[i] as f32
                 + 0.587 * src[i + 1] as f32
-                + 0.114 * src[i + 2] as f32)
-                / 255.0;
-            let f = 0.30 + 0.70 * lum;
-            out[i] = (tr * f) as u8;
-            out[i + 1] = (tg * f) as u8;
-            out[i + 2] = (tb * f) as u8;
+                + 0.114 * src[i + 2] as f32;
+            for c in 0..3 {
+                out[i + c] = (lum + (src[i + c] as f32 - lum) * FADE_KEEP) as u8;
+            }
             out[i + 3] = src[i + 3];
         }
     }
