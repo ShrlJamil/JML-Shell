@@ -56,12 +56,12 @@ const ICON_SIZE: i32 = 30;
 const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
-window.bar-window { background-color: #1d1f23; }
-window.frame-window { background-color: #1d1f23; }
+window.bar-window { background-color: __BAR_BG__; }
+window.frame-window { background-color: __BAR_BG__; }
 window.corner-window { background: transparent; }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background-color: #1d1f23; }
+window.topbar-window { background-color: __BAR_BG__; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -119,9 +119,15 @@ pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
     }
 }
 
+/// The shell stylesheet with the bars' background set to the
+/// Control Center's panel background.
+fn shell_css() -> String {
+    SHELL_CSS.replace("__BAR_BG__", &cc::panel_background_css())
+}
+
 fn build_bar(app: &Application) {
     let provider = CssProvider::new();
-    provider.load_from_data(SHELL_CSS);
+    provider.load_from_data(&shell_css());
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -342,6 +348,7 @@ fn build_bar(app: &Application) {
         rail.present();
     }
 
+    let mut corner_widgets: Vec<frame_corner::CornerWidget> = Vec::new();
     // ---------- Frame corners: rounded inner screen corners ----------
     // The rounding belongs to the SCREEN inside the frame, not
     // to any bar. Four tiny windows sit at the work area's
@@ -374,9 +381,30 @@ fn build_bar(app: &Application) {
         // the window lands exactly on the work area's corner.
         // (Margins would stack on top of the zones.)
         let _ = (right, bottom);
-        corner.set_child(Some(&frame_corner::CornerWidget::new(right, bottom)));
+        let widget = frame_corner::CornerWidget::new(right, bottom);
+        corner_widgets.push(widget.clone());
+        corner.set_child(Some(&widget));
         corner.present();
     }
+
+    // The bars wear the Control Center's panel background and
+    // follow it when the palette changes (wallpaper switch or
+    // dark/light flip), like the panel itself does.
+    let applied_bg = Rc::new(RefCell::new(cc::panel_background_css()));
+    let bg_tick = applied_bg.clone();
+    let provider_tick = provider.clone();
+    let corners_tick = corner_widgets.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        let now = cc::panel_background_css();
+        if *bg_tick.borrow() != now {
+            *bg_tick.borrow_mut() = now;
+            provider_tick.load_from_data(&shell_css());
+            for widget in &corners_tick {
+                widget.queue_draw();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks, &title_label);
@@ -431,8 +459,10 @@ mod frame_corner {
             let rect =
                 gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
             let cr = snapshot.append_cairo(&rect);
-            // The bar colour, #1d1f23.
-            cr.set_source_rgba(0.114, 0.122, 0.137, 1.0);
+            // The shared frame colour: the Control Center's
+            // panel background, read at draw time.
+            let (r, g, b) = crate::cc::panel_background_unit();
+            cr.set_source_rgba(r, g, b, 1.0);
             // Square minus quarter-disc: the disc centre is the
             // square corner pointing into the desktop, leaving a
             // concave fillet that rounds the desktop's corner.
