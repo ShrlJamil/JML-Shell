@@ -56,12 +56,10 @@ const ICON_SIZE: i32 = 30;
 const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
-window.bar-window { background-color: __BAR_BG__; }
-window.frame-window { background-color: __BAR_BG__; }
-window.corner-window { background: transparent; }
+window.bar-window { background-color: #1d1f23; }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background-color: __BAR_BG__; }
+window.topbar-window { background: transparent; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -119,15 +117,9 @@ pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
     }
 }
 
-/// The shell stylesheet with the bars' background set to the
-/// Control Center's panel background.
-fn shell_css() -> String {
-    SHELL_CSS.replace("__BAR_BG__", &cc::panel_background_css())
-}
-
 fn build_bar(app: &Application) {
     let provider = CssProvider::new();
-    provider.load_from_data(&shell_css());
+    provider.load_from_data(SHELL_CSS);
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -319,92 +311,9 @@ fn build_bar(app: &Application) {
     window.set_child(Some(&bar));
     window.present();
 
-    // ---------- Screen frame: side rails joining the bars ----------
-    // The frame idea from the original concept: one layer
-    // surrounding the screen, the bottom heaviest. The top and
-    // bottom bars already form two sides; these rails close the
-    // left and right so the desktop reads as one framed picture.
-    // Exclusive zones make tiled windows live INSIDE the frame.
-    for (edge, ns) in [
-        (Edge::Left, "jml-shell-frame-left"),
-        (Edge::Right, "jml-shell-frame-right"),
-    ] {
-        let rail = ApplicationWindow::builder()
-            .application(app)
-            .title("JML Shell — Frame")
-            .build();
-        rail.add_css_class("frame-window");
-        rail.init_layer_shell();
-        pin_to_primary(&rail);
-        rail.set_namespace(Some(ns));
-        rail.set_layer(Layer::Top);
-        rail.set_anchor(Edge::Top, true);
-        rail.set_anchor(Edge::Bottom, true);
-        rail.set_anchor(edge, true);
-        rail.auto_exclusive_zone_enable();
-        let strip = gtk4::Box::new(Orientation::Vertical, 0);
-        strip.set_size_request(10, -1);
-        rail.set_child(Some(&strip));
-        rail.present();
-    }
-
-    let mut corner_widgets: Vec<frame_corner::CornerWidget> = Vec::new();
-    // ---------- Frame corners: rounded inner screen corners ----------
-    // The rounding belongs to the SCREEN inside the frame, not
-    // to any bar. Four tiny windows sit at the work area's
-    // corners on the BOTTOM layer, under every window: each
-    // paints a bar-colour fillet (square minus quarter-disc).
-    // With the window gaps and corner radius in use, a tiled
-    // window never paints over the fillet's pixels, so the
-    // visual result matches an overlay, while the fillets can
-    // never swallow a click or disturb hover.
-    for (h_edge, v_edge, ns, right, bottom) in [
-        (Edge::Left, Edge::Top, "jml-shell-corner-tl", false, false),
-        (Edge::Right, Edge::Top, "jml-shell-corner-tr", true, false),
-        (Edge::Left, Edge::Bottom, "jml-shell-corner-bl", false, true),
-        (Edge::Right, Edge::Bottom, "jml-shell-corner-br", true, true),
-    ] {
-        let corner = ApplicationWindow::builder()
-            .application(app)
-            .title("JML Shell — Frame Corner")
-            .build();
-        corner.add_css_class("corner-window");
-        corner.init_layer_shell();
-        pin_to_primary(&corner);
-        corner.set_namespace(Some(ns));
-        corner.set_layer(Layer::Bottom);
-        corner.set_anchor(h_edge, true);
-        corner.set_anchor(v_edge, true);
-        corner.set_exclusive_zone(0);
-        // No margins: the bars' and rails' exclusive zones
-        // already inset the anchor area of this lower layer, so
-        // the window lands exactly on the work area's corner.
-        // (Margins would stack on top of the zones.)
-        let _ = (right, bottom);
-        let widget = frame_corner::CornerWidget::new(right, bottom);
-        corner_widgets.push(widget.clone());
-        corner.set_child(Some(&widget));
-        corner.present();
-    }
-
-    // The bars wear the Control Center's panel background and
-    // follow it when the palette changes (wallpaper switch or
-    // dark/light flip), like the panel itself does.
-    let applied_bg = Rc::new(RefCell::new(cc::panel_background_css()));
-    let bg_tick = applied_bg.clone();
-    let provider_tick = provider.clone();
-    let corners_tick = corner_widgets.clone();
-    glib::timeout_add_seconds_local(2, move || {
-        let now = cc::panel_background_css();
-        if *bg_tick.borrow() != now {
-            *bg_tick.borrow_mut() = now;
-            provider_tick.load_from_data(&shell_css());
-            for widget in &corners_tick {
-                widget.queue_draw();
-            }
-        }
-        glib::ControlFlow::Continue
-    });
+    // The screen frame (side rails and rounded corners) was
+    // tried and removed on the user's verdict: only the bottom
+    // bar carries a background; the top bar floats transparent.
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks, &title_label);
@@ -422,74 +331,6 @@ fn build_bar(app: &Application) {
             }
         }
     });
-}
-
-// ---------- Frame corners ----------
-
-mod frame_corner {
-    use gtk4::glib;
-    use gtk4::prelude::*;
-    use gtk4::subclass::prelude::*;
-    use std::cell::Cell;
-
-    const RADIUS: f64 = 12.0;
-
-    #[derive(Default)]
-    pub struct Corner {
-        pub right: Cell<bool>,
-        pub bottom: Cell<bool>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for Corner {
-        const NAME: &'static str = "JmlFrameCorner";
-        type Type = CornerWidget;
-        type ParentType = gtk4::Widget;
-    }
-
-    impl ObjectImpl for Corner {}
-
-    impl WidgetImpl for Corner {
-        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-            let obj = self.obj();
-            let (w, h) = (obj.width() as f64, obj.height() as f64);
-            if w <= 0.0 || h <= 0.0 {
-                return;
-            }
-            let rect =
-                gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
-            let cr = snapshot.append_cairo(&rect);
-            // The shared frame colour: the Control Center's
-            // panel background, read at draw time.
-            let (r, g, b) = crate::cc::panel_background_unit();
-            cr.set_source_rgba(r, g, b, 1.0);
-            // Square minus quarter-disc: the disc centre is the
-            // square corner pointing into the desktop, leaving a
-            // concave fillet that rounds the desktop's corner.
-            let cx = if self.right.get() { 0.0 } else { w };
-            let cy = if self.bottom.get() { 0.0 } else { h };
-            cr.rectangle(0.0, 0.0, w, h);
-            cr.arc(cx, cy, RADIUS, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
-            cr.fill().ok();
-        }
-    }
-
-    glib::wrapper! {
-        pub struct CornerWidget(ObjectSubclass<Corner>)
-            @extends gtk4::Widget,
-            @implements gtk4::Buildable, gtk4::ConstraintTarget;
-    }
-
-    impl CornerWidget {
-        pub fn new(right: bool, bottom: bool) -> Self {
-            let obj: Self = glib::Object::new();
-            obj.imp().right.set(right);
-            obj.imp().bottom.set(bottom);
-            obj.set_size_request(RADIUS as i32, RADIUS as i32);
-            obj
-        }
-    }
 }
 
 // ---------- Launch counts ----------

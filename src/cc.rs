@@ -1868,23 +1868,6 @@ fn refresh_widgets(ui: &Ui) {
     }
 }
 
-/// The Control Center's panel background, shared with the
-/// bars, rails and corner fillets so the whole frame wears
-/// the panel's colour and follows the same palette changes.
-pub(crate) fn panel_background_css() -> String {
-    load_theme().panel_bg.css()
-}
-
-/// The same colour as unit floats, for cairo painting.
-pub(crate) fn panel_background_unit() -> (f64, f64, f64) {
-    let c = load_theme().panel_bg;
-    (
-        c.0 as f64 / 255.0,
-        c.1 as f64 / 255.0,
-        c.2 as f64 / 255.0,
-    )
-}
-
 fn apply_theme(ui: &Ui) {
     let t = load_theme();
     let changed = {
