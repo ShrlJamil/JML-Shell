@@ -46,6 +46,8 @@ use crate::{cmd_out, cmd_run, icon_theme};
 pub struct ControlCenter {
     pub window: ApplicationWindow,
     pub refresh: Rc<dyn Fn()>,
+    pub show_notifications: Rc<dyn Fn()>,
+    pub on_notifs: Rc<dyn Fn() -> bool>,
 }
 
 // ---------------------------------------------------------------------
@@ -297,6 +299,8 @@ fn theme_css(t: &Theme) -> String {
 .qs-hint {{ font-size: 11px; color: {muted}; }}
 .qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
 .qs-x {{ font-size: 15px; color: {muted}; }}
+.qs-dot {{ background-image: none; background-color: {muted}; opacity: 0.45; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
+.qs-dot.on {{ background-color: {active}; opacity: 1; }}
 .qs-row {{ background-color: {sunken}; border-radius: 14px; padding: 0 12px; }}
 .qs-row.qs-hover {{ background-color: {surface}; }}
 .qs-row-name {{ font-size: 13px; color: {text}; }}
@@ -878,6 +882,9 @@ struct Tile {
 struct Ui {
     window: ApplicationWindow,
     stack: Stack,
+    pager: Stack,
+    dot_notif: GtkBox,
+    dot_cc: GtkBox,
     provider: gtk4::CssProvider,
     theme: RefCell<Theme>,
     sys: RefCell<Sys>,
@@ -1861,7 +1868,34 @@ fn apply_theme(ui: &Ui) {
     }
 }
 
+/// Switch the panel's top-level page. The notifications page sits
+/// to the LEFT of the Control Center page: heading there slides
+/// the content rightward (a rightward swipe), heading back slides
+/// it left. The dots under the panel follow the page.
+fn show_pager_page(ui: &Rc<Ui>, page: &str) {
+    if ui.pager.visible_child_name().as_deref() == Some(page) {
+        return;
+    }
+    ui.pager.set_transition_type(if page == "notifs" {
+        gtk4::StackTransitionType::SlideRight
+    } else {
+        gtk4::StackTransitionType::SlideLeft
+    });
+    ui.pager.set_visible_child_name(page);
+    let on_notifs = page == "notifs";
+    ui.dot_notif.set_size_request(if on_notifs { 20 } else { 7 }, 7);
+    ui.dot_cc.set_size_request(if on_notifs { 7 } else { 20 }, 7);
+    if on_notifs {
+        ui.dot_notif.add_css_class("on");
+        ui.dot_cc.remove_css_class("on");
+    } else {
+        ui.dot_cc.add_css_class("on");
+        ui.dot_notif.remove_css_class("on");
+    }
+}
+
 fn refresh_full(ui: &Rc<Ui>) {
+    show_pager_page(ui, "cc");
     refresh_basics(&mut ui.sys.borrow_mut());
     apply_theme(ui);
     refresh_widgets(ui);
@@ -2258,19 +2292,59 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     }
     main_page.append(&grid);
 
-    // ---------- notifications: LAYOUT DRAFT, no service yet ----------
-    // Sample cards with local-only close/clear, so the shape can be
-    // judged before the notification server exists. The section
-    // hides itself when the list empties and the panel falls back
-    // to the exact 464x580 Quickshell geometry; with cards present
-    // the panel grows upward and the list scrolls past ~3 cards.
-    let notif_section = GtkBox::new(Orientation::Vertical, 0);
-    notif_section.set_margin_start(14);
-    notif_section.set_margin_end(14);
-    notif_section.set_margin_bottom(14);
+    stack.add_named(&main_page, Some("main"));
+
+    // ---------- sub-pages ----------
+    let (wifi_page, wifi_back, wifi_rescan, wifi_list) =
+        sub_page("Wi-Fi", Some("view-refresh-symbolic"));
+    stack.add_named(&wifi_page, Some("wifi"));
+    let (bt_page, bt_back, bt_rescan, bt_list) =
+        sub_page("Bluetooth", Some("view-refresh-symbolic"));
+    stack.add_named(&bt_page, Some("bluetooth"));
+    let (audio_page, audio_back, _audio_action, audio_list) = sub_page("Audio Output", None);
+    stack.add_named(&audio_page, Some("audio"));
+    let (profile_page, profile_back, _profile_action, profile_list) =
+        sub_page("Power Profile", None);
+    stack.add_named(&profile_page, Some("profiles"));
+
+    let (power_page, power_back, _power_action, power_list) = sub_page("Power", None);
+    let hint = Label::new(Some("Press and hold an action to confirm"));
+    hint.add_css_class("qs-hint");
+    hint.set_halign(gtk4::Align::Start);
+    power_list.append(&hint);
+    let mut power_buttons: Vec<(Button, &[&str])> = Vec::new();
+    for (label, glyph_name, cmd) in POWER_ACTIONS {
+        let btn = Button::new();
+        btn.add_css_class("qs-powerbtn");
+        btn.set_size_request(-1, 52);
+        btn.set_focusable(false);
+        let content = GtkBox::new(Orientation::Horizontal, 0);
+        let img = glyph_image(glyph_name, theme0.icon, 20);
+        img.set_valign(gtk4::Align::Center);
+        power_imgs.push((img.clone(), glyph_name));
+        content.append(&img);
+        let l = Label::new(Some(label));
+        l.set_margin_start(12);
+        l.set_valign(gtk4::Align::Center);
+        content.append(&l);
+        btn.set_child(Some(&content));
+        power_list.append(&btn);
+        power_buttons.push((btn, cmd));
+    }
+    stack.add_named(&power_page, Some("power"));
+
+    // ---------- notifications page: LAYOUT DRAFT, no service yet ----
+    // The panel's second top-level page, sitting to the LEFT of the
+    // Control Center page: a rightward swipe (or the left dot, or
+    // the bar's bell button) brings it in. Sample cards with
+    // local-only close/clear until the notification server exists.
+    let notif_page = GtkBox::new(Orientation::Vertical, 0);
     let notif_header = GtkBox::new(Orientation::Horizontal, 0);
+    notif_header.set_margin_start(14);
+    notif_header.set_margin_end(14);
+    notif_header.set_margin_top(14);
     let notif_title = Label::new(Some("Notifications"));
-    notif_title.add_css_class("qs-slabel");
+    notif_title.add_css_class("qs-ptitle");
     notif_title.set_valign(gtk4::Align::Center);
     notif_header.append(&notif_title);
     let notif_count = Label::new(Some("3"));
@@ -2285,41 +2359,36 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     clear_btn.add_css_class("qs-smallbtn");
     clear_btn.set_focusable(false);
     notif_header.append(&clear_btn);
-    notif_section.append(&notif_header);
+    notif_page.append(&notif_header);
 
     let notif_list = GtkBox::new(Orientation::Vertical, 8);
-    notif_list.set_margin_top(10);
     let notif_scroll = ScrolledWindow::new();
     notif_scroll.add_css_class("qs-scroll");
+    notif_scroll.set_margin_start(14);
+    notif_scroll.set_margin_end(14);
+    notif_scroll.set_margin_top(12);
     notif_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-    notif_scroll.set_max_content_height(232);
+    notif_scroll.set_max_content_height(478);
     notif_scroll.set_propagate_natural_height(true);
     notif_scroll.set_child(Some(&notif_list));
-    notif_section.append(&notif_scroll);
-    main_page.append(&notif_section);
+    notif_page.append(&notif_scroll);
+    let notif_empty = Label::new(Some("No notifications"));
+    notif_empty.add_css_class("qs-hint");
+    notif_empty.set_margin_top(80);
+    notif_empty.set_visible(false);
+    notif_page.append(&notif_empty);
 
     let notif_left = Rc::new(Cell::new(3i32));
     let sync_notif = {
-        let section = notif_section.clone();
+        let scroll = notif_scroll.clone();
+        let empty = notif_empty.clone();
         let count = notif_count.clone();
         let left = notif_left.clone();
-        let win = window.clone();
         Rc::new(move || {
             let n = left.get();
             count.set_text(&n.to_string());
-            section.set_visible(n > 0);
-            // A layer window grows with its content but does not
-            // shrink on its own: pin the window back to the base
-            // geometry while the section is gone, and release the
-            // pin while it is shown so growth stays content-driven.
-            if n == 0 {
-                win.set_size_request(464, 580);
-                win.set_default_size(464, 580);
-            } else {
-                win.set_size_request(464, -1);
-                win.set_default_size(464, -1);
-            }
-            win.queue_resize();
+            scroll.set_visible(n > 0);
+            empty.set_visible(n == 0);
         })
     };
     let samples: [(&'static str, &str, &str, &str, &str); 3] = [
@@ -2426,51 +2495,36 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         });
     }
 
-    stack.add_named(&main_page, Some("main"));
+    // ---------- pager: Control Center page + notifications page -----
+    let pager = Stack::new();
+    pager.set_transition_duration(250);
+    pager.add_named(&stack, Some("cc"));
+    pager.add_named(&notif_page, Some("notifs"));
+    pager.set_visible_child_name("cc");
 
-    // ---------- sub-pages ----------
-    let (wifi_page, wifi_back, wifi_rescan, wifi_list) =
-        sub_page("Wi-Fi", Some("view-refresh-symbolic"));
-    stack.add_named(&wifi_page, Some("wifi"));
-    let (bt_page, bt_back, bt_rescan, bt_list) =
-        sub_page("Bluetooth", Some("view-refresh-symbolic"));
-    stack.add_named(&bt_page, Some("bluetooth"));
-    let (audio_page, audio_back, _audio_action, audio_list) = sub_page("Audio Output", None);
-    stack.add_named(&audio_page, Some("audio"));
-    let (profile_page, profile_back, _profile_action, profile_list) =
-        sub_page("Power Profile", None);
-    stack.add_named(&profile_page, Some("profiles"));
-
-    let (power_page, power_back, _power_action, power_list) = sub_page("Power", None);
-    let hint = Label::new(Some("Press and hold an action to confirm"));
-    hint.add_css_class("qs-hint");
-    hint.set_halign(gtk4::Align::Start);
-    power_list.append(&hint);
-    let mut power_buttons: Vec<(Button, &[&str])> = Vec::new();
-    for (label, glyph_name, cmd) in POWER_ACTIONS {
-        let btn = Button::new();
-        btn.add_css_class("qs-powerbtn");
-        btn.set_size_request(-1, 52);
-        btn.set_focusable(false);
-        let content = GtkBox::new(Orientation::Horizontal, 0);
-        let img = glyph_image(glyph_name, theme0.icon, 20);
-        img.set_valign(gtk4::Align::Center);
-        power_imgs.push((img.clone(), glyph_name));
-        content.append(&img);
-        let l = Label::new(Some(label));
-        l.set_margin_start(12);
-        l.set_valign(gtk4::Align::Center);
-        content.append(&l);
-        btn.set_child(Some(&content));
-        power_list.append(&btn);
-        power_buttons.push((btn, cmd));
-    }
-    stack.add_named(&power_page, Some("power"));
+    let dots = GtkBox::new(Orientation::Horizontal, 6);
+    dots.set_halign(gtk4::Align::Center);
+    dots.set_margin_top(12);
+    dots.set_margin_bottom(14);
+    // Plain boxes, not buttons: a button's theme minimum height
+    // would blow the 7px dots up into circles.
+    let dot_notif = GtkBox::new(Orientation::Horizontal, 0);
+    dot_notif.add_css_class("qs-dot");
+    dot_notif.set_size_request(7, 7);
+    dot_notif.set_valign(gtk4::Align::Center);
+    let dot_cc = GtkBox::new(Orientation::Horizontal, 0);
+    dot_cc.add_css_class("qs-dot");
+    dot_cc.add_css_class("on");
+    dot_cc.set_size_request(20, 7);
+    dot_cc.set_valign(gtk4::Align::Center);
+    dots.append(&dot_notif);
+    dots.append(&dot_cc);
 
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("qs-panel");
     panel.set_size_request(464, 580);
-    panel.append(&stack);
+    panel.append(&pager);
+    panel.append(&dots);
     window.set_child(Some(&panel));
     window.set_visible(false);
 
@@ -2483,6 +2537,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     let ui = Rc::new(Ui {
         window: window.clone(),
         stack,
+        pager,
+        dot_notif,
+        dot_cc,
         provider,
         theme: RefCell::new(theme0),
         sys: RefCell::new(sys),
@@ -2526,6 +2583,30 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         power_btn.connect_clicked(move |_| {
             ui2.stack.set_visible_child_name("power");
         });
+    }
+    {
+        let ui2 = ui.clone();
+        clickable(&ui.dot_notif, move || show_pager_page(&ui2, "notifs"));
+    }
+    {
+        let ui2 = ui.clone();
+        clickable(&ui.dot_cc, move || show_pager_page(&ui2, "cc"));
+    }
+    {
+        // Swipe between the two panel pages. Drags that start on a
+        // control are claimed by that control's own gesture first,
+        // so in practice a page swipe starts from a card background,
+        // a label, or an empty stretch of the panel.
+        let drag = gtk4::GestureDrag::new();
+        let ui2 = ui.clone();
+        drag.connect_drag_end(move |_, offset_x, _| {
+            if offset_x > 60.0 {
+                show_pager_page(&ui2, "notifs");
+            } else if offset_x < -60.0 {
+                show_pager_page(&ui2, "cc");
+            }
+        });
+        panel.add_controller(drag);
     }
     for back in [&wifi_back, &bt_back, &audio_back, &profile_back, &power_back] {
         let ui2 = ui.clone();
@@ -2759,8 +2840,17 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     });
 
     let refresh_ui = ui.clone();
+    let notif_ui = ui.clone();
+    let page_ui = ui.clone();
     ControlCenter {
         window: ui.window.clone(),
         refresh: Rc::new(move || refresh_full(&refresh_ui)),
+        show_notifications: Rc::new(move || {
+            refresh_full(&notif_ui);
+            show_pager_page(&notif_ui, "notifs");
+        }),
+        on_notifs: Rc::new(move || {
+            page_ui.pager.visible_child_name().as_deref() == Some("notifs")
+        }),
     }
 }

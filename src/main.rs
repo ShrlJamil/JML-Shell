@@ -60,7 +60,6 @@ window.topbar-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
 .clock { font-size: 12.5px; font-weight: 600; }
-.notif-empty { font-size: 12px; opacity: 0.6; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
@@ -127,7 +126,6 @@ fn build_bar(app: &Application) {
 
     // ---------- Control Center panel ----------
     let cc = cc::build_control_center(app);
-    let notif = build_notifications(app);
 
     // ---------- Top bar: window class left, clock right ----------
     let top_window = ApplicationWindow::builder()
@@ -207,9 +205,10 @@ fn build_bar(app: &Application) {
     tasks.set_valign(gtk4::Align::Center);
 
     // Right: the Control Center pill over the status cluster, then
-    // the notifications button. The two panels share the same corner
-    // above the bar, so they are exclusive: opening one closes the
-    // other.
+    // the notifications button. Both open the same panel above the
+    // bar: the pill lands on its Control Center page, the bell on
+    // its notifications page, and inside the panel the pages are a
+    // swipe apart.
     let cluster = build_status_cluster();
     (cluster.refresh)();
 
@@ -226,18 +225,25 @@ fn build_bar(app: &Application) {
     cc_button.set_tooltip_text(Some("Control Center"));
     let cc_window = cc.window.clone();
     let cc_refresh = cc.refresh.clone();
+    let cc_on_notifs = cc.on_notifs.clone();
     let cluster_refresh = cluster.refresh.clone();
-    let notif_window_for_cc = notif.window.clone();
     let notif_button_for_cc = notif_button.clone();
     cc_button.connect_clicked(move |btn| {
+        if cc_window.is_visible() && cc_on_notifs() {
+            // The shared panel is open on the notifications page:
+            // the pill just switches it back to the Control Center.
+            cc_refresh();
+            notif_button_for_cc.remove_css_class("cc-open");
+            btn.add_css_class("cc-open");
+            return;
+        }
         let show = !cc_window.is_visible();
         if show {
-            notif_window_for_cc.set_visible(false);
-            notif_button_for_cc.remove_css_class("cc-open");
             cc_refresh();
         } else {
             // The panel may have changed radio or volume state.
             cluster_refresh();
+            notif_button_for_cc.remove_css_class("cc-open");
         }
         cc_window.set_visible(show);
         // The pill carries an active background while its panel is open.
@@ -248,16 +254,27 @@ fn build_bar(app: &Application) {
         }
     });
 
-    let notif_window = notif.window.clone();
     let cc_window_for_notif = cc.window.clone();
+    let cc_show_notifs = cc.show_notifications.clone();
+    let cc_on_notifs2 = cc.on_notifs.clone();
     let cc_button_for_notif = cc_button.clone();
     notif_button.connect_clicked(move |btn| {
-        let show = !notif_window.is_visible();
+        if cc_window_for_notif.is_visible() && !cc_on_notifs2() {
+            // The shared panel is open on the Control Center page:
+            // the bell just switches it to the notifications page.
+            cc_show_notifs();
+            cc_button_for_notif.remove_css_class("cc-open");
+            btn.add_css_class("cc-open");
+            return;
+        }
+        let show = !cc_window_for_notif.is_visible();
         if show {
-            cc_window_for_notif.set_visible(false);
+            cc_show_notifs();
+            cc_button_for_notif.remove_css_class("cc-open");
+        } else {
             cc_button_for_notif.remove_css_class("cc-open");
         }
-        notif_window.set_visible(show);
+        cc_window_for_notif.set_visible(show);
         if show {
             btn.add_css_class("cc-open");
         } else {
@@ -869,53 +886,6 @@ fn build_status_cluster() -> StatusCluster {
 }
 
 
-struct NotificationPanel {
-    window: ApplicationWindow,
-}
-
-/// The notifications panel draft: same corner and chrome as the
-/// Control Center, empty state for now — the notification service
-/// that feeds it is a later step.
-fn build_notifications(app: &Application) -> NotificationPanel {
-    let window = ApplicationWindow::builder()
-        .application(app)
-        .title("JML Shell — Notifications")
-        .build();
-    window.add_css_class("cc-window");
-    window.init_layer_shell();
-    pin_to_primary(&window);
-    window.set_namespace(Some("jml-shell-notifications"));
-    window.set_layer(Layer::Top);
-    window.set_anchor(Edge::Right, true);
-    window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Top, false);
-    window.set_anchor(Edge::Left, false);
-    window.set_margin(Edge::Right, 12);
-    window.set_margin(Edge::Bottom, 10);
-
-    let panel = GtkBox::new(Orientation::Vertical, 12);
-    panel.add_css_class("cc-panel");
-    panel.set_width_request(324);
-
-    let title = Label::new(Some("Notifications"));
-    title.add_css_class("cc-title");
-    title.set_halign(gtk4::Align::Start);
-    panel.append(&title);
-
-    let empty = Label::new(Some("No notifications"));
-    empty.add_css_class("notif-empty");
-    empty.set_halign(gtk4::Align::Start);
-    panel.append(&empty);
-
-    window.set_child(Some(&panel));
-    window.set_visible(false);
-
-    NotificationPanel { window }
-}
-
-/// The display's icon theme. (IconTheme::default() is not bound to
-/// a display and only sees GTK's built-in fallback icons — that is
-/// why name lookups against the user's theme silently failed.)
 pub(crate) fn icon_theme() -> gtk4::IconTheme {
     match gdk::Display::default() {
         Some(display) => gtk4::IconTheme::for_display(&display),
