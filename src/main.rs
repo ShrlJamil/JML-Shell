@@ -62,7 +62,7 @@ window.frame-left { border-right: 1px solid rgba(255,255,255,0.07); }
 window.frame-right { border-left: 1px solid rgba(255,255,255,0.07); }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background: transparent; }
+window.topbar-window { background-color: #1d1f23; border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -148,6 +148,13 @@ fn build_bar(app: &Application) {
     top_window.set_anchor(Edge::Right, true);
     top_window.set_anchor(Edge::Top, true);
     top_window.set_anchor(Edge::Bottom, false);
+    // The top bar is a floating panel now, like the Control
+    // Center and the start menu: solid background, rounded on
+    // all four corners, inset from the screen edges and nested
+    // inside the frame rails (11 px) with an even gap.
+    top_window.set_margin(Edge::Top, 8);
+    top_window.set_margin(Edge::Left, 19);
+    top_window.set_margin(Edge::Right, 19);
     top_window.auto_exclusive_zone_enable();
 
     let title_label = Label::new(None);
