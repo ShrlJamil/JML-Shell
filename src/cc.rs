@@ -323,6 +323,7 @@ fn theme_css(t: &Theme) -> String {
 .qs-ic-muted {{ color: {muted}; }}
 .qs-ic-text {{ color: {text}; }}
 
+scale.qs-slider {{ min-height: 26px; padding-top: 0px; padding-bottom: 0px; margin-top: 0px; margin-bottom: 0px; }}
 scale.qs-slider trough {{ min-height: 26px; border-radius: 13px; background-color: {surface}; border-width: 0px; border-style: none; box-shadow: none; }}
 scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; border-top-right-radius: 0px; border-bottom-right-radius: 0px; margin-right: 8px; border-width: 0px; border-style: none; box-shadow: none; }}
 scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 32px; padding: 0px; margin: -3px 6.5px; border-radius: 2.5px; background-color: {active}; border-width: 0px; border-style: none; border-color: transparent; outline: none; box-shadow: none; }}
@@ -995,7 +996,7 @@ fn slider_card(label: &str) -> (GtkBox, Button, Image, Label, Scale) {
     card.set_margin_start(14);
     card.set_margin_end(14);
 
-    let content = GtkBox::new(Orientation::Vertical, 10);
+    let content = GtkBox::new(Orientation::Vertical, 4);
     content.set_margin_start(16);
     content.set_margin_end(16);
     content.set_valign(gtk4::Align::Center);
