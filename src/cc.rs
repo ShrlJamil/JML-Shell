@@ -2429,21 +2429,25 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         img.set_valign(gtk4::Align::Center);
         disc.append(&img);
         card.append(&disc);
-        let texts = GtkBox::new(Orientation::Vertical, 2);
+        let texts = GtkBox::new(Orientation::Vertical, 3);
         texts.set_margin_start(10);
-        texts.set_margin_top(10);
-        texts.set_margin_bottom(10);
+        texts.set_margin_top(12);
+        texts.set_margin_bottom(12);
         texts.set_hexpand(true);
         let meta = GtkBox::new(Orientation::Horizontal, 0);
         let app_label = Label::new(Some(app_name));
         app_label.add_css_class("qs-hsub");
         app_label.set_halign(gtk4::Align::Start);
+        app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         meta.append(&app_label);
         let time_label = Label::new(Some(when));
         time_label.add_css_class("qs-hsub");
         time_label.set_halign(gtk4::Align::End);
         time_label.set_hexpand(true);
         meta.append(&time_label);
+        // The sender line gets its own air: jammed straight onto
+        // the title it read as clipped.
+        meta.set_margin_bottom(3);
         texts.append(&meta);
         let title_label = Label::new(Some(title));
         title_label.add_css_class("qs-ctitle");
