@@ -890,8 +890,8 @@ fn build_notifications(app: &Application) -> NotificationPanel {
     window.set_anchor(Edge::Bottom, true);
     window.set_anchor(Edge::Top, false);
     window.set_anchor(Edge::Left, false);
-    window.set_margin(Edge::Right, 8);
-    window.set_margin(Edge::Bottom, BAR_HEIGHT + 8);
+    window.set_margin(Edge::Right, 12);
+    window.set_margin(Edge::Bottom, 10);
 
     let panel = GtkBox::new(Orientation::Vertical, 12);
     panel.add_css_class("cc-panel");

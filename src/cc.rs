@@ -317,9 +317,9 @@ fn theme_css(t: &Theme) -> String {
 .qs-ic-muted {{ color: {muted}; }}
 .qs-ic-text {{ color: {text}; }}
 
-scale.qs-slider trough {{ min-height: 26px; border-radius: 13px; background-color: {surface}; border: none; box-shadow: none; }}
-scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; }}
-scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 20px; border-radius: 3px; background-color: {active}; border: none; box-shadow: none; }}
+scale.qs-slider trough {{ min-height: 26px; border-radius: 13px; background-color: {surface}; border-width: 0px; border-style: none; box-shadow: none; }}
+scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; border-width: 0px; border-style: none; box-shadow: none; }}
+scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 32px; padding: 0px; margin: -3px 6.5px; border-radius: 2.5px; background-color: {active}; border-width: 0px; border-style: none; border-color: transparent; outline: none; box-shadow: none; }}
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
 ",
@@ -2141,7 +2141,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     window.set_anchor(Edge::Top, false);
     window.set_anchor(Edge::Left, false);
     window.set_margin(Edge::Right, 12);
-    window.set_margin(Edge::Bottom, 56);
+    window.set_margin(Edge::Bottom, 10);
 
     let provider = gtk4::CssProvider::new();
     provider.load_from_data(&theme_css(&theme0));
