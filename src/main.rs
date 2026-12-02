@@ -204,19 +204,11 @@ fn build_bar(app: &Application) {
     tasks.set_halign(gtk4::Align::Center);
     tasks.set_valign(gtk4::Align::Center);
 
-    // Right: the Control Center pill over the status cluster, then
-    // the notifications button. Both open the same panel above the
-    // bar: the pill lands on its Control Center page, the bell on
-    // its notifications page, and inside the panel the pages are a
-    // swipe apart.
+    // Right: the Control Center pill over the status cluster. It
+    // opens the panel above the bar on its Control Center page;
+    // the notifications page is a swipe away inside the panel.
     let cluster = build_status_cluster();
     (cluster.refresh)();
-
-    let notif_button = Button::new();
-    notif_button.add_css_class("flat-btn");
-    notif_button.add_css_class("cluster-btn");
-    notif_button.set_child(Some(&bell_image()));
-    notif_button.set_tooltip_text(Some("Notifications"));
 
     let cc_button = Button::new();
     cc_button.add_css_class("flat-btn");
@@ -227,13 +219,11 @@ fn build_bar(app: &Application) {
     let cc_refresh = cc.refresh.clone();
     let cc_on_notifs = cc.on_notifs.clone();
     let cluster_refresh = cluster.refresh.clone();
-    let notif_button_for_cc = notif_button.clone();
     cc_button.connect_clicked(move |btn| {
         if cc_window.is_visible() && cc_on_notifs() {
-            // The shared panel is open on the notifications page:
-            // the pill just switches it back to the Control Center.
+            // The panel is open on the notifications page: the
+            // pill just switches it back to the Control Center.
             cc_refresh();
-            notif_button_for_cc.remove_css_class("cc-open");
             btn.add_css_class("cc-open");
             return;
         }
@@ -243,38 +233,9 @@ fn build_bar(app: &Application) {
         } else {
             // The panel may have changed radio or volume state.
             cluster_refresh();
-            notif_button_for_cc.remove_css_class("cc-open");
         }
         cc_window.set_visible(show);
         // The pill carries an active background while its panel is open.
-        if show {
-            btn.add_css_class("cc-open");
-        } else {
-            btn.remove_css_class("cc-open");
-        }
-    });
-
-    let cc_window_for_notif = cc.window.clone();
-    let cc_show_notifs = cc.show_notifications.clone();
-    let cc_on_notifs2 = cc.on_notifs.clone();
-    let cc_button_for_notif = cc_button.clone();
-    notif_button.connect_clicked(move |btn| {
-        if cc_window_for_notif.is_visible() && !cc_on_notifs2() {
-            // The shared panel is open on the Control Center page:
-            // the bell just switches it to the notifications page.
-            cc_show_notifs();
-            cc_button_for_notif.remove_css_class("cc-open");
-            btn.add_css_class("cc-open");
-            return;
-        }
-        let show = !cc_window_for_notif.is_visible();
-        if show {
-            cc_show_notifs();
-            cc_button_for_notif.remove_css_class("cc-open");
-        } else {
-            cc_button_for_notif.remove_css_class("cc-open");
-        }
-        cc_window_for_notif.set_visible(show);
         if show {
             btn.add_css_class("cc-open");
         } else {
@@ -293,7 +254,6 @@ fn build_bar(app: &Application) {
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&cc_button);
-    system_zone.append(&notif_button);
 
     let bar = CenterBox::new();
     bar.set_orientation(Orientation::Horizontal);
@@ -891,27 +851,6 @@ pub(crate) fn icon_theme() -> gtk4::IconTheme {
         Some(display) => gtk4::IconTheme::for_display(&display),
         None => gtk4::IconTheme::default(),
     }
-}
-
-/// The bell glyph for the notifications button, from whichever name
-/// the active icon theme carries.
-fn bell_image() -> Image {
-    let theme = icon_theme();
-    for name in [
-        "bell",
-        "bell-symbolic",
-        "notification-symbolic",
-        "notifications-symbolic",
-        "user-notifications-symbolic",
-        "dialog-information-symbolic",
-    ] {
-        if theme.has_icon(name) {
-            let image = Image::from_icon_name(name);
-            image.set_pixel_size(17);
-            return image;
-        }
-    }
-    Image::new()
 }
 
 pub(crate) fn cmd_out(program: &str, args: &[&str]) -> Option<String> {

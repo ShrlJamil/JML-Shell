@@ -46,7 +46,6 @@ use crate::{cmd_out, cmd_run, icon_theme};
 pub struct ControlCenter {
     pub window: ApplicationWindow,
     pub refresh: Rc<dyn Fn()>,
-    pub show_notifications: Rc<dyn Fn()>,
     pub on_notifs: Rc<dyn Fn() -> bool>,
 }
 
@@ -2842,15 +2841,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     });
 
     let refresh_ui = ui.clone();
-    let notif_ui = ui.clone();
     let page_ui = ui.clone();
     ControlCenter {
         window: ui.window.clone(),
         refresh: Rc::new(move || refresh_full(&refresh_ui)),
-        show_notifications: Rc::new(move || {
-            refresh_full(&notif_ui);
-            show_pager_page(&notif_ui, "notifs");
-        }),
         on_notifs: Rc::new(move || {
             page_ui.pager.visible_child_name().as_deref() == Some("notifs")
         }),
