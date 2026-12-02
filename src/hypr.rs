@@ -90,6 +90,17 @@ pub fn focus_window(address: &str) {
         .spawn();
 }
 
+/// Close one window by address ("0x..."). Window dispatchers live
+/// under hl.dsp.window in this Hyprland build's Lua API.
+pub fn close_window(address: &str) {
+    let expr = format!("hl.dsp.window.close({{ window = 'address:{address}' }})");
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", &expr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 /// Stream compositor events forever, forwarding them into `tx`.
 /// Reconnects after a pause if the socket drops (e.g. Hyprland restart).
 pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {

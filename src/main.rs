@@ -37,8 +37,8 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider, Image, Label,
-    Orientation,
+    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider, GestureClick,
+    Image, Label, Orientation, Popover, Separator,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use hypr::{Client, HyprEvent};
@@ -56,6 +56,8 @@ const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,255,255,0.07); }
+popover.task-menu { background: transparent; box-shadow: none; }
+popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 window.topbar-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -318,6 +320,13 @@ struct State {
     pins: Vec<String>,
     /// Group key -> monochrome icon texture, rendered once per app.
     tinted: RefCell<HashMap<String, gdk::Texture>>,
+    /// A task button's right-click menu is open; refresh() defers
+    /// while it is, because rebuilding would destroy the menu's
+    /// anchor button under it.
+    menu_open: bool,
+    /// A refresh was deferred while a menu was open; flush it when
+    /// the menu closes.
+    pending_refresh: bool,
 }
 
 /// Index the installed desktop files. A window's class is matched to
@@ -389,6 +398,22 @@ struct ShellConfig {
     pinned: Vec<String>,
 }
 
+/// Persist the pinned set to ~/.config/jml-shell/config.json, the
+/// file load_pins reads at startup.
+fn save_pins(pins: &[String]) {
+    let path = glib::user_config_dir()
+        .join("jml-shell")
+        .join("config.json");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&ShellConfig {
+        pinned: pins.to_vec(),
+    }) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
 /// Pinned apps come from ~/.config/jml-shell/config.json. On first
 /// run the file is created with the everyday apps that are actually
 /// installed, so it can be edited by hand from then on.
@@ -427,12 +452,7 @@ fn load_pins(db: &AppDb) -> Vec<String> {
             pins.push(id.to_string());
         }
     }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&ShellConfig { pinned: pins.clone() }) {
-        let _ = std::fs::write(&path, text);
-    }
+    save_pins(&pins);
     pins
 }
 
@@ -446,9 +466,142 @@ fn group_key(db: &AppDb, class: &str) -> String {
         .unwrap_or(lower)
 }
 
+/// One row of a task button's right-click menu.
+fn menu_item(pop: &Popover, label: &str, f: impl Fn() + 'static) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("qs-popbtn");
+    btn.set_focusable(false);
+    let l = Label::new(Some(label));
+    l.set_halign(gtk4::Align::Start);
+    l.set_max_width_chars(52);
+    l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    btn.set_child(Some(&l));
+    let pop_ref = pop.clone();
+    btn.connect_clicked(move |_| {
+        pop_ref.popdown();
+        f();
+    });
+    btn
+}
+
+/// The right-click menu for one task button: the app's windows
+/// (click one to focus it), Launch when the app is not running,
+/// pin or unpin, and close-all for a running app. The frame is a
+/// bar-local class (the Control Center's qs-pop frame would paint
+/// its palette brown around the menu); the rows reuse qs-popbtn.
+fn task_menu(
+    anchor: &Button,
+    state: &Rc<RefCell<State>>,
+    tasks: &GtkBox,
+    title: &Label,
+    key: &str,
+    entry: Option<Rc<AppEntry>>,
+    windows: Vec<(String, String)>,
+    pinned: bool,
+) {
+    let pop = Popover::new();
+    pop.set_has_arrow(false);
+    pop.set_position(gtk4::PositionType::Top);
+    pop.add_css_class("task-menu");
+    let content = GtkBox::new(Orientation::Vertical, 2);
+    content.set_size_request(180, -1);
+
+    let mut any_above = false;
+    if windows.is_empty() {
+        if let Some(app) = &entry {
+            let launch = app.clone();
+            let item = menu_item(&pop, "Launch", move || {
+                let files: &[gio::File] = &[];
+                let _ = launch
+                    .info
+                    .launch(files, Option::<&gio::AppLaunchContext>::None);
+            });
+            content.append(&item);
+            any_above = true;
+        }
+    } else {
+        for (address, window_title) in &windows {
+            let address = address.clone();
+            let item = menu_item(&pop, window_title, move || {
+                hypr::focus_window(&address);
+            });
+            content.append(&item);
+        }
+        any_above = true;
+    }
+    if any_above {
+        let sep = Separator::new(Orientation::Horizontal);
+        sep.set_margin_top(3);
+        sep.set_margin_bottom(3);
+        content.append(&sep);
+    }
+
+    let pin_state = state.clone();
+    let pin_tasks = tasks.clone();
+    let pin_title = title.clone();
+    let pin_key = key.to_string();
+    let pin_item = menu_item(
+        &pop,
+        if pinned {
+            "Unpin from taskbar"
+        } else {
+            "Pin to taskbar"
+        },
+        move || {
+            {
+                let mut st = pin_state.borrow_mut();
+                if st.pins.contains(&pin_key) {
+                    st.pins.retain(|p| p != &pin_key);
+                } else {
+                    st.pins.push(pin_key.clone());
+                }
+                save_pins(&st.pins);
+            }
+            refresh(&pin_state, &pin_tasks, &pin_title);
+        },
+    );
+    content.append(&pin_item);
+
+    if !windows.is_empty() {
+        let addresses: Vec<String> = windows.iter().map(|(a, _)| a.clone()).collect();
+        let close_item = menu_item(&pop, "Close all windows", move || {
+            for address in &addresses {
+                hypr::close_window(address);
+            }
+        });
+        content.append(&close_item);
+    }
+
+    state.borrow_mut().menu_open = true;
+    let close_state = state.clone();
+    let close_tasks = tasks.clone();
+    let close_title = title.clone();
+    pop.connect_unmap(move |_| {
+        let flush = {
+            let mut st = close_state.borrow_mut();
+            st.menu_open = false;
+            std::mem::take(&mut st.pending_refresh)
+        };
+        if flush {
+            refresh(&close_state, &close_tasks, &close_title);
+        }
+    });
+
+    pop.set_child(Some(&content));
+    pop.set_parent(anchor);
+    pop.popup();
+}
+
 /// Re-read the window list, rebuild the task buttons, and update
 /// the top bar's window-class label.
 fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
+    {
+        let mut st = state.borrow_mut();
+        if st.menu_open {
+            st.pending_refresh = true;
+            return;
+        }
+    }
     let clients = hypr::query_clients();
 
     // (group key, entry if known, windows) in display order: pins in
@@ -572,6 +725,39 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
             };
             hypr::focus_window(&target);
         });
+
+        // Right-click opens the app's menu (windows, pin, close).
+        let gesture = GestureClick::new();
+        gesture.set_button(gdk::BUTTON_SECONDARY);
+        let menu_state = state.clone();
+        let menu_tasks = tasks.clone();
+        let menu_title = title.clone();
+        let menu_key = key.clone();
+        let menu_entry = entry.clone();
+        let menu_windows: Vec<(String, String)> = windows
+            .iter()
+            .map(|c| (c.address.clone(), c.title.clone()))
+            .collect();
+        let menu_pinned = state.borrow().pins.contains(&key);
+        gesture.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            if let Some(btn) = g
+                .widget()
+                .and_then(|w| w.downcast::<Button>().ok())
+            {
+                task_menu(
+                    &btn,
+                    &menu_state,
+                    &menu_tasks,
+                    &menu_title,
+                    &menu_key,
+                    menu_entry.clone(),
+                    menu_windows.clone(),
+                    menu_pinned,
+                );
+            }
+        });
+        button.add_controller(gesture);
 
         tasks.append(&button);
     }
