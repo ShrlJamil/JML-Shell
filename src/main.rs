@@ -55,7 +55,7 @@ const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,255,255,0.07); }
-window.topbar-window { background-color: #1d1f23; border-bottom: 1px solid rgba(255,255,255,0.07); }
+window.topbar-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
 .clock { font-size: 12.5px; font-weight: 600; }
