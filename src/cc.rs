@@ -1,0 +1,2595 @@
+// Control Center — a port of the Quickshell shell's ControlCenter
+// panel to Rust + GTK4, following the QML original's geometry,
+// layout and system backends:
+//
+//   panel 464x580, radius 36, padding 14, section gap 12
+//   header: "Uptime ..." left, settings + power round buttons right
+//   top block: a network card (Wi-Fi over Bluetooth hero rows with
+//     46px state circles) beside Dark Mode and Focus hero cards
+//   Brightness and Sound slider cards (ControlSlider: header row
+//     over a 26px pill track, light activeSurface fill and knob)
+//   quick grid 4x2 of compact tiles: Caffeine, Mirror Screen,
+//     Screen Record, Night Light, Color Picker, Output, Zoom,
+//     Power Profile
+//   sub-panels for Wi-Fi, Bluetooth, Audio Output, Power Profile,
+//     plus a hold-to-confirm Power page (the QML power button opens
+//     the shell's PowerMenu surface; the actions and their commands
+//     are the PowerMenu's)
+//
+// Colours are not hardcoded: they are computed from the Quickshell
+// palette.json with Theme.qml's own HSL formulas, so the panel
+// follows wallust exactly like the QML one. Backends mirror the QML
+// services: nmcli (Wi-Fi), bluetoothctl (Bluetooth; the QML service
+// uses native BlueZ D-Bus, the CLI drives the same daemon),
+// wpctl/pactl (PipeWire), brightnessctl, hyprsunset, busctl against
+// net.hadess.PowerProfiles (tlp-pd), systemd-inhibit (Caffeine),
+// wf-recorder, hyprpicker, and hyprctl eval for zoom and mirroring.
+// Dark Mode flips the Quickshell preferences file and runs its
+// theme-mode.sh, exactly what PreferencesService.setDarkMode does.
+
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{
+    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Grid, Image, Label,
+    Orientation, PasswordEntry, Popover, Scale, ScrolledWindow, Stack,
+};
+use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::{cmd_out, cmd_run, icon_theme};
+
+pub struct ControlCenter {
+    pub window: ApplicationWindow,
+    pub refresh: Rc<dyn Fn()>,
+}
+
+// ---------------------------------------------------------------------
+// Theme: Theme.qml's formulas over palette.json + preferences.json
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+struct Rgb(u8, u8, u8);
+
+impl Rgb {
+    fn css(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+    fn from_unit(r: f32, g: f32, b: f32) -> Rgb {
+        Rgb(
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )
+    }
+}
+
+fn parse_hex(s: &str) -> Option<(f32, f32, f32)> {
+    let s = s.strip_prefix('#')?;
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
+    Some((r, g, b))
+}
+
+/// RGB -> HSL with hue in 0..1, or -1 for achromatic colours
+/// (matching Qt's hslHue convention Theme.qml relies on).
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < f32::EPSILON {
+        return (-1.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == r {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
+    } else if max == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    (h, s, l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgb {
+    let h = h.rem_euclid(1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h * 6.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h * 6.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Rgb::from_unit(r + m, g + m, b + m)
+}
+
+#[derive(Clone)]
+struct Theme {
+    dark: bool,
+    font: String,
+    panel_bg: Rgb,
+    panel_surface: Rgb,
+    panel_raised: Rgb,
+    sunken: Rgb,
+    active: Rgb,
+    active_hover: Rgb,
+    on_active: Rgb,
+    text: Rgb,
+    text_muted: Rgb,
+    icon: Rgb,
+    hover_rgba: String,
+}
+
+fn home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
+fn read_json(path: &std::path::Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The Quickshell preferences file lives under
+/// ~/.local/state/quickshell/by-shell/<hash>/preferences.json.
+fn prefs_path() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(format!("{}/.local/state/quickshell/by-shell", home()));
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let candidate = entry.path().join("preferences.json");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn load_theme() -> Theme {
+    let palette = read_json(&std::path::PathBuf::from(format!(
+        "{}/.config/quickshell/palette.json",
+        home()
+    )))
+    .unwrap_or(serde_json::Value::Null);
+    let prefs = prefs_path()
+        .and_then(|p| read_json(&p))
+        .unwrap_or(serde_json::Value::Null);
+
+    let dark = prefs["appearance"]["darkMode"].as_bool().unwrap_or(true);
+    let font = prefs["typography"]["fontFamily"]
+        .as_str()
+        .unwrap_or("Inter")
+        .to_string();
+
+    let bg = palette["background"]
+        .as_str()
+        .and_then(parse_hex)
+        .unwrap_or((0.09, 0.09, 0.10));
+    let accent = palette["accent"]
+        .as_str()
+        .and_then(parse_hex)
+        .unwrap_or((0.38, 0.55, 0.95));
+
+    let (bg_h, _bg_s, bg_l) = rgb_to_hsl(bg.0, bg.1, bg.2);
+    let (ac_h, ac_s, _ac_l) = rgb_to_hsl(accent.0, accent.1, accent.2);
+    let seed_hue = if ac_h >= 0.0 {
+        ac_h
+    } else if bg_h >= 0.0 {
+        bg_h
+    } else {
+        0.62
+    };
+    let seed_sat = ac_s;
+    let neutral_sat = (seed_sat * 0.55).clamp(0.22, 0.42);
+    let base_l = if dark {
+        bg_l.clamp(0.09, 0.15)
+    } else {
+        (1.0 - bg_l).clamp(0.86, 0.90)
+    };
+    let text_sat = neutral_sat.min(0.25);
+    let active_sat = if seed_sat < 0.05 {
+        0.05
+    } else {
+        (seed_sat * 0.9).clamp(0.40, 0.85)
+    };
+    let panel_sat = if seed_sat < 0.05 {
+        neutral_sat
+    } else {
+        (seed_sat * 0.7).clamp(0.24, 0.50)
+    };
+    let panel_hue = if seed_sat < 0.05 {
+        seed_hue
+    } else {
+        let deg = seed_hue * 360.0;
+        if deg < 175.0 || deg > 215.0 {
+            seed_hue
+        } else {
+            (deg + (210.0 - deg).clamp(0.0, 9.0)) / 360.0
+        }
+    };
+    let panel_tone = |l: f32| -> Rgb {
+        let l = if dark {
+            l
+        } else {
+            base_l + (l - base_l) * 0.55
+        };
+        hsl_to_rgb(panel_hue, panel_sat, l)
+    };
+
+    let icon = if dark {
+        // Theme.tint(accent, 0.65): mix toward white.
+        Rgb::from_unit(
+            accent.0 + (1.0 - accent.0) * 0.65,
+            accent.1 + (1.0 - accent.1) * 0.65,
+            accent.2 + (1.0 - accent.2) * 0.65,
+        )
+    } else {
+        hsl_to_rgb(seed_hue, active_sat.min(0.6), 0.30)
+    };
+
+    Theme {
+        dark,
+        font,
+        panel_bg: panel_tone(base_l + 0.130),
+        panel_surface: panel_tone(base_l + 0.175),
+        panel_raised: panel_tone(base_l + 0.215),
+        sunken: hsl_to_rgb(
+            panel_hue,
+            panel_sat * 0.85,
+            base_l + if dark { 0.095 } else { 0.037 },
+        ),
+        active: hsl_to_rgb(seed_hue, active_sat, 0.80),
+        active_hover: hsl_to_rgb(seed_hue, active_sat, 0.76),
+        on_active: hsl_to_rgb(seed_hue, active_sat.min(0.55), 0.12),
+        text: hsl_to_rgb(seed_hue, text_sat, if dark { 0.92 } else { 0.13 }),
+        text_muted: hsl_to_rgb(seed_hue, text_sat, if dark { 0.66 } else { 0.42 }),
+        icon,
+        hover_rgba: if dark {
+            "rgba(255,255,255,0.05)".to_string()
+        } else {
+            "rgba(0,0,0,0.05)".to_string()
+        },
+    }
+}
+
+fn theme_css(t: &Theme) -> String {
+    format!(
+        "
+.qs-panel {{ background-color: {panel_bg}; border-radius: 36px; color: {text}; font-family: '{font}'; }}
+.qs-uptime {{ font-size: 13px; font-weight: 500; color: {muted}; }}
+.qs-iconbtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
+.qs-iconbtn:hover {{ background-color: {surface}; }}
+.qs-card {{ background-color: {sunken}; border-radius: 26px; }}
+.qs-card24 {{ background-color: {sunken}; border-radius: 24px; }}
+.qs-hero {{ border-radius: 18px; }}
+.qs-hero.qs-hover {{ background-color: {surface}; }}
+.qs-circle {{ background-image: none; background-color: {hover}; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
+.qs-circle.on {{ background-color: {active}; }}
+.qs-ghost {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
+.qs-ghost:hover {{ background: transparent; }}
+.qs-htitle {{ font-size: 14px; font-weight: 700; color: {text}; }}
+.qs-hsub {{ font-size: 11px; color: {muted}; }}
+.qs-ctitle {{ font-size: 13px; font-weight: 700; color: {text}; }}
+.qs-csub {{ font-size: 11px; color: {muted}; }}
+.qs-slabel {{ font-size: 13px; font-weight: 700; color: {text}; }}
+.qs-svalue {{ font-size: 12px; font-weight: 700; color: {muted}; }}
+.qs-tile {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 22px; padding: 0; }}
+.qs-tile:hover {{ background-color: {surface}; }}
+.qs-tile.on {{ background-color: {active}; }}
+.qs-tile.on:hover {{ background-color: {active_hover}; }}
+.qs-tile-label {{ font-size: 11px; font-weight: 500; color: {text}; }}
+.qs-tile.on .qs-tile-label {{ color: {on_active}; }}
+.qs-ptitle {{ font-size: 16px; font-weight: 600; color: {text}; }}
+.qs-hint {{ font-size: 11px; color: {muted}; }}
+.qs-row {{ background-color: {sunken}; border-radius: 14px; padding: 0 12px; }}
+.qs-row.qs-hover {{ background-color: {surface}; }}
+.qs-row-name {{ font-size: 13px; color: {text}; }}
+.qs-row-sub {{ font-size: 11px; color: {muted}; }}
+.qs-back {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
+.qs-back:hover {{ background-color: {surface}; }}
+.qs-menubtn {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
+.qs-menubtn:hover {{ background-color: {hover}; }}
+.qs-pop {{ background-color: {raised}; border-radius: 10px; padding: 6px; }}
+.qs-popbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; color: {text}; }}
+.qs-popbtn:hover {{ background-color: {hover}; }}
+.qs-entry {{ background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; min-height: 34px; padding: 0 10px; font-size: 12px; }}
+.qs-smallbtn {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 7px 14px; font-size: 12px; }}
+.qs-smallbtn:hover {{ background-color: {raised}; }}
+.qs-smallbtn.accent {{ background-color: {active}; color: {on_active}; }}
+.qs-powerbtn {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 14px; padding: 0 14px; font-size: 13px; }}
+.qs-powerbtn.holding {{ background-color: #b3392e; color: #ffffff; transition: background-color 1s linear; }}
+.qs-ic {{ color: {icon}; }}
+.qs-ic-on {{ color: {on_active}; }}
+.qs-ic-muted {{ color: {muted}; }}
+.qs-ic-text {{ color: {text}; }}
+
+scale.qs-slider trough {{ min-height: 26px; border-radius: 13px; background-color: {surface}; border: none; box-shadow: none; }}
+scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; }}
+scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 20px; border-radius: 3px; background-color: {active}; border: none; box-shadow: none; }}
+.qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
+.qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
+",
+        panel_bg = t.panel_bg.css(),
+        surface = t.panel_surface.css(),
+        raised = t.panel_raised.css(),
+        sunken = t.sunken.css(),
+        active = t.active.css(),
+        active_hover = t.active_hover.css(),
+        on_active = t.on_active.css(),
+        text = t.text.css(),
+        muted = t.text_muted.css(),
+        icon = t.icon.css(),
+        hover = t.hover_rgba,
+        font = t.font,
+    )
+}
+
+// ---------------------------------------------------------------------
+// Bundled glyphs (the Quickshell project's svgrepo assets), tinted
+// ---------------------------------------------------------------------
+
+fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
+    let bytes: &[u8] = match name {
+        "settings" => include_bytes!("../assets/settings-1-svgrepo-com.svg"),
+        "power" => include_bytes!("../assets/power-material-svgrepo-com.svg"),
+        "dark-mode" => include_bytes!("../assets/dark-mode-svgrepo-com.svg"),
+        "bell-off" => include_bytes!("../assets/bell-off-svgrepo-com.svg"),
+        "moon" => include_bytes!("../assets/moon-svgrepo-com.svg"),
+        "coffee" => include_bytes!("../assets/coffee-svgrepo-com.svg"),
+        "display-mode" => include_bytes!("../assets/display-mode.svg"),
+        "record" => include_bytes!("../assets/record.svg"),
+        "picker" => include_bytes!("../assets/picker-svgrepo-com.svg"),
+        "media-output" => include_bytes!("../assets/media-output.svg"),
+        "speedometer" => include_bytes!("../assets/speedometer-04-svgrepo-com.svg"),
+        "zoom" => include_bytes!("../assets/zoom-out-svgrepo-com.svg"),
+        "brightness-low" => include_bytes!("../assets/brightness-low-svgrepo-com.svg"),
+        "brightness-medium" => include_bytes!("../assets/brightness-medium-svgrepo-com.svg"),
+        "brightness-high" => include_bytes!("../assets/brightness-high-svgrepo-com.svg"),
+        "volume-off" => include_bytes!("../assets/volume-off-svgrepo-com.svg"),
+        "volume-low" => include_bytes!("../assets/volume-low-svgrepo-com.svg"),
+        "volume-medium" => include_bytes!("../assets/volume-medium-svgrepo-com.svg"),
+        "volume-high" => include_bytes!("../assets/volume-high-svgrepo-com.svg"),
+        "lock" => include_bytes!("../assets/lock-svgrepo-com.svg"),
+        "logout" => include_bytes!("../assets/logout-svgrepo-com.svg"),
+        "reboot" => include_bytes!("../assets/system-reboot-svgrepo-com.svg"),
+        "moon-sleep" => include_bytes!("../assets/moon-sleep-svgrepo-com.svg"),
+        _ => return None,
+    };
+    Some(bytes)
+}
+
+thread_local! {
+    static GLYPH_CACHE: RefCell<HashMap<(&'static str, (u8, u8, u8)), gdk::Texture>> =
+        RefCell::new(HashMap::new());
+}
+
+/// A glyph texture with the tint baked in (the assets are black
+/// silhouettes; the QML shell recoloured them with a ColorOverlay).
+fn glyph(name: &'static str, tint: Rgb) -> Option<gdk::Texture> {
+    GLYPH_CACHE.with(|cache| {
+        let key = (name, (tint.0, tint.1, tint.2));
+        if let Some(tex) = cache.borrow().get(&key) {
+            return Some(tex.clone());
+        }
+        let bytes = glyph_bytes(name)?;
+        let stream =
+            gtk4::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(bytes));
+        let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+            &stream,
+            96,
+            96,
+            true,
+            Option::<&gtk4::gio::Cancellable>::None,
+        )
+        .ok()?;
+        let pixbuf = if pixbuf.has_alpha() {
+            pixbuf
+        } else {
+            pixbuf.add_alpha(false, 0, 0, 0).ok()?
+        };
+        let width = pixbuf.width();
+        let height = pixbuf.height();
+        let channels = pixbuf.n_channels() as usize;
+        if channels < 4 {
+            return None;
+        }
+        let rowstride = pixbuf.rowstride() as usize;
+        // Safety: the pixbuf outlives the slice, which is only read.
+        let src = unsafe { pixbuf.pixels() };
+        let mut out = vec![0u8; rowstride * height as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let i = y * rowstride + x * channels;
+                out[i] = tint.0;
+                out[i + 1] = tint.1;
+                out[i + 2] = tint.2;
+                out[i + 3] = src[i + 3];
+            }
+        }
+        let processed = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(out),
+            gtk4::gdk_pixbuf::Colorspace::Rgb,
+            true,
+            8,
+            width,
+            height,
+            rowstride as i32,
+        );
+        let tex = gdk::Texture::for_pixbuf(&processed);
+        cache.borrow_mut().insert(key, tex.clone());
+        Some(tex)
+    })
+}
+
+fn glyph_image(name: &'static str, tint: Rgb, size: i32) -> Image {
+    let image = Image::new();
+    if let Some(tex) = glyph(name, tint) {
+        image.set_paintable(Some(&tex));
+    }
+    image.set_pixel_size(size);
+    image
+}
+
+/// First icon-theme name that exists (the kora theme does not carry
+/// every symbolic name).
+fn themed_image(names: &[&str], size: i32, css_class: &str) -> Image {
+    let theme = icon_theme();
+    for name in names {
+        if theme.has_icon(name) {
+            let image = Image::from_icon_name(name);
+            image.set_pixel_size(size);
+            image.add_css_class(css_class);
+            return image;
+        }
+    }
+    let image = Image::new();
+    image.set_pixel_size(size);
+    image
+}
+
+fn set_themed(image: &Image, names: &[&str]) {
+    let theme = icon_theme();
+    for name in names {
+        if theme.has_icon(name) {
+            image.set_icon_name(Some(name));
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// System state
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Net {
+    ssid: String,
+    signal: i32,
+    secured: bool,
+    active: bool,
+    known: bool,
+}
+
+#[derive(Clone, Default)]
+struct BtDev {
+    addr: String,
+    name: String,
+    connected: bool,
+    paired: bool,
+    trusted: bool,
+}
+
+#[derive(Clone, Default)]
+struct Sink {
+    name: String,
+    desc: String,
+    is_default: bool,
+}
+
+#[derive(Default)]
+struct Sys {
+    wifi_on: bool,
+    ssid: String,
+    nets: Vec<Net>,
+    bt_on: bool,
+    bt_connected_name: String,
+    devs: Vec<BtDev>,
+    vol: i32,
+    muted: bool,
+    sinks: Vec<Sink>,
+    bright: i32,
+    night: bool,
+    zoom: bool,
+    mirror: bool,
+    can_mirror: bool,
+    profile: String,
+    pp_ok: bool,
+    dnd: bool,
+    uptime: u64,
+    caffeine: Option<Child>,
+    record: Option<Child>,
+    record_file: String,
+    record_started: Option<Instant>,
+    bt_scan: Option<Child>,
+}
+
+/// Spawn a long-lived helper whose lifetime is bound to the shell:
+/// the child gets PR_SET_PDEATHSIG so it dies with us (the QML
+/// shell's Process semantics — a shell restart or crash must not
+/// leave a caffeine lock or a recorder running behind).
+fn spawn_child(program: &str, args: &[&str]) -> Option<Child> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn().ok()
+}
+
+fn spawn_detached(program: &str, args: &[&str]) {
+    let _ = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn refresh_basics(sys: &mut Sys) {
+    sys.wifi_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
+    sys.ssid = String::new();
+    if sys.wifi_on {
+        if let Some(out) = cmd_out(
+            "nmcli",
+            &[
+                "-t",
+                "-f",
+                "IN-USE,SSID",
+                "device",
+                "wifi",
+                "list",
+                "--rescan",
+                "no",
+            ],
+        ) {
+            for line in out.lines() {
+                let mut parts = line.splitn(2, ':');
+                if parts.next() == Some("*") {
+                    sys.ssid = parts.next().unwrap_or("").replace("\\:", ":");
+                    break;
+                }
+            }
+        }
+    }
+
+    sys.bt_on = cmd_out("bluetoothctl", &["show"])
+        .map(|out| out.contains("Powered: yes"))
+        .unwrap_or(false);
+    sys.bt_connected_name = String::new();
+    if sys.bt_on {
+        if let Some(out) = cmd_out("bluetoothctl", &["devices", "Connected"]) {
+            if let Some(line) = out.lines().next() {
+                // "Device AA:BB:CC:DD:EE:FF Name"
+                sys.bt_connected_name = line.splitn(3, ' ').nth(2).unwrap_or("").to_string();
+            }
+        }
+    }
+
+    if let Some(out) = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+        sys.muted = out.contains("MUTED");
+        sys.vol = out
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| (v * 100.0).round() as i32)
+            .unwrap_or(0);
+    }
+
+    if let Some(pct) = cmd_out("brightnessctl", &["-m"]).and_then(|out| {
+        out.split(',')
+            .nth(3)
+            .and_then(|f| f.trim().trim_end_matches('%').parse::<i32>().ok())
+    }) {
+        sys.bright = pct;
+    }
+
+    sys.night = cmd_out("pgrep", &["-x", "hyprsunset"]).is_some();
+
+    if let Some(out) = cmd_out("hyprctl", &["getoption", "cursor:zoom_factor", "-j"]) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+            if let Some(f) = v["float"].as_f64() {
+                sys.zoom = f > 1.01;
+            }
+        }
+    }
+
+    if let Some(out) = cmd_out("hyprctl", &["monitors", "all", "-j"]) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+            if let Some(arr) = v.as_array() {
+                sys.can_mirror = arr.len() >= 2;
+                sys.mirror = arr.iter().any(|m| {
+                    let mo = &m["mirrorOf"];
+                    !(mo.is_null()
+                        || mo.as_str() == Some("none")
+                        || mo.as_str() == Some("")
+                        || mo.as_i64() == Some(-1))
+                });
+                if sys.mirror {
+                    sys.can_mirror = true;
+                }
+            }
+        }
+    }
+
+    sys.pp_ok = Command::new("busctl")
+        .args([
+            "--system",
+            "--no-pager",
+            "status",
+            "net.hadess.PowerProfiles",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    sys.profile = String::new();
+    if sys.pp_ok {
+        if let Some(out) = cmd_out(
+            "busctl",
+            &[
+                "--system",
+                "get-property",
+                "net.hadess.PowerProfiles",
+                "/net/hadess/PowerProfiles",
+                "net.hadess.PowerProfiles",
+                "ActiveProfile",
+            ],
+        ) {
+            // s "balanced"
+            sys.profile = out
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_string();
+        }
+    }
+
+    if let Ok(text) = std::fs::read_to_string("/proc/uptime") {
+        sys.uptime = text
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v as u64)
+            .unwrap_or(0);
+    }
+}
+
+fn load_nets(sys: &mut Sys) {
+    sys.nets.clear();
+    if !sys.wifi_on {
+        return;
+    }
+    let known: HashSet<String> = cmd_out("nmcli", &["-t", "-f", "NAME", "connection", "show"])
+        .map(|out| out.lines().map(|l| l.replace("\\:", ":")).collect())
+        .unwrap_or_default();
+    if let Some(out) = cmd_out(
+        "nmcli",
+        &[
+            "-t",
+            "-f",
+            "IN-USE,SSID,SIGNAL,SECURITY",
+            "device",
+            "wifi",
+            "list",
+            "--rescan",
+            "no",
+        ],
+    ) {
+        let mut seen: HashSet<String> = HashSet::new();
+        for line in out.lines() {
+            // Terse nmcli escapes ':' inside fields as '\:'; SSIDs
+            // with colons are rare enough that a simple split with
+            // the fixed field positions from both ends is fine:
+            // IN-USE first, SIGNAL/SECURITY last two.
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() < 4 {
+                continue;
+            }
+            let active = fields[0] == "*";
+            let security = fields[fields.len() - 1];
+            let signal: i32 = fields[fields.len() - 2].parse().unwrap_or(0);
+            let ssid = fields[1..fields.len() - 2].join(":");
+            if ssid.is_empty() || !seen.insert(ssid.clone()) {
+                continue;
+            }
+            sys.nets.push(Net {
+                known: known.contains(&ssid),
+                ssid,
+                signal,
+                secured: !security.is_empty() && security != "--",
+                active,
+            });
+        }
+        sys.nets
+            .sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
+    }
+}
+
+fn load_devs(sys: &mut Sys) {
+    sys.devs.clear();
+    if !sys.bt_on {
+        return;
+    }
+    let parse_set = |out: Option<String>| -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        if let Some(out) = out {
+            for line in out.lines() {
+                let mut parts = line.splitn(3, ' ');
+                let _ = parts.next();
+                if let (Some(addr), Some(name)) = (parts.next(), parts.next()) {
+                    map.insert(addr.to_string(), name.to_string());
+                }
+            }
+        }
+        map
+    };
+    let all = parse_set(cmd_out("bluetoothctl", &["devices"]));
+    let paired = parse_set(cmd_out("bluetoothctl", &["devices", "Paired"]));
+    let connected = parse_set(cmd_out("bluetoothctl", &["devices", "Connected"]));
+    for (addr, name) in &all {
+        sys.devs.push(BtDev {
+            addr: addr.clone(),
+            name: name.clone(),
+            connected: connected.contains_key(addr),
+            paired: paired.contains_key(addr),
+            trusted: false,
+        });
+    }
+    sys.devs.sort_by(|a, b| {
+        let rank = |d: &BtDev| if d.connected { 0 } else if d.paired { 1 } else { 2 };
+        rank(a).cmp(&rank(b)).then(a.name.cmp(&b.name))
+    });
+}
+
+fn load_sinks(sys: &mut Sys) {
+    sys.sinks.clear();
+    let default = cmd_out("pactl", &["get-default-sink"]).unwrap_or_default();
+    if let Some(out) = cmd_out("pactl", &["list", "sinks"]) {
+        let mut name = String::new();
+        let mut desc = String::new();
+        let mut flush = |name: &str, desc: &str, sinks: &mut Vec<Sink>| {
+            if !name.is_empty() {
+                sinks.push(Sink {
+                    is_default: name == default,
+                    name: name.to_string(),
+                    desc: if desc.is_empty() {
+                        name.to_string()
+                    } else {
+                        desc.to_string()
+                    },
+                });
+            }
+        };
+        for line in out.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("Name: ") {
+                flush(&name, &desc, &mut sys.sinks);
+                name = v.to_string();
+                desc = String::new();
+            } else if let Some(v) = line.strip_prefix("Description: ") {
+                desc = v.to_string();
+            }
+        }
+        flush(&name, &desc, &mut sys.sinks);
+    }
+}
+
+fn uptime_pretty(total: u64) -> String {
+    if total == 0 {
+        return "<1m".to_string();
+    }
+    let d = total / 86400;
+    let h = (total % 86400) / 3600;
+    let m = (total % 3600) / 60;
+    let mut parts: Vec<String> = Vec::new();
+    if d > 0 {
+        parts.push(format!("{d}d"));
+    }
+    if h > 0 {
+        parts.push(format!("{h}h"));
+    }
+    // Minutes only matter below the day scale (UptimeService.pretty).
+    if d == 0 && m > 0 {
+        parts.push(format!("{m}m"));
+    }
+    if parts.is_empty() {
+        "<1m".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn dnd_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}/.config/jml-shell/state.json", home()))
+}
+
+fn load_dnd() -> bool {
+    read_json(&dnd_path())
+        .and_then(|v| v["dnd"].as_bool())
+        .unwrap_or(false)
+}
+
+fn save_dnd(on: bool) {
+    let path = dnd_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(
+        path,
+        serde_json::json!({ "dnd": on }).to_string(),
+    );
+}
+
+// ---------------------------------------------------------------------
+// Widgets
+// ---------------------------------------------------------------------
+
+struct Hero {
+    root: GtkBox,
+    circle: Button,
+    circle_img: Image,
+    text_btn: Button,
+    sub: Label,
+}
+
+struct Tile {
+    btn: Button,
+    img: Image,
+    label: Label,
+}
+
+struct Ui {
+    window: ApplicationWindow,
+    stack: Stack,
+    provider: gtk4::CssProvider,
+    theme: RefCell<Theme>,
+    sys: RefCell<Sys>,
+    guard: Cell<bool>,
+    uptime: Label,
+    wifi: Hero,
+    bt: Hero,
+    dark: Hero,
+    focus: Hero,
+    bright_scale: Scale,
+    bright_val: Label,
+    bright_img: Image,
+    sound_scale: Scale,
+    sound_val: Label,
+    sound_img: Image,
+    tiles: HashMap<&'static str, Tile>,
+    wifi_list: GtkBox,
+    bt_list: GtkBox,
+    audio_list: GtkBox,
+    profile_list: GtkBox,
+    power_imgs: Vec<(Image, &'static str)>,
+    prompt_ssid: RefCell<Option<String>>,
+    hidden_form: Cell<bool>,
+    wifi_sig: RefCell<String>,
+    bt_sig: RefCell<String>,
+    audio_sig: RefCell<String>,
+    pp_sig: RefCell<String>,
+}
+
+fn hoverable(widget: &impl IsA<gtk4::Widget>) {
+    let motion = gtk4::EventControllerMotion::new();
+    let target = widget.clone().upcast::<gtk4::Widget>();
+    motion.connect_enter(move |_, _, _| target.add_css_class("qs-hover"));
+    let target = widget.clone().upcast::<gtk4::Widget>();
+    motion.connect_leave(move |_| target.remove_css_class("qs-hover"));
+    widget.add_controller(motion);
+    widget.set_cursor_from_name(Some("pointer"));
+}
+
+fn clickable(widget: &impl IsA<gtk4::Widget>, f: impl Fn() + 'static) {
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_button(gdk::BUTTON_PRIMARY);
+    gesture.connect_pressed(move |_, _, _, _| f());
+    widget.add_controller(gesture);
+    widget.set_cursor_from_name(Some("pointer"));
+}
+
+/// One hero row: a 46px state circle plus a title/subtitle column.
+/// In card mode the row is its own 215x68 radius-24 card (Dark Mode,
+/// Focus); inside the network card it is a 63px transparent row
+/// whose hover lifts (Wi-Fi, Bluetooth).
+fn hero(card: bool, title: &str, title_class: &str, sub_class: &str) -> Hero {
+    let root = GtkBox::new(Orientation::Horizontal, 0);
+    if card {
+        root.add_css_class("qs-card24");
+        root.set_size_request(215, 68);
+    } else {
+        root.add_css_class("qs-hero");
+        root.set_size_request(-1, 63);
+        hoverable(&root);
+    }
+    let circle = Button::new();
+    circle.add_css_class("qs-circle");
+    circle.set_margin_start(12);
+    circle.set_size_request(46, 46);
+    circle.set_valign(gtk4::Align::Center);
+    circle.set_focusable(false);
+    let circle_img = Image::new();
+    circle_img.set_pixel_size(24);
+    circle.set_child(Some(&circle_img));
+    root.append(&circle);
+
+    let text_btn = Button::new();
+    text_btn.add_css_class("qs-ghost");
+    text_btn.set_hexpand(true);
+    text_btn.set_focusable(false);
+    let texts = GtkBox::new(Orientation::Vertical, 2);
+    texts.set_valign(gtk4::Align::Center);
+    texts.set_margin_start(12);
+    let title_label = Label::new(Some(title));
+    title_label.add_css_class(title_class);
+    title_label.set_halign(gtk4::Align::Start);
+    let sub = Label::new(None);
+    sub.add_css_class(sub_class);
+    sub.set_halign(gtk4::Align::Start);
+    sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    sub.set_max_width_chars(18);
+    texts.append(&title_label);
+    texts.append(&sub);
+    text_btn.set_child(Some(&texts));
+    root.append(&text_btn);
+
+    Hero {
+        root,
+        circle,
+        circle_img,
+        text_btn,
+        sub,
+    }
+}
+
+/// A ControlSlider card: header row (icon + label, value at the
+/// right) over the pill slider, inside a radius-24 sunken card.
+fn slider_card(label: &str) -> (GtkBox, Button, Image, Label, Scale) {
+    let card = GtkBox::new(Orientation::Horizontal, 0);
+    card.add_css_class("qs-card24");
+    card.set_size_request(-1, 84);
+    card.set_margin_start(14);
+    card.set_margin_end(14);
+
+    let content = GtkBox::new(Orientation::Vertical, 10);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    content.set_valign(gtk4::Align::Center);
+    content.set_hexpand(true);
+
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let icon_btn = Button::new();
+    icon_btn.add_css_class("qs-ghost");
+    icon_btn.set_size_request(20, 20);
+    icon_btn.set_focusable(false);
+    let img = Image::new();
+    img.set_pixel_size(18);
+    icon_btn.set_child(Some(&img));
+    header.append(&icon_btn);
+    let label_widget = Label::new(Some(label));
+    label_widget.add_css_class("qs-slabel");
+    label_widget.set_valign(gtk4::Align::Center);
+    header.append(&label_widget);
+    let value = Label::new(None);
+    value.add_css_class("qs-svalue");
+    value.set_hexpand(true);
+    value.set_halign(gtk4::Align::End);
+    value.set_valign(gtk4::Align::Center);
+    header.append(&value);
+    content.append(&header);
+
+    let scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    scale.add_css_class("qs-slider");
+    scale.set_draw_value(false);
+    scale.set_hexpand(true);
+    scale.set_size_request(-1, 32);
+    content.append(&scale);
+
+    card.append(&content);
+    (card, icon_btn, img, value, scale)
+}
+
+fn quick_tile(label: &str) -> Tile {
+    let btn = Button::new();
+    btn.add_css_class("qs-tile");
+    btn.set_size_request(105, 80);
+    btn.set_focusable(false);
+    let content = GtkBox::new(Orientation::Vertical, 0);
+    let img = Image::new();
+    img.set_pixel_size(30);
+    img.set_margin_top(13);
+    img.set_halign(gtk4::Align::Center);
+    content.append(&img);
+    let label_widget = Label::new(Some(label));
+    label_widget.add_css_class("qs-tile-label");
+    label_widget.set_halign(gtk4::Align::Center);
+    label_widget.set_justify(gtk4::Justification::Center);
+    // No wrap: at 105px wide every label fits one line, and a
+    // wrapping label's natural height (measured at its minimum
+    // width) would inflate the tile past the QML tile height.
+    label_widget.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    label_widget.set_margin_top(6);
+    label_widget.set_margin_start(6);
+    label_widget.set_margin_end(6);
+    content.append(&label_widget);
+    btn.set_child(Some(&content));
+    Tile {
+        btn,
+        img,
+        label: label_widget,
+    }
+}
+
+/// A sub-panel page shell: back button + title (+ optional header
+/// action) over a scrolling list.
+fn sub_page(
+    title: &str,
+    action_icon: Option<&str>,
+) -> (GtkBox, Button, Option<Button>, GtkBox) {
+    let page = GtkBox::new(Orientation::Vertical, 0);
+    let header = GtkBox::new(Orientation::Horizontal, 0);
+    header.set_margin_start(14);
+    header.set_margin_end(14);
+    header.set_margin_top(14);
+    header.set_size_request(-1, 32);
+
+    let back = Button::new();
+    back.add_css_class("qs-back");
+    back.set_size_request(32, 32);
+    back.set_focusable(false);
+    let back_img = themed_image(&["go-previous-symbolic", "go-previous"], 18, "qs-ic-text");
+    back.set_child(Some(&back_img));
+    header.append(&back);
+
+    let title_label = Label::new(Some(title));
+    title_label.add_css_class("qs-ptitle");
+    title_label.set_margin_start(10);
+    title_label.set_valign(gtk4::Align::Center);
+    header.append(&title_label);
+
+    let mut action = None;
+    if let Some(icon) = action_icon {
+        let btn = Button::new();
+        btn.add_css_class("qs-back");
+        btn.set_size_request(32, 32);
+        btn.set_focusable(false);
+        btn.set_hexpand(false);
+        btn.set_halign(gtk4::Align::End);
+        let img = themed_image(&[icon, "view-refresh-symbolic"], 18, "qs-ic-text");
+        btn.set_child(Some(&img));
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        header.append(&spacer);
+        header.append(&btn);
+        action = Some(btn);
+    }
+    page.append(&header);
+
+    let list = GtkBox::new(Orientation::Vertical, 6);
+    list.set_margin_start(14);
+    list.set_margin_end(14);
+    list.set_margin_top(12);
+    list.set_margin_bottom(14);
+    let scroll = ScrolledWindow::new();
+    scroll.add_css_class("qs-scroll");
+    scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list));
+    page.append(&scroll);
+
+    (page, back, action, list)
+}
+
+fn clear_box(b: &GtkBox) {
+    while let Some(child) = b.first_child() {
+        b.remove(&child);
+    }
+}
+
+fn list_row() -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 0);
+    row.add_css_class("qs-row");
+    row.set_size_request(-1, 52);
+    hoverable(&row);
+    row
+}
+
+fn row_texts(name: &str, sub: &str) -> (GtkBox, Label) {
+    let texts = GtkBox::new(Orientation::Vertical, 2);
+    texts.set_valign(gtk4::Align::Center);
+    texts.set_margin_start(10);
+    texts.set_hexpand(true);
+    let name_label = Label::new(Some(name));
+    name_label.add_css_class("qs-row-name");
+    name_label.set_halign(gtk4::Align::Start);
+    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let sub_label = Label::new(Some(sub));
+    sub_label.add_css_class("qs-row-sub");
+    sub_label.set_halign(gtk4::Align::Start);
+    sub_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    texts.append(&name_label);
+    texts.append(&sub_label);
+    (texts, sub_label)
+}
+
+fn check_img(visible: bool) -> Image {
+    let img = themed_image(
+        &["object-select-symbolic", "emblem-ok-symbolic", "dialog-ok"],
+        18,
+        "qs-ic",
+    );
+    img.set_valign(gtk4::Align::Center);
+    img.set_visible(visible);
+    img
+}
+
+/// A small popup menu anchored to a row's "more" button.
+fn pop_menu(anchor: &impl IsA<gtk4::Widget>, items: Vec<(String, Rc<dyn Fn()>)>) {
+    let pop = Popover::new();
+    pop.set_has_arrow(false);
+    pop.add_css_class("qs-pop");
+    let content = GtkBox::new(Orientation::Vertical, 2);
+    for (label, f) in items {
+        let btn = Button::new();
+        btn.add_css_class("qs-popbtn");
+        btn.set_focusable(false);
+        let l = Label::new(Some(&label));
+        l.set_halign(gtk4::Align::Start);
+        btn.set_child(Some(&l));
+        let pop_ref = pop.clone();
+        btn.connect_clicked(move |_| {
+            pop_ref.popdown();
+            f();
+        });
+        content.append(&btn);
+    }
+    pop.set_child(Some(&content));
+    pop.set_parent(anchor);
+    pop.popup();
+}
+
+// ---------------------------------------------------------------------
+// Sub-panel lists
+// ---------------------------------------------------------------------
+
+fn sig_of(s: &str, parts: &[String]) -> String {
+    let mut out = s.to_string();
+    for p in parts {
+        out.push('|');
+        out.push_str(p);
+    }
+    out
+}
+
+fn rebuild_wifi_list(ui: &Rc<Ui>) {
+    let sys = ui.sys.borrow();
+    let sig = sig_of(
+        "wifi",
+        &sys.nets
+            .iter()
+            .map(|n| {
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    n.ssid, n.signal, n.secured, n.active, n.known
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let prompt = ui.prompt_ssid.borrow().clone();
+    let sig = format!("{sig}#{prompt:?}#{}", ui.hidden_form.get());
+    if *ui.wifi_sig.borrow() == sig && prompt.is_none() {
+        return;
+    }
+    *ui.wifi_sig.borrow_mut() = sig;
+    let nets = sys.nets.clone();
+    let wifi_on = sys.wifi_on;
+    drop(sys);
+
+    let list = &ui.wifi_list;
+    clear_box(list);
+    if !wifi_on {
+        let l = Label::new(Some("Wi-Fi is off"));
+        l.add_css_class("qs-hint");
+        l.set_margin_top(8);
+        list.append(&l);
+        return;
+    }
+    for net in &nets {
+        let row = list_row();
+        let band = if net.active || net.signal >= 75 {
+            "network-wireless-signal-excellent-symbolic"
+        } else if net.signal >= 50 {
+            "network-wireless-signal-good-symbolic"
+        } else if net.signal >= 25 {
+            "network-wireless-signal-ok-symbolic"
+        } else if net.signal > 0 {
+            "network-wireless-signal-weak-symbolic"
+        } else {
+            "network-wireless-signal-none-symbolic"
+        };
+        let img = themed_image(
+            &[band, "network-wireless-symbolic"],
+            20,
+            if net.active { "qs-ic" } else { "qs-ic-muted" },
+        );
+        img.set_valign(gtk4::Align::Center);
+        row.append(&img);
+
+        let status = if net.active {
+            "Connected".to_string()
+        } else if !net.known && net.secured {
+            "Password required".to_string()
+        } else if net.secured {
+            format!("Secured · {}%", net.signal)
+        } else {
+            format!("Open · {}%", net.signal)
+        };
+        let (texts, _) = row_texts(&net.ssid, &status);
+        row.append(&texts);
+        row.append(&check_img(net.active));
+
+        // "More" menu: Disconnect / Forget Network.
+        if net.active || net.known {
+            let more = Button::new();
+            more.add_css_class("qs-menubtn");
+            more.set_size_request(28, 28);
+            more.set_valign(gtk4::Align::Center);
+            more.set_focusable(false);
+            let more_img = themed_image(
+                &["view-more-symbolic", "open-menu-symbolic"],
+                16,
+                "qs-ic-muted",
+            );
+            more.set_child(Some(&more_img));
+            let ui2 = ui.clone();
+            let net2 = net.clone();
+            more.connect_clicked(move |btn| {
+                let mut items: Vec<(String, Rc<dyn Fn()>)> = Vec::new();
+                if net2.active {
+                    let ssid = net2.ssid.clone();
+                    let ui3 = ui2.clone();
+                    items.push((
+                        "Disconnect".to_string(),
+                        Rc::new(move || {
+                            cmd_run("nmcli", &["connection", "down", "id", &ssid]);
+                            later(ui3.clone(), 900, true);
+                        }) as Rc<dyn Fn()>,
+                    ));
+                }
+                if net2.known {
+                    let ssid = net2.ssid.clone();
+                    let ui3 = ui2.clone();
+                    items.push((
+                        "Forget Network".to_string(),
+                        Rc::new(move || {
+                            cmd_run("nmcli", &["connection", "delete", "id", &ssid]);
+                            later(ui3.clone(), 900, true);
+                        }) as Rc<dyn Fn()>,
+                    ));
+                }
+                pop_menu(btn, items);
+            });
+            row.append(&more);
+        }
+
+        if !net.active {
+            let ui2 = ui.clone();
+            let net2 = net.clone();
+            clickable(&row, move || wifi_connect(ui2.clone(), net2.clone()));
+        }
+        list.append(&row);
+
+        // Inline password prompt under the chosen network's row.
+        if prompt.as_deref() == Some(net.ssid.as_str()) {
+            list.append(&wifi_prompt(ui, net));
+        }
+    }
+
+    // Add Hidden Network: a ghost row opening an inline form.
+    let add = Button::new();
+    add.add_css_class("qs-ghost");
+    add.set_focusable(false);
+    let add_label = Label::new(Some("Add Hidden Network…"));
+    add_label.add_css_class("qs-row-name");
+    add_label.set_halign(gtk4::Align::Start);
+    add.set_child(Some(&add_label));
+    let ui2 = ui.clone();
+    add.connect_clicked(move |_| {
+        ui2.hidden_form.set(!ui2.hidden_form.get());
+        *ui2.wifi_sig.borrow_mut() = String::new();
+        rebuild_wifi_list(&ui2);
+    });
+    list.append(&add);
+    if ui.hidden_form.get() {
+        list.append(&hidden_form(ui));
+    }
+}
+
+fn wifi_prompt(ui: &Rc<Ui>, net: &Net) -> GtkBox {
+    let form = GtkBox::new(Orientation::Vertical, 6);
+    form.set_margin_start(12);
+    form.set_margin_end(12);
+    let entry = PasswordEntry::new();
+    entry.add_css_class("qs-entry");
+    entry.set_placeholder_text(Some("Password"));
+    form.append(&entry);
+    let buttons = GtkBox::new(Orientation::Horizontal, 6);
+    buttons.set_halign(gtk4::Align::End);
+    let cancel = Button::with_label("Cancel");
+    cancel.add_css_class("qs-smallbtn");
+    cancel.set_focusable(false);
+    let ui2 = ui.clone();
+    cancel.connect_clicked(move |_| {
+        *ui2.prompt_ssid.borrow_mut() = None;
+        *ui2.wifi_sig.borrow_mut() = String::new();
+        rebuild_wifi_list(&ui2);
+    });
+    buttons.append(&cancel);
+    let connect = Button::with_label("Connect");
+    connect.add_css_class("qs-smallbtn");
+    connect.add_css_class("accent");
+    connect.set_focusable(false);
+    let ui3 = ui.clone();
+    let ssid = net.ssid.clone();
+    connect.connect_clicked(move |_| {
+        let password = entry.text().to_string();
+        spawn_detached(
+            "nmcli",
+            &["device", "wifi", "connect", &ssid, "password", &password],
+        );
+        *ui3.prompt_ssid.borrow_mut() = None;
+        later(ui3.clone(), 2500, true);
+    });
+    buttons.append(&connect);
+    form.append(&buttons);
+    form
+}
+
+fn hidden_form(ui: &Rc<Ui>) -> GtkBox {
+    let form = GtkBox::new(Orientation::Vertical, 6);
+    form.set_margin_start(12);
+    form.set_margin_end(12);
+    let ssid = Entry::new();
+    ssid.add_css_class("qs-entry");
+    ssid.set_placeholder_text(Some("Network name"));
+    form.append(&ssid);
+    let password = PasswordEntry::new();
+    password.add_css_class("qs-entry");
+    password.set_placeholder_text(Some("Password (if any)"));
+    form.append(&password);
+    let buttons = GtkBox::new(Orientation::Horizontal, 6);
+    buttons.set_halign(gtk4::Align::End);
+    let connect = Button::with_label("Connect");
+    connect.add_css_class("qs-smallbtn");
+    connect.add_css_class("accent");
+    connect.set_focusable(false);
+    let ui2 = ui.clone();
+    connect.connect_clicked(move |_| {
+        let name = ssid.text().to_string();
+        let pw = password.text().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if pw.is_empty() {
+            spawn_detached("nmcli", &["device", "wifi", "connect", &name, "hidden", "yes"]);
+        } else {
+            spawn_detached(
+                "nmcli",
+                &[
+                    "device",
+                    "wifi",
+                    "connect",
+                    &name,
+                    "password",
+                    &pw,
+                    "hidden",
+                    "yes",
+                ],
+            );
+        }
+        ui2.hidden_form.set(false);
+        later(ui2.clone(), 2500, true);
+    });
+    buttons.append(&connect);
+    form.append(&buttons);
+    form
+}
+
+fn wifi_connect(ui: Rc<Ui>, net: Net) {
+    if net.known {
+        let script = format!(
+            "nmcli connection up id '{}' 2>/dev/null || nmcli device wifi connect '{}'",
+            net.ssid.replace('\'', "'\\''"),
+            net.ssid.replace('\'', "'\\''")
+        );
+        spawn_detached("bash", &["-c", &script]);
+        later(ui, 2500, true);
+    } else if net.secured {
+        *ui.prompt_ssid.borrow_mut() = Some(net.ssid.clone());
+        *ui.wifi_sig.borrow_mut() = String::new();
+        rebuild_wifi_list(&ui);
+    } else {
+        spawn_detached("nmcli", &["device", "wifi", "connect", &net.ssid]);
+        later(ui, 2500, true);
+    }
+}
+
+fn rebuild_bt_list(ui: &Rc<Ui>) {
+    let sys = ui.sys.borrow();
+    let sig = sig_of(
+        "bt",
+        &sys.devs
+            .iter()
+            .map(|d| format!("{}:{}:{}:{}", d.addr, d.name, d.connected, d.paired))
+            .collect::<Vec<_>>(),
+    );
+    if *ui.bt_sig.borrow() == sig {
+        return;
+    }
+    *ui.bt_sig.borrow_mut() = sig;
+    let devs = sys.devs.clone();
+    let bt_on = sys.bt_on;
+    drop(sys);
+
+    let list = &ui.bt_list;
+    clear_box(list);
+    if !bt_on {
+        let l = Label::new(Some("Bluetooth is off"));
+        l.add_css_class("qs-hint");
+        l.set_margin_top(8);
+        list.append(&l);
+        return;
+    }
+    if devs.is_empty() {
+        let l = Label::new(Some("No devices found"));
+        l.add_css_class("qs-hint");
+        l.set_margin_top(8);
+        list.append(&l);
+        return;
+    }
+    for dev in &devs {
+        let row = list_row();
+        let img = themed_image(
+            &["bluetooth-symbolic", "bluetooth"],
+            20,
+            if dev.connected { "qs-ic" } else { "qs-ic-muted" },
+        );
+        img.set_valign(gtk4::Align::Center);
+        row.append(&img);
+        let status = if dev.connected {
+            "Connected"
+        } else if dev.paired {
+            "Paired"
+        } else {
+            "Not paired"
+        };
+        let (texts, _) = row_texts(&dev.name, status);
+        row.append(&texts);
+        row.append(&check_img(dev.connected));
+
+        if dev.paired {
+            let more = Button::new();
+            more.add_css_class("qs-menubtn");
+            more.set_size_request(28, 28);
+            more.set_valign(gtk4::Align::Center);
+            more.set_focusable(false);
+            let more_img = themed_image(
+                &["view-more-symbolic", "open-menu-symbolic"],
+                16,
+                "qs-ic-muted",
+            );
+            more.set_child(Some(&more_img));
+            let ui2 = ui.clone();
+            let addr = dev.addr.clone();
+            more.connect_clicked(move |btn| {
+                let addr2 = addr.clone();
+                let ui3 = ui2.clone();
+                let items: Vec<(String, Rc<dyn Fn()>)> = vec![(
+                    "Forget Device".to_string(),
+                    Rc::new(move || {
+                        cmd_run("bluetoothctl", &["remove", &addr2]);
+                        later(ui3.clone(), 900, true);
+                    }) as Rc<dyn Fn()>,
+                )];
+                pop_menu(btn, items);
+            });
+            row.append(&more);
+        }
+
+        let ui2 = ui.clone();
+        let dev2 = dev.clone();
+        clickable(&row, move || {
+            if dev2.connected {
+                cmd_run("bluetoothctl", &["disconnect", &dev2.addr]);
+            } else if dev2.paired {
+                spawn_detached("bluetoothctl", &["connect", &dev2.addr]);
+            } else {
+                let script = format!(
+                    "bluetoothctl pair {} && bluetoothctl connect {}",
+                    dev2.addr, dev2.addr
+                );
+                spawn_detached("bash", &["-c", &script]);
+            }
+            later(ui2.clone(), 1500, true);
+        });
+        list.append(&row);
+    }
+}
+
+fn rebuild_audio_list(ui: &Rc<Ui>) {
+    let sys = ui.sys.borrow();
+    let sig = sig_of(
+        "audio",
+        &sys.sinks
+            .iter()
+            .map(|s| format!("{}:{}", s.name, s.is_default))
+            .collect::<Vec<_>>(),
+    );
+    if *ui.audio_sig.borrow() == sig {
+        return;
+    }
+    *ui.audio_sig.borrow_mut() = sig;
+    let sinks = sys.sinks.clone();
+    drop(sys);
+    let list = &ui.audio_list;
+    clear_box(list);
+    if sinks.is_empty() {
+        let l = Label::new(Some("No output devices"));
+        l.add_css_class("qs-hint");
+        l.set_margin_top(8);
+        list.append(&l);
+        return;
+    }
+    for sink in &sinks {
+        let row = list_row();
+        let img = themed_image(
+            &["audio-speakers-symbolic", "audio-card-symbolic", "audio-card"],
+            20,
+            if sink.is_default { "qs-ic" } else { "qs-ic-muted" },
+        );
+        img.set_valign(gtk4::Align::Center);
+        row.append(&img);
+        let (texts, _) = row_texts(&sink.desc, if sink.is_default { "Default output" } else { "" });
+        row.append(&texts);
+        row.append(&check_img(sink.is_default));
+        let ui2 = ui.clone();
+        let name = sink.name.clone();
+        clickable(&row, move || {
+            spawn_detached("pactl", &["set-default-sink", &name]);
+            later(ui2.clone(), 700, true);
+        });
+        list.append(&row);
+    }
+}
+
+const PROFILES: [(&str, &str, &str); 3] = [
+    ("performance", "Performance", "power-profile-performance-symbolic"),
+    ("balanced", "Balanced", "power-profile-balanced-symbolic"),
+    ("power-saver", "Power Saver", "power-profile-power-saver-symbolic"),
+];
+
+fn rebuild_profile_list(ui: &Rc<Ui>) {
+    let sys = ui.sys.borrow();
+    let (ok, current) = (sys.pp_ok, sys.profile.clone());
+    drop(sys);
+    let sig = format!("pp:{ok}:{current}");
+    if *ui.pp_sig.borrow() == sig {
+        return;
+    }
+    *ui.pp_sig.borrow_mut() = sig;
+    let list = &ui.profile_list;
+    clear_box(list);
+    if !ok {
+        let l = Label::new(Some("Power profiles are unavailable on this system"));
+        l.add_css_class("qs-hint");
+        l.set_margin_top(8);
+        list.append(&l);
+        return;
+    }
+    for (id, name, icon) in PROFILES {
+        let row = list_row();
+        let img = themed_image(
+            &[icon, "power-profile-balanced-symbolic"],
+            20,
+            if current == id { "qs-ic" } else { "qs-ic-muted" },
+        );
+        img.set_valign(gtk4::Align::Center);
+        row.append(&img);
+        let (texts, _) = row_texts(name, if current == id { "Active" } else { "" });
+        row.append(&texts);
+        row.append(&check_img(current == id));
+        let ui2 = ui.clone();
+        clickable(&row, move || {
+            cmd_run(
+                "busctl",
+                &[
+                    "--system",
+                    "set-property",
+                    "net.hadess.PowerProfiles",
+                    "/net/hadess/PowerProfiles",
+                    "net.hadess.PowerProfiles",
+                    "ActiveProfile",
+                    "s",
+                    id,
+                ],
+            );
+            later(ui2.clone(), 700, true);
+        });
+        list.append(&row);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Refresh
+// ---------------------------------------------------------------------
+
+fn later(ui: Rc<Ui>, ms: u32, lists: bool) {
+    glib::timeout_add_local_once(Duration::from_millis(ms as u64), move || {
+        refresh_basics(&mut ui.sys.borrow_mut());
+        refresh_widgets(&ui);
+        if lists {
+            rebuild_current_list(&ui);
+        }
+    });
+}
+
+fn rebuild_current_list(ui: &Rc<Ui>) {
+    match ui.stack.visible_child_name().as_deref() {
+        Some("wifi") => {
+            load_nets(&mut ui.sys.borrow_mut());
+            rebuild_wifi_list(ui);
+        }
+        Some("bluetooth") => {
+            load_devs(&mut ui.sys.borrow_mut());
+            rebuild_bt_list(ui);
+        }
+        Some("audio") => {
+            load_sinks(&mut ui.sys.borrow_mut());
+            rebuild_audio_list(ui);
+        }
+        Some("profiles") => rebuild_profile_list(ui),
+        _ => {}
+    }
+}
+
+fn set_icon_state(img: &Image, on: bool) {
+    if on {
+        img.remove_css_class("qs-ic");
+        img.add_css_class("qs-ic-on");
+    } else {
+        img.remove_css_class("qs-ic-on");
+        img.add_css_class("qs-ic");
+    }
+}
+
+fn set_tile(ui: &Ui, key: &str, on: bool, glyph_name: &'static str) {
+    let Some(tile) = ui.tiles.get(key) else { return };
+    let t = ui.theme.borrow();
+    if on {
+        tile.btn.add_css_class("on");
+    } else {
+        tile.btn.remove_css_class("on");
+    }
+    let tint = if on { t.on_active } else { t.icon };
+    if let Some(tex) = glyph(glyph_name, tint) {
+        tile.img.set_paintable(Some(&tex));
+    }
+}
+
+fn refresh_widgets(ui: &Ui) {
+    let t = ui.theme.borrow().clone();
+    let sys = ui.sys.borrow();
+
+    ui.uptime
+        .set_text(&format!("Uptime {}", uptime_pretty(sys.uptime)));
+
+    // Wi-Fi hero.
+    if sys.wifi_on {
+        ui.wifi.circle.add_css_class("on");
+    } else {
+        ui.wifi.circle.remove_css_class("on");
+    }
+    set_themed(
+        &ui.wifi.circle_img,
+        &["network-wireless-symbolic", "network-wireless"],
+    );
+    set_icon_state(&ui.wifi.circle_img, sys.wifi_on);
+    ui.wifi.sub.set_text(if !sys.wifi_on {
+        "Off"
+    } else if !sys.ssid.is_empty() {
+        &sys.ssid
+    } else {
+        "Not connected"
+    });
+
+    // Bluetooth hero.
+    if sys.bt_on {
+        ui.bt.circle.add_css_class("on");
+    } else {
+        ui.bt.circle.remove_css_class("on");
+    }
+    set_themed(&ui.bt.circle_img, &["bluetooth-symbolic", "bluetooth"]);
+    set_icon_state(&ui.bt.circle_img, sys.bt_on);
+    ui.bt.sub.set_text(if !sys.bt_on {
+        "Off"
+    } else if !sys.bt_connected_name.is_empty() {
+        &sys.bt_connected_name
+    } else {
+        "On"
+    });
+
+    // Dark Mode hero: the state is the theme's own dark flag.
+    if t.dark {
+        ui.dark.circle.add_css_class("on");
+    } else {
+        ui.dark.circle.remove_css_class("on");
+    }
+    if let Some(tex) = glyph("dark-mode", if t.dark { t.on_active } else { t.icon }) {
+        ui.dark.circle_img.set_paintable(Some(&tex));
+    }
+    ui.dark.sub.set_text(if t.dark { "On" } else { "Off" });
+
+    // Focus hero (Do Not Disturb).
+    if sys.dnd {
+        ui.focus.circle.add_css_class("on");
+    } else {
+        ui.focus.circle.remove_css_class("on");
+    }
+    if let Some(tex) = glyph("bell-off", if sys.dnd { t.on_active } else { t.icon }) {
+        ui.focus.circle_img.set_paintable(Some(&tex));
+    }
+    ui.focus.sub.set_text(if sys.dnd { "On" } else { "Off" });
+
+    // Sliders.
+    ui.guard.set(true);
+    ui.bright_scale.set_value(sys.bright as f64);
+    ui.sound_scale.set_value(sys.vol as f64);
+    ui.guard.set(false);
+    ui.bright_val.set_text(&format!("{}%", sys.bright));
+    let bright_glyph = if sys.bright < 34 {
+        "brightness-low"
+    } else if sys.bright < 67 {
+        "brightness-medium"
+    } else {
+        "brightness-high"
+    };
+    if let Some(tex) = glyph(bright_glyph, t.icon) {
+        ui.bright_img.set_paintable(Some(&tex));
+    }
+    let sound_text = if sys.muted {
+        "Muted".to_string()
+    } else {
+        format!("{}%", sys.vol)
+    };
+    ui.sound_val.set_text(&sound_text);
+    let sound_glyph = if sys.muted || sys.vol <= 0 {
+        "volume-off"
+    } else if sys.vol < 34 {
+        "volume-low"
+    } else if sys.vol < 67 {
+        "volume-medium"
+    } else {
+        "volume-high"
+    };
+    if let Some(tex) = glyph(
+        sound_glyph,
+        if sys.muted { t.text_muted } else { t.icon },
+    ) {
+        ui.sound_img.set_paintable(Some(&tex));
+    }
+
+    // Quick tiles.
+    let recording = sys.record.is_some();
+    set_tile(ui, "caffeine", sys.caffeine.is_some(), "coffee");
+    set_tile(ui, "mirror", sys.mirror, "display-mode");
+    if let Some(tile) = ui.tiles.get("mirror") {
+        tile.btn.set_opacity(if sys.can_mirror { 1.0 } else { 0.4 });
+        tile.btn.set_sensitive(sys.can_mirror);
+    }
+    set_tile(ui, "record", recording, "record");
+    if let Some(tile) = ui.tiles.get("record") {
+        if recording {
+            let secs = sys
+                .record_started
+                .map(|i| i.elapsed().as_secs())
+                .unwrap_or(0);
+            tile.label.set_text(&format!("{}:{:02}", secs / 60, secs % 60));
+        } else {
+            tile.label.set_text("Screen Record");
+        }
+    }
+    set_tile(ui, "night", sys.night, "moon");
+    set_tile(ui, "picker", false, "picker");
+    set_tile(ui, "output", false, "media-output");
+    set_tile(ui, "zoom", sys.zoom, "zoom");
+    set_tile(ui, "profile", false, "speedometer");
+
+    // Header + power glyphs share the theme icon tint.
+    for (img, name) in &ui.power_imgs {
+        if let Some(tex) = glyph(name, t.icon) {
+            img.set_paintable(Some(&tex));
+        }
+    }
+}
+
+fn apply_theme(ui: &Ui) {
+    let t = load_theme();
+    let changed = {
+        let cur = ui.theme.borrow();
+        cur.dark != t.dark || cur.font != t.font || cur.panel_bg != t.panel_bg
+    };
+    if changed {
+        ui.provider.load_from_data(&theme_css(&t));
+        *ui.theme.borrow_mut() = t;
+    }
+}
+
+fn refresh_full(ui: &Rc<Ui>) {
+    refresh_basics(&mut ui.sys.borrow_mut());
+    apply_theme(ui);
+    refresh_widgets(ui);
+    rebuild_current_list(ui);
+}
+
+// ---------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------
+
+fn toggle_dark(ui: &Rc<Ui>) {
+    let new_dark = !ui.theme.borrow().dark;
+    if let Some(path) = prefs_path() {
+        let mut value = read_json(&path).unwrap_or(serde_json::json!({ "version": 1 }));
+        if !value["appearance"].is_object() {
+            value["appearance"] = serde_json::json!({});
+        }
+        value["appearance"]["darkMode"] = serde_json::json!(new_dark);
+        if let Ok(text) = serde_json::to_string_pretty(&value) {
+            let _ = std::fs::write(&path, text);
+        }
+    }
+    let script = format!("{}/.config/quickshell/scripts/theme-mode.sh", home());
+    spawn_detached(&script, &[if new_dark { "dark" } else { "light" }]);
+    apply_theme(ui);
+    refresh_widgets(ui);
+}
+
+fn toggle_caffeine(ui: &Rc<Ui>) {
+    {
+        let mut sys = ui.sys.borrow_mut();
+        if let Some(mut child) = sys.caffeine.take() {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+        } else {
+            sys.caffeine = spawn_child(
+                "systemd-inhibit",
+                &[
+                    "--what=idle:sleep",
+                    "--who=JML Shell",
+                    "--why=Caffeine active",
+                    "--mode=block",
+                    "sleep",
+                    "infinity",
+                ],
+            );
+        }
+    }
+    refresh_widgets(ui);
+}
+
+fn toggle_night(ui: &Rc<Ui>) {
+    if ui.sys.borrow().night {
+        cmd_run("pkill", &["-x", "hyprsunset"]);
+    } else {
+        spawn_detached("bash", &["-c", "hyprsunset -t 4500 >/dev/null 2>&1 &"]);
+    }
+    later(ui.clone(), 500, false);
+}
+
+fn toggle_zoom(ui: &Rc<Ui>) {
+    let target = if ui.sys.borrow().zoom { "1.0" } else { "2.0" };
+    let eval = format!(
+        "hl.config({{ cursor = {{ zoom_factor = {target}, zoom_rigid = false }} }})"
+    );
+    cmd_run("hyprctl", &["eval", &eval]);
+    later(ui.clone(), 500, false);
+}
+
+fn toggle_record(ui: &Rc<Ui>) {
+    let mut started = false;
+    {
+        let mut sys = ui.sys.borrow_mut();
+        if let Some(child) = sys.record.take() {
+            let pid = child.id();
+            cmd_run("kill", &["-INT", &pid.to_string()]);
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+            sys.record_started = None;
+        } else {
+            let dir = format!("{}/Videos/Screencasts", home());
+            let _ = std::fs::create_dir_all(&dir);
+            let now = glib::DateTime::now_local().expect("local time");
+            let stamp = now.format("%Y%m%d_%H%M%S").expect("stamp");
+            let file = format!("{dir}/Recording_{stamp}.mp4");
+            let mut args: Vec<String> = vec!["wf-recorder".to_string()];
+            if let Some(out) = cmd_out("hyprctl", &["monitors", "-j"]) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+                    if let Some(name) = v.as_array().and_then(|arr| {
+                        arr.iter()
+                            .find(|m| m["focused"].as_bool() == Some(true))
+                            .and_then(|m| m["name"].as_str().map(|s| s.to_string()))
+                    }) {
+                        if name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                        {
+                            args.push("-o".to_string());
+                            args.push(name);
+                        }
+                    }
+                }
+            }
+            args.push("-a".to_string());
+            args.push("-f".to_string());
+            args.push(file.clone());
+            let arg_refs: Vec<&str> = args[1..].iter().map(|s| s.as_str()).collect();
+            if let Some(child) = spawn_child(&args[0], &arg_refs) {
+                sys.record = Some(child);
+                sys.record_started = Some(Instant::now());
+                sys.record_file = file;
+                started = true;
+            }
+        }
+    }
+    if started {
+        let file_name = ui
+            .sys
+            .borrow()
+            .record_file
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        cmd_run(
+            "notify-send",
+            &["-a", "Screencast", "-t", "4000", "Screencast recording", &file_name],
+        );
+    }
+    refresh_widgets(ui);
+}
+
+/// Mirror toggle in the DisplayService spirit: full monitor specs
+/// for every output through one eval, mirror cleared explicitly
+/// (an absent mirror field does not un-mirror on this Hyprland).
+/// Runtime-only — the QML service also persists monitors.lua.
+fn toggle_mirror(ui: &Rc<Ui>) {
+    let Some(out) = cmd_out("hyprctl", &["monitors", "all", "-j"]) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
+        return;
+    };
+    let Some(arr) = v.as_array() else { return };
+    struct Mon {
+        name: String,
+        mode: String,
+        x: i64,
+        y: i64,
+        scale: f64,
+        mirror_of: String,
+    }
+    let mons: Vec<Mon> = arr
+        .iter()
+        .filter_map(|m| {
+            let name = m["name"].as_str()?.to_string();
+            let w = m["width"].as_i64()?;
+            let h = m["height"].as_i64()?;
+            let r = m["refreshRate"].as_f64().unwrap_or(60.0);
+            let mirror_of = match &m["mirrorOf"] {
+                serde_json::Value::String(s) if s != "none" && !s.is_empty() => s.clone(),
+                serde_json::Value::Number(n) if n.as_i64() != Some(-1) => n.to_string(),
+                _ => String::new(),
+            };
+            Some(Mon {
+                name,
+                mode: format!("{w}x{h}@{r:.2}"),
+                x: m["x"].as_i64().unwrap_or(0),
+                y: m["y"].as_i64().unwrap_or(0),
+                scale: m["scale"].as_f64().unwrap_or(1.0),
+                mirror_of,
+            })
+        })
+        .collect();
+    if mons.len() < 2 {
+        return;
+    }
+    let spec = |m: &Mon, x: i64, y: i64, mirror: &str| {
+        let scale = if m.scale.fract() == 0.0 {
+            format!("{}", m.scale as i64)
+        } else {
+            format!("{}", m.scale)
+        };
+        format!(
+            "hl.monitor({{ output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {}, mirror = \"{}\" }})",
+            m.name, m.mode, x, y, scale, mirror
+        )
+    };
+    let any_mirror = mons.iter().any(|m| !m.mirror_of.is_empty());
+    let mut lua = String::new();
+    if any_mirror {
+        // Fallback restore (no snapshot in this shell): lay the
+        // outputs side by side at y=0, like DisplayService's
+        // booted-mirrored path.
+        let mut cursor: i64 = 0;
+        for m in &mons {
+            lua.push_str(&spec(m, cursor, 0, ""));
+            lua.push('\n');
+            let logical_w = (m.mode.split('x').next().and_then(|w| w.parse::<f64>().ok())
+                .unwrap_or(1920.0)
+                / m.scale)
+                .round() as i64;
+            cursor += logical_w;
+        }
+    } else {
+        let source = mons
+            .iter()
+            .find(|m| m.name.starts_with("eDP"))
+            .unwrap_or(&mons[0]);
+        let target = mons
+            .iter()
+            .find(|m| m.name != source.name)
+            .unwrap_or(&mons[1]);
+        for m in &mons {
+            let mirror = if m.name == target.name {
+                source.name.as_str()
+            } else {
+                ""
+            };
+            lua.push_str(&spec(m, m.x, m.y, mirror));
+            lua.push('\n');
+        }
+    }
+    cmd_run("hyprctl", &["eval", &lua]);
+    later(ui.clone(), 800, false);
+}
+
+fn start_bt_scan(ui: &Rc<Ui>) {
+    let mut sys = ui.sys.borrow_mut();
+    if sys.bt_on && sys.bt_scan.is_none() {
+        sys.bt_scan = spawn_child("bluetoothctl", &["scan", "on"]);
+    }
+}
+
+fn stop_bt_scan(ui: &Rc<Ui>) {
+    if let Some(mut child) = ui.sys.borrow_mut().bt_scan.take() {
+        let _ = child.kill();
+    }
+}
+
+// ---------------------------------------------------------------------
+// Build
+// ---------------------------------------------------------------------
+
+const POWER_ACTIONS: [(&str, &str, &[&str]); 6] = [
+    ("Lock", "lock", &["hyprlock"]),
+    ("Hibernate", "moon-sleep", &["systemctl", "hibernate"]),
+    ("Logout", "logout", &["hyprctl", "dispatch", "exit"]),
+    ("Shutdown", "power", &["systemctl", "poweroff"]),
+    ("Suspend", "moon", &["systemctl", "suspend"]),
+    ("Restart", "reboot", &["systemctl", "reboot"]),
+];
+
+pub fn build_control_center(app: &Application) -> ControlCenter {
+    // The Power page's hold-to-confirm uses the long-press gesture;
+    // qs holds for 1000 ms.
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_property("gtk-long-press-time", 1000u32);
+    }
+
+    let theme0 = load_theme();
+
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("JML Shell — Control Center")
+        .build();
+    window.add_css_class("cc-window");
+    window.init_layer_shell();
+    crate::pin_to_primary(&window);
+    window.set_namespace(Some("jml-shell-control-center"));
+    window.set_layer(Layer::Top);
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Bottom, true);
+    window.set_anchor(Edge::Top, false);
+    window.set_anchor(Edge::Left, false);
+    window.set_margin(Edge::Right, 12);
+    window.set_margin(Edge::Bottom, 56);
+
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(&theme_css(&theme0));
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
+    let stack = Stack::new();
+
+    // ---------- main page ----------
+    let main_page = GtkBox::new(Orientation::Vertical, 0);
+
+    let header = GtkBox::new(Orientation::Horizontal, 0);
+    header.set_margin_start(22);
+    header.set_margin_end(22);
+    header.set_margin_top(14);
+    header.set_size_request(-1, 30);
+    let uptime = Label::new(None);
+    uptime.add_css_class("qs-uptime");
+    uptime.set_valign(gtk4::Align::Center);
+    header.append(&uptime);
+    let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    header_spacer.set_hexpand(true);
+    header.append(&header_spacer);
+
+    let mut power_imgs: Vec<(Image, &'static str)> = Vec::new();
+    let settings_btn = Button::new();
+    settings_btn.add_css_class("qs-iconbtn");
+    settings_btn.set_size_request(30, 30);
+    settings_btn.set_focusable(false);
+    let settings_img = glyph_image("settings", theme0.icon, 20);
+    settings_btn.set_child(Some(&settings_img));
+    power_imgs.push((settings_img, "settings"));
+    header.append(&settings_btn);
+    let power_btn = Button::new();
+    power_btn.add_css_class("qs-iconbtn");
+    power_btn.set_size_request(30, 30);
+    power_btn.set_margin_start(8);
+    power_btn.set_focusable(false);
+    let power_img = glyph_image("power", theme0.icon, 16);
+    power_btn.set_child(Some(&power_img));
+    power_imgs.push((power_img, "power"));
+    header.append(&power_btn);
+    main_page.append(&header);
+
+    // Top block: network card | Dark Mode / Focus.
+    let top = GtkBox::new(Orientation::Horizontal, 5);
+    top.set_margin_start(14);
+    top.set_margin_end(14);
+    top.set_margin_top(12);
+    top.set_size_request(-1, 141);
+
+    let network_card = GtkBox::new(Orientation::Vertical, 0);
+    network_card.add_css_class("qs-card");
+    network_card.set_size_request(215, 141);
+    let network_inner = GtkBox::new(Orientation::Vertical, 5);
+    network_inner.set_margin_start(5);
+    network_inner.set_margin_end(5);
+    network_inner.set_margin_top(5);
+    network_inner.set_margin_bottom(5);
+    let wifi = hero(false, "Wi-Fi", "qs-htitle", "qs-hsub");
+    let bt = hero(false, "Bluetooth", "qs-htitle", "qs-hsub");
+    network_inner.append(&wifi.root);
+    network_inner.append(&bt.root);
+    network_card.append(&network_inner);
+    top.append(&network_card);
+
+    let right_col = GtkBox::new(Orientation::Vertical, 5);
+    let dark = hero(true, "Dark Mode", "qs-ctitle", "qs-csub");
+    let focus = hero(true, "Focus", "qs-ctitle", "qs-csub");
+    right_col.append(&dark.root);
+    right_col.append(&focus.root);
+    top.append(&right_col);
+    main_page.append(&top);
+
+    let (bright_card, _bright_btn, bright_img, bright_val, bright_scale) =
+        slider_card("Brightness");
+    bright_card.set_margin_top(12);
+    main_page.append(&bright_card);
+    let (sound_card, sound_btn, sound_img, sound_val, sound_scale) = slider_card("Sound");
+    sound_card.set_margin_top(12);
+    main_page.append(&sound_card);
+
+    let grid = Grid::new();
+    grid.set_column_spacing(5);
+    grid.set_row_spacing(5);
+    grid.set_column_homogeneous(true);
+    grid.set_margin_start(14);
+    grid.set_margin_end(14);
+    grid.set_margin_top(12);
+    grid.set_margin_bottom(14);
+    grid.set_halign(gtk4::Align::Center);
+    let mut tiles: HashMap<&'static str, Tile> = HashMap::new();
+    let tile_defs: [(&'static str, &str); 8] = [
+        ("caffeine", "Caffeine"),
+        ("mirror", "Mirror Screen"),
+        ("record", "Screen Record"),
+        ("night", "Night Light"),
+        ("picker", "Color Picker"),
+        ("output", "Output"),
+        ("zoom", "Zoom"),
+        ("profile", "Power Profile"),
+    ];
+    for (i, (key, label)) in tile_defs.iter().enumerate() {
+        let tile = quick_tile(label);
+        grid.attach(&tile.btn, (i % 4) as i32, (i / 4) as i32, 1, 1);
+        tiles.insert(key, tile);
+    }
+    main_page.append(&grid);
+    stack.add_named(&main_page, Some("main"));
+
+    // ---------- sub-pages ----------
+    let (wifi_page, wifi_back, wifi_rescan, wifi_list) =
+        sub_page("Wi-Fi", Some("view-refresh-symbolic"));
+    stack.add_named(&wifi_page, Some("wifi"));
+    let (bt_page, bt_back, bt_rescan, bt_list) =
+        sub_page("Bluetooth", Some("view-refresh-symbolic"));
+    stack.add_named(&bt_page, Some("bluetooth"));
+    let (audio_page, audio_back, _audio_action, audio_list) = sub_page("Audio Output", None);
+    stack.add_named(&audio_page, Some("audio"));
+    let (profile_page, profile_back, _profile_action, profile_list) =
+        sub_page("Power Profile", None);
+    stack.add_named(&profile_page, Some("profiles"));
+
+    let (power_page, power_back, _power_action, power_list) = sub_page("Power", None);
+    let hint = Label::new(Some("Press and hold an action to confirm"));
+    hint.add_css_class("qs-hint");
+    hint.set_halign(gtk4::Align::Start);
+    power_list.append(&hint);
+    let mut power_buttons: Vec<(Button, &[&str])> = Vec::new();
+    for (label, glyph_name, cmd) in POWER_ACTIONS {
+        let btn = Button::new();
+        btn.add_css_class("qs-powerbtn");
+        btn.set_size_request(-1, 52);
+        btn.set_focusable(false);
+        let content = GtkBox::new(Orientation::Horizontal, 0);
+        let img = glyph_image(glyph_name, theme0.icon, 20);
+        img.set_valign(gtk4::Align::Center);
+        power_imgs.push((img.clone(), glyph_name));
+        content.append(&img);
+        let l = Label::new(Some(label));
+        l.set_margin_start(12);
+        l.set_valign(gtk4::Align::Center);
+        content.append(&l);
+        btn.set_child(Some(&content));
+        power_list.append(&btn);
+        power_buttons.push((btn, cmd));
+    }
+    stack.add_named(&power_page, Some("power"));
+
+    let panel = GtkBox::new(Orientation::Vertical, 0);
+    panel.add_css_class("qs-panel");
+    panel.set_size_request(464, 580);
+    panel.append(&stack);
+    window.set_child(Some(&panel));
+    window.set_visible(false);
+
+    let mut sys = Sys {
+        dnd: load_dnd(),
+        ..Default::default()
+    };
+    refresh_basics(&mut sys);
+
+    let ui = Rc::new(Ui {
+        window: window.clone(),
+        stack,
+        provider,
+        theme: RefCell::new(theme0),
+        sys: RefCell::new(sys),
+        guard: Cell::new(false),
+        uptime,
+        wifi,
+        bt,
+        dark,
+        focus,
+        bright_scale,
+        bright_val,
+        bright_img,
+        sound_scale,
+        sound_val,
+        sound_img,
+        tiles,
+        wifi_list,
+        bt_list,
+        audio_list,
+        profile_list,
+        power_imgs,
+        prompt_ssid: RefCell::new(None),
+        hidden_form: Cell::new(false),
+        wifi_sig: RefCell::new(String::new()),
+        bt_sig: RefCell::new(String::new()),
+        audio_sig: RefCell::new(String::new()),
+        pp_sig: RefCell::new(String::new()),
+    });
+    refresh_widgets(&ui);
+
+    // ---------- wiring ----------
+    {
+        let ui2 = ui.clone();
+        settings_btn.connect_clicked(move |_| {
+            spawn_detached("gnome-control-center", &[]);
+            let _ = &ui2;
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        power_btn.connect_clicked(move |_| {
+            ui2.stack.set_visible_child_name("power");
+        });
+    }
+    for back in [&wifi_back, &bt_back, &audio_back, &profile_back, &power_back] {
+        let ui2 = ui.clone();
+        back.connect_clicked(move |_| {
+            stop_bt_scan(&ui2);
+            ui2.stack.set_visible_child_name("main");
+        });
+    }
+    if let Some(rescan) = &wifi_rescan {
+        let ui2 = ui.clone();
+        rescan.connect_clicked(move |_| {
+            cmd_run("nmcli", &["device", "wifi", "rescan"]);
+            later(ui2.clone(), 1600, true);
+        });
+    }
+    if let Some(rescan) = &bt_rescan {
+        let ui2 = ui.clone();
+        rescan.connect_clicked(move |_| {
+            stop_bt_scan(&ui2);
+            start_bt_scan(&ui2);
+            later(ui2.clone(), 1600, true);
+        });
+    }
+
+    // Heroes.
+    {
+        let ui2 = ui.clone();
+        ui.wifi.circle.connect_clicked(move |_| {
+            let on = ui2.sys.borrow().wifi_on;
+            cmd_run("nmcli", &["radio", "wifi", if on { "off" } else { "on" }]);
+            later(ui2.clone(), 800, false);
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.wifi.text_btn.connect_clicked(move |_| {
+            ui2.stack.set_visible_child_name("wifi");
+            load_nets(&mut ui2.sys.borrow_mut());
+            rebuild_wifi_list(&ui2);
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.bt.circle.connect_clicked(move |_| {
+            let on = ui2.sys.borrow().bt_on;
+            cmd_run(
+                "bluetoothctl",
+                &["power", if on { "off" } else { "on" }],
+            );
+            if on {
+                stop_bt_scan(&ui2);
+            }
+            later(ui2.clone(), 800, false);
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.bt.text_btn.connect_clicked(move |_| {
+            ui2.stack.set_visible_child_name("bluetooth");
+            load_devs(&mut ui2.sys.borrow_mut());
+            rebuild_bt_list(&ui2);
+            start_bt_scan(&ui2);
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.dark.circle.connect_clicked(move |_| toggle_dark(&ui2));
+        let ui2 = ui.clone();
+        ui.dark.text_btn.connect_clicked(move |_| toggle_dark(&ui2));
+    }
+    {
+        let ui2 = ui.clone();
+        let toggle_dnd = move |ui2: &Rc<Ui>| {
+            let on = !ui2.sys.borrow().dnd;
+            ui2.sys.borrow_mut().dnd = on;
+            save_dnd(on);
+            refresh_widgets(ui2);
+        };
+        let t1 = toggle_dnd.clone();
+        ui.focus.circle.connect_clicked(move |_| t1(&ui2));
+        let ui3 = ui.clone();
+        ui.focus.text_btn.connect_clicked(move |_| toggle_dnd(&ui3));
+    }
+
+    // Sliders (debounced like the QML services' 45 ms apply timer).
+    {
+        let ui2 = ui.clone();
+        let genctr = Rc::new(Cell::new(0u32));
+        ui.bright_scale.connect_value_changed(move |scale| {
+            if ui2.guard.get() {
+                return;
+            }
+            let v = scale.value();
+            let g = genctr.get().wrapping_add(1);
+            genctr.set(g);
+            let genctr2 = genctr.clone();
+            glib::timeout_add_local_once(Duration::from_millis(70), move || {
+                if genctr2.get() == g {
+                    let pct = (v.round() as i32).max(1);
+                    cmd_run("brightnessctl", &["set", &format!("{pct}%")]);
+                }
+            });
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        let genctr = Rc::new(Cell::new(0u32));
+        ui.sound_scale.connect_value_changed(move |scale| {
+            if ui2.guard.get() {
+                return;
+            }
+            let v = scale.value();
+            let g = genctr.get().wrapping_add(1);
+            genctr.set(g);
+            let genctr2 = genctr.clone();
+            glib::timeout_add_local_once(Duration::from_millis(70), move || {
+                if genctr2.get() == g {
+                    let level = format!("{:.2}", v / 100.0);
+                    cmd_run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &level]);
+                }
+            });
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        sound_btn.connect_clicked(move |_| {
+            cmd_run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+            later(ui2.clone(), 400, false);
+        });
+    }
+
+    // Quick tiles.
+    {
+        let ui2 = ui.clone();
+        ui.tiles["caffeine"].btn.connect_clicked(move |_| toggle_caffeine(&ui2));
+        let ui2 = ui.clone();
+        ui.tiles["mirror"].btn.connect_clicked(move |_| toggle_mirror(&ui2));
+        let ui2 = ui.clone();
+        ui.tiles["record"].btn.connect_clicked(move |_| toggle_record(&ui2));
+        let ui2 = ui.clone();
+        ui.tiles["night"].btn.connect_clicked(move |_| toggle_night(&ui2));
+        let ui2 = ui.clone();
+        ui.tiles["picker"].btn.connect_clicked(move |_| {
+            ui2.window.set_visible(false);
+            spawn_detached(
+                "bash",
+                &[
+                    "-c",
+                    "hyprpicker -a -f hex && notify-send 'Color Picker' 'Color code copied to clipboard'",
+                ],
+            );
+        });
+        let ui2 = ui.clone();
+        ui.tiles["output"].btn.connect_clicked(move |_| {
+            ui2.stack.set_visible_child_name("audio");
+            load_sinks(&mut ui2.sys.borrow_mut());
+            rebuild_audio_list(&ui2);
+        });
+        let ui2 = ui.clone();
+        ui.tiles["zoom"].btn.connect_clicked(move |_| toggle_zoom(&ui2));
+        let ui2 = ui.clone();
+        ui.tiles["profile"].btn.connect_clicked(move |_| {
+            ui2.stack.set_visible_child_name("profiles");
+            rebuild_profile_list(&ui2);
+        });
+    }
+
+    // Power actions: hold to confirm (long-press), with a filling
+    // "holding" state while the press builds.
+    for (btn, cmd) in &power_buttons {
+        let lp = gtk4::GestureLongPress::new();
+        let win = ui.window.clone();
+        let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+        lp.connect_pressed(move |_, _, _| {
+            win.set_visible(false);
+            if !cmd.is_empty() {
+                let args: Vec<&str> = cmd[1..].iter().map(|s| s.as_str()).collect();
+                spawn_detached(&cmd[0], &args);
+            }
+        });
+        btn.add_controller(lp);
+        let gc = gtk4::GestureClick::new();
+        gc.connect_pressed(|gesture, _, _, _| {
+            if let Some(w) = gesture.widget() {
+                w.add_css_class("holding");
+            }
+        });
+        gc.connect_released(|gesture, _, _, _| {
+            if let Some(w) = gesture.widget() {
+                w.remove_css_class("holding");
+            }
+        });
+        btn.add_controller(gc);
+    }
+
+    {
+        let ui2 = ui.clone();
+        ui.window.connect_unmap(move |_| stop_bt_scan(&ui2));
+    }
+
+    // Slow tick while the panel is open: keep state honest (radios,
+    // volume keys, recording timer) and stream list updates.
+    let weak = Rc::downgrade(&ui);
+    glib::timeout_add_seconds_local(2, move || {
+        let Some(ui) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if ui.window.is_visible() {
+            refresh_basics(&mut ui.sys.borrow_mut());
+            refresh_widgets(&ui);
+            match ui.stack.visible_child_name().as_deref() {
+                Some("bluetooth") => {
+                    load_devs(&mut ui.sys.borrow_mut());
+                    rebuild_bt_list(&ui);
+                }
+                Some("audio") => {
+                    load_sinks(&mut ui.sys.borrow_mut());
+                    rebuild_audio_list(&ui);
+                }
+                Some("profiles") => rebuild_profile_list(&ui),
+                Some("wifi") => {
+                    if ui.prompt_ssid.borrow().is_none() && !ui.hidden_form.get() {
+                        load_nets(&mut ui.sys.borrow_mut());
+                        rebuild_wifi_list(&ui);
+                    }
+                }
+                _ => {}
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+
+    let refresh_ui = ui.clone();
+    ControlCenter {
+        window: ui.window.clone(),
+        refresh: Rc::new(move || refresh_full(&refresh_ui)),
+    }
+}

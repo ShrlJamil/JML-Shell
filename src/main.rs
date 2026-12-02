@@ -14,11 +14,11 @@
 // icon is desaturated and tinted with the shell's light foreground,
 // luminance preserved, so the row reads as one family of glyphs.
 //
-// The Control Center is a draft ported from the old Quickshell panel:
-// Wi-Fi, Bluetooth and Dark Mode tiles and the Brightness and Sound
-// sliders are wired to the same system tools the QML services used;
-// the Night Light, Power Profile and Caffeine tiles are visual
-// placeholders for now. Its trigger is a port of the Quickshell
+// The Control Center (src/cc.rs) is a full port of the Quickshell
+// panel: same 464x580 geometry and layout, colours computed from
+// the Quickshell palette with Theme.qml's formulas, and every tile
+// and sub-panel wired to the same system backends the QML services
+// used. Its trigger is a port of the Quickshell
 // StatusCluster: Wi-Fi, Bluetooth and volume glyphs in one pill
 // button, each following live system state. The Bluetooth and volume
 // glyphs are the Quickshell project's own svgrepo assets under
@@ -29,6 +29,7 @@
 // open, close, move, or change focus, and only then is state
 // refreshed. Timers exist for the clock and the status glyphs only.
 
+mod cc;
 mod hypr;
 
 use gtk4::gdk;
@@ -36,12 +37,12 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider, Grid, Image,
-    Label, Orientation, Scale, ToggleButton,
+    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider, Image, Label,
+    Orientation,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use hypr::{Client, HyprEvent};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
 use std::rc::Rc;
@@ -89,7 +90,7 @@ fn main() {
 /// apply and GTK otherwise picks an output on its own (it chose the
 /// external monitor). The shell's home is eDP-1, like the old
 /// Quickshell bar which only ever lived on the primary display.
-fn pin_to_primary(window: &ApplicationWindow) {
+pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
     let Some(display) = gdk::Display::default() else {
         return;
     };
@@ -125,7 +126,7 @@ fn build_bar(app: &Application) {
     }
 
     // ---------- Control Center panel ----------
-    let cc = build_control_center(app);
+    let cc = cc::build_control_center(app);
     let notif = build_notifications(app);
 
     // ---------- Top bar: window class left, clock right ----------
@@ -867,143 +868,6 @@ fn build_status_cluster() -> StatusCluster {
     StatusCluster { widget, refresh }
 }
 
-// ---------- Control Center ----------
-
-struct ControlCenter {
-    window: ApplicationWindow,
-    refresh: Rc<dyn Fn()>,
-}
-
-/// Build the (initially hidden) Control Center panel window. It opens
-/// above the bar's right end, under the status cluster that triggers
-/// it.
-fn build_control_center(app: &Application) -> ControlCenter {
-    let window = ApplicationWindow::builder()
-        .application(app)
-        .title("JML Shell — Control Center")
-        .build();
-    window.add_css_class("cc-window");
-    window.init_layer_shell();
-    pin_to_primary(&window);
-    window.set_namespace(Some("jml-shell-control-center"));
-    window.set_layer(Layer::Top);
-    window.set_anchor(Edge::Right, true);
-    window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Top, false);
-    window.set_anchor(Edge::Left, false);
-    window.set_margin(Edge::Right, 8);
-    window.set_margin(Edge::Bottom, BAR_HEIGHT + 8);
-
-    let panel = GtkBox::new(Orientation::Vertical, 12);
-    panel.add_css_class("cc-panel");
-    panel.set_width_request(324);
-
-    let title = Label::new(Some("Control Center"));
-    title.add_css_class("cc-title");
-    title.set_halign(gtk4::Align::Start);
-    panel.append(&title);
-
-    // Tiles: two columns, in the Quickshell panel's order.
-    let theme = icon_theme();
-    let grid = Grid::new();
-    grid.set_row_spacing(8);
-    grid.set_column_spacing(8);
-    grid.set_column_homogeneous(true);
-
-    let wifi = tile(&theme, "network-wireless-symbolic", "Wi-Fi");
-    wifi.connect_clicked(|btn| {
-        let arg = if btn.is_active() { "on" } else { "off" };
-        cmd_run("nmcli", &["radio", "wifi", arg]);
-    });
-    let bluetooth = tile(&theme, "bluetooth-symbolic", "Bluetooth");
-    bluetooth.connect_clicked(|btn| {
-        let arg = if btn.is_active() { "on" } else { "off" };
-        cmd_run("bluetoothctl", &["power", arg]);
-    });
-    let dark = tile(&theme, "dark-mode-symbolic", "Dark Mode");
-    dark.connect_clicked(|btn| {
-        let value = if btn.is_active() {
-            "prefer-dark"
-        } else {
-            "prefer-light"
-        };
-        cmd_run(
-            "gsettings",
-            &["set", "org.gnome.desktop.interface", "color-scheme", value],
-        );
-    });
-    // Visual placeholders in this draft.
-    let night = tile(&theme, "night-light-symbolic", "Night Light");
-    let power = tile(&theme, "power-profile-balanced-symbolic", "Power Profile");
-    let caffeine = tile(&theme, "coffee-symbolic", "Caffeine");
-
-    grid.attach(&wifi, 0, 0, 1, 1);
-    grid.attach(&bluetooth, 1, 0, 1, 1);
-    grid.attach(&dark, 0, 1, 1, 1);
-    grid.attach(&night, 1, 1, 1, 1);
-    grid.attach(&power, 0, 2, 1, 1);
-    grid.attach(&caffeine, 1, 2, 1, 1);
-    panel.append(&grid);
-
-    // Sliders.
-    let refreshing = Rc::new(Cell::new(false));
-    let brightness = slider_row("Brightness");
-    {
-        let guard = refreshing.clone();
-        brightness.connect_value_changed(move |scale| {
-            if !guard.get() {
-                cmd_run("brightnessctl", &["set", &format!("{}%", scale.value() as i32)]);
-            }
-        });
-    }
-    let sound = slider_row("Sound");
-    {
-        let guard = refreshing.clone();
-        sound.connect_value_changed(move |scale| {
-            if !guard.get() {
-                let level = format!("{:.2}", scale.value() / 100.0);
-                cmd_run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &level]);
-            }
-        });
-    }
-    panel.append(&slider_box("Brightness", &brightness));
-    panel.append(&slider_box("Sound", &sound));
-
-    window.set_child(Some(&panel));
-    window.set_visible(false);
-
-    let refresh: Rc<dyn Fn()> = Rc::new(move || {
-        refreshing.set(true);
-        wifi.set_active(cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled"));
-        bluetooth.set_active(
-            cmd_out("bluetoothctl", &["show"])
-                .map(|out| out.contains("Powered: yes"))
-                .unwrap_or(false),
-        );
-        dark.set_active(
-            cmd_out("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"])
-                .map(|out| out.contains("prefer-dark"))
-                .unwrap_or(false),
-        );
-        if let Some(pct) = cmd_out("brightnessctl", &["-m"]).and_then(|out| {
-            out.split(',')
-                .nth(3)
-                .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
-        }) {
-            brightness.set_value(pct);
-        }
-        if let Some(vol) = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).and_then(|out| {
-            out.split_whitespace()
-                .nth(1)
-                .and_then(|f| f.parse::<f64>().ok())
-        }) {
-            sound.set_value(vol * 100.0);
-        }
-        refreshing.set(false);
-    });
-
-    ControlCenter { window, refresh }
-}
 
 struct NotificationPanel {
     window: ApplicationWindow,
@@ -1052,7 +916,7 @@ fn build_notifications(app: &Application) -> NotificationPanel {
 /// The display's icon theme. (IconTheme::default() is not bound to
 /// a display and only sees GTK's built-in fallback icons — that is
 /// why name lookups against the user's theme silently failed.)
-fn icon_theme() -> gtk4::IconTheme {
+pub(crate) fn icon_theme() -> gtk4::IconTheme {
     match gdk::Display::default() {
         Some(display) => gtk4::IconTheme::for_display(&display),
         None => gtk4::IconTheme::default(),
@@ -1080,45 +944,7 @@ fn bell_image() -> Image {
     Image::new()
 }
 
-/// One Control Center tile: optional symbolic icon over a label.
-fn tile(theme: &gtk4::IconTheme, icon_name: &str, label: &str) -> ToggleButton {
-    let content = GtkBox::new(Orientation::Vertical, 4);
-    if theme.has_icon(icon_name) {
-        let image = Image::from_icon_name(icon_name);
-        image.set_pixel_size(20);
-        image.set_halign(gtk4::Align::Center);
-        content.append(&image);
-    }
-    let text = Label::new(Some(label));
-    text.add_css_class("cc-tile-label");
-    text.set_halign(gtk4::Align::Center);
-    content.append(&text);
-
-    let button = ToggleButton::new();
-    button.add_css_class("cc-tile");
-    button.set_child(Some(&content));
-    button.set_focusable(false);
-    button
-}
-
-fn slider_row(_label: &str) -> Scale {
-    let scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
-    scale.set_draw_value(false);
-    scale.set_hexpand(true);
-    scale
-}
-
-fn slider_box(label: &str, scale: &Scale) -> GtkBox {
-    let row = GtkBox::new(Orientation::Vertical, 2);
-    let text = Label::new(Some(label));
-    text.add_css_class("cc-slider-label");
-    text.set_halign(gtk4::Align::Start);
-    row.append(&text);
-    row.append(scale);
-    row
-}
-
-fn cmd_out(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn cmd_out(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -1126,7 +952,7 @@ fn cmd_out(program: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn cmd_run(program: &str, args: &[&str]) {
+pub(crate) fn cmd_run(program: &str, args: &[&str]) {
     let _ = Command::new(program).args(args).output();
 }
 
