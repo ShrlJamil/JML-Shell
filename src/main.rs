@@ -57,6 +57,9 @@ const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,255,255,0.07); }
+window.frame-window { background-color: #1d1f23; }
+window.frame-left { border-right: 1px solid rgba(255,255,255,0.07); }
+window.frame-right { border-left: 1px solid rgba(255,255,255,0.07); }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 window.topbar-window { background: transparent; }
@@ -310,6 +313,36 @@ fn build_bar(app: &Application) {
 
     window.set_child(Some(&bar));
     window.present();
+
+    // ---------- Screen frame: side rails joining the bars ----------
+    // The frame idea from the original concept: one layer
+    // surrounding the screen, the bottom heaviest. The top and
+    // bottom bars already form two sides; these rails close the
+    // left and right so the desktop reads as one framed picture.
+    // Exclusive zones make tiled windows live INSIDE the frame.
+    for (edge, class, ns) in [
+        (Edge::Left, "frame-left", "jml-shell-frame-left"),
+        (Edge::Right, "frame-right", "jml-shell-frame-right"),
+    ] {
+        let rail = ApplicationWindow::builder()
+            .application(app)
+            .title("JML Shell — Frame")
+            .build();
+        rail.add_css_class("frame-window");
+        rail.add_css_class(class);
+        rail.init_layer_shell();
+        pin_to_primary(&rail);
+        rail.set_namespace(Some(ns));
+        rail.set_layer(Layer::Top);
+        rail.set_anchor(Edge::Top, true);
+        rail.set_anchor(Edge::Bottom, true);
+        rail.set_anchor(edge, true);
+        rail.auto_exclusive_zone_enable();
+        let strip = gtk4::Box::new(Orientation::Vertical, 0);
+        strip.set_size_request(10, -1);
+        rail.set_child(Some(&strip));
+        rail.present();
+    }
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks, &title_label);
