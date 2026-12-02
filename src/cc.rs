@@ -318,7 +318,7 @@ fn theme_css(t: &Theme) -> String {
 .qs-ic-text {{ color: {text}; }}
 
 scale.qs-slider trough {{ min-height: 26px; border-radius: 13px; background-color: {surface}; border-width: 0px; border-style: none; box-shadow: none; }}
-scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; border-width: 0px; border-style: none; box-shadow: none; }}
+scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; border-top-right-radius: 0px; border-bottom-right-radius: 0px; margin-right: 8px; border-width: 0px; border-style: none; box-shadow: none; }}
 scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 32px; padding: 0px; margin: -3px 6.5px; border-radius: 2.5px; background-color: {active}; border-width: 0px; border-style: none; border-color: transparent; outline: none; box-shadow: none; }}
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
