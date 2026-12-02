@@ -2832,7 +2832,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             for n in items.iter().rev() {
                 let card = GtkBox::new(Orientation::Horizontal, 0);
                 card.add_css_class("qs-notif");
-                let disc = GtkBox::new(Orientation::Horizontal, 0);
+                // A CenterBox, not a plain box: a box packs its
+                // child at the start edge, so the sender's icon
+                // sat left of centre in the circle.
+                let disc = gtk4::CenterBox::new();
                 disc.add_css_class("qs-circle");
                 disc.set_size_request(40, 40);
                 disc.set_margin_start(12);
@@ -2867,9 +2870,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     label.add_css_class("qs-ctitle");
                     label.upcast()
                 };
-                icon_widget.set_halign(gtk4::Align::Center);
-                icon_widget.set_valign(gtk4::Align::Center);
-                disc.append(&icon_widget);
+                disc.set_center_widget(Some(&icon_widget));
                 card.append(&disc);
                 // The middle column holds the texts and, BELOW them,
                 // the action row: the buttons must not sit inside the
