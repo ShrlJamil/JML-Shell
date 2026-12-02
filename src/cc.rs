@@ -210,7 +210,7 @@ fn load_theme() -> Theme {
     let panel_sat = if seed_sat < 0.05 {
         neutral_sat
     } else {
-        (seed_sat * 0.85).clamp(0.34, 0.62)
+        (seed_sat * 0.7).clamp(0.24, 0.50)
     };
     let panel_hue = if seed_sat < 0.05 {
         seed_hue
@@ -265,29 +265,6 @@ fn load_theme() -> Theme {
             "rgba(0,0,0,0.05)".to_string()
         },
     }
-}
-
-/// The monochrome icon tint for the bar and the menus: the
-/// theme's icon colour (the palette accent mixed toward white in
-/// dark mode), so the icons carry the accent instead of a neutral
-/// grey. Read from the same Theme the panels use.
-pub(crate) fn icon_tint() -> (f32, f32, f32) {
-    let icon = load_theme().icon;
-    (icon.0 as f32, icon.1 as f32, icon.2 as f32)
-}
-
-/// Runtime CSS that tints the bar frame and the task menu with
-/// the palette, so the frame is not a neutral island next to the
-/// accent-tinted panels. Loaded at a higher priority than the
-/// shell's static CSS.
-pub(crate) fn bar_css() -> String {
-    let t = load_theme();
-    format!(
-        "window.bar-window {{ background-color: {}; }}\n\
-         popover.task-menu > contents {{ background-color: {}; }}",
-        t.sunken.css(),
-        t.panel_raised.css()
-    )
 }
 
 fn theme_css(t: &Theme) -> String {

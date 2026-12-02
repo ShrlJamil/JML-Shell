@@ -53,15 +53,7 @@ const BAR_HEIGHT: i32 = 48;
 const ICON_SIZE: i32 = 30;
 /// The shell's light foreground; app icons and the bundled glyphs are
 /// both tinted with it so the bar reads as one colour family.
-/// The monochrome tint for the bar's and menus' icons: the
-/// palette accent mixed toward white, computed once from the
-/// Control Center's theme (see cc::icon_tint). Falls back to a
-/// neutral light grey if the palette cannot be read.
-static ICON_TINT: std::sync::OnceLock<(f32, f32, f32)> = std::sync::OnceLock::new();
-
-fn icon_tint() -> (f32, f32, f32) {
-    *ICON_TINT.get_or_init(cc::icon_tint)
-}
+const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,255,255,0.07); }
@@ -133,17 +125,6 @@ fn build_bar(app: &Application) {
             &display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
-    // The bar frame and the task menu take the palette's dark
-    // tones, like the panels they frame.
-    let palette_provider = CssProvider::new();
-    palette_provider.load_from_data(&cc::bar_css());
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &palette_provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
         );
     }
 
@@ -967,7 +948,7 @@ fn tint_icon(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> 
     let rowstride = pixbuf.rowstride() as usize;
     // Safety: the pixbuf outlives the slice, which is only read.
     let src = unsafe { pixbuf.pixels() };
-    let (tr, tg, tb) = icon_tint();
+    let (tr, tg, tb) = TINT;
     let mut out = vec![0u8; rowstride * height as usize];
     for y in 0..height as usize {
         for x in 0..width as usize {
@@ -1032,7 +1013,7 @@ fn asset_texture(name: &str) -> Option<gdk::Texture> {
     let rowstride = pixbuf.rowstride() as usize;
     // Safety: the pixbuf outlives the slice, which is only read.
     let src = unsafe { pixbuf.pixels() };
-    let (tr, tg, tb) = icon_tint();
+    let (tr, tg, tb) = TINT;
     let mut out = vec![0u8; rowstride * height as usize];
     for y in 0..height as usize {
         for x in 0..width as usize {
