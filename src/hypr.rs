@@ -101,6 +101,21 @@ pub fn close_window(address: &str) {
         .spawn();
 }
 
+/// Hyprland spells window addresses two ways: IPC JSON carries
+/// the 0x prefix ("0x5588..."), socket events do not ("5588...").
+/// Normalise to the JSON form so an address compares equal
+/// wherever it came from. Without this the active address from
+/// an event never matches a client, and the top bar's window
+/// title (and the taskbar focus marker) silently die after the
+/// first focus change.
+fn normalize_address(addr: &str) -> String {
+    if addr.starts_with("0x") {
+        addr.to_string()
+    } else {
+        format!("0x{addr}")
+    }
+}
+
 /// Stream compositor events forever, forwarding them into `tx`.
 /// Reconnects after a pause if the socket drops (e.g. Hyprland restart).
 pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {
@@ -111,7 +126,9 @@ pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {
                 for line in reader.lines() {
                     let Ok(line) = line else { break };
                     let event = if line.starts_with("activewindowv2>>") {
-                        let addr = line["activewindowv2>>".len()..].trim().to_string();
+                        let addr = normalize_address(
+                            line["activewindowv2>>".len()..].trim(),
+                        );
                         HyprEvent::ActiveChanged(addr)
                     } else if line.starts_with("openwindow>>")
                         || line.starts_with("closewindow>>")
@@ -141,7 +158,7 @@ pub fn active_address() -> String {
             value
                 .get("address")
                 .and_then(|addr| addr.as_str())
-                .map(str::to_string)
+                .map(normalize_address)
         })
         .unwrap_or_default()
 }
