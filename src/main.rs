@@ -117,6 +117,24 @@ pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
     }
 }
 
+/// The start button's icon: the user's own JMLSHELL mark
+/// (white tiles, accent star), rendered from the shipped SVG
+/// at 4x so it stays crisp at button size.
+fn start_icon_texture() -> Option<gdk::Texture> {
+    let bytes: &[u8] = include_bytes!("../assets/start-icon.svg");
+    let stream =
+        gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_static(bytes));
+    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        96,
+        96,
+        true,
+        Option::<&gtk4::gio::Cancellable>::None,
+    )
+    .ok()?;
+    Some(gdk::Texture::for_pixbuf(&pixbuf))
+}
+
 fn build_bar(app: &Application) {
     let provider = CssProvider::new();
     provider.load_from_data(SHELL_CSS);
@@ -209,21 +227,13 @@ fn build_bar(app: &Application) {
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
     menu_button.add_css_class("flat-btn");
-    let grid_icon = [
-        "view-app-grid-symbolic",
-        "view-grid-symbolic",
-        "open-menu-symbolic",
-    ]
-    .iter()
-    .find(|name| {
-        gdk::Display::default()
-            .map(|d| gtk4::IconTheme::for_display(&d).has_icon(name))
-            .unwrap_or(false)
-    })
-    .copied()
-    .unwrap_or("view-grid-symbolic");
-    let menu_icon = Image::from_icon_name(grid_icon);
-    menu_icon.set_pixel_size(20);
+    let menu_icon = Image::new();
+    if let Some(mark) = start_icon_texture() {
+        menu_icon.set_paintable(Some(&mark));
+    } else {
+        menu_icon.set_icon_name(Some("view-app-grid-symbolic"));
+    }
+    menu_icon.set_pixel_size(24);
     menu_button.set_child(Some(&menu_icon));
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
