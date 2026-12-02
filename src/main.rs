@@ -58,10 +58,10 @@ const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; }
 window.frame-window { background-color: #1d1f23; }
+window.corner-window { background: transparent; }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 window.topbar-window { background-color: #1d1f23; }
-window.frame-corners-window { background: transparent; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -344,34 +344,39 @@ fn build_bar(app: &Application) {
 
     // ---------- Frame corners: rounded inner screen corners ----------
     // The rounding belongs to the SCREEN inside the frame, not
-    // to any bar: a click-through overlay paints a bar-colour
-    // fillet into each inner corner of the framed desktop, so
-    // the work area's corners curve like a window's do.
-    let corners = ApplicationWindow::builder()
-        .application(app)
-        .title("JML Shell — Frame Corners")
-        .build();
-    corners.add_css_class("frame-corners-window");
-    corners.init_layer_shell();
-    pin_to_primary(&corners);
-    corners.set_namespace(Some("jml-shell-frame-corners"));
-    corners.set_layer(Layer::Top);
-    for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
-        corners.set_anchor(edge, true);
+    // to any bar. Four tiny windows sit at the work area's
+    // corners on the BOTTOM layer, under every window: each
+    // paints a bar-colour fillet (square minus quarter-disc).
+    // With the window gaps and corner radius in use, a tiled
+    // window never paints over the fillet's pixels, so the
+    // visual result matches an overlay, while the fillets can
+    // never swallow a click or disturb hover.
+    for (h_edge, v_edge, ns, right, bottom) in [
+        (Edge::Left, Edge::Top, "jml-shell-corner-tl", false, false),
+        (Edge::Right, Edge::Top, "jml-shell-corner-tr", true, false),
+        (Edge::Left, Edge::Bottom, "jml-shell-corner-bl", false, true),
+        (Edge::Right, Edge::Bottom, "jml-shell-corner-br", true, true),
+    ] {
+        let corner = ApplicationWindow::builder()
+            .application(app)
+            .title("JML Shell — Frame Corner")
+            .build();
+        corner.add_css_class("corner-window");
+        corner.init_layer_shell();
+        pin_to_primary(&corner);
+        corner.set_namespace(Some(ns));
+        corner.set_layer(Layer::Bottom);
+        corner.set_anchor(h_edge, true);
+        corner.set_anchor(v_edge, true);
+        corner.set_exclusive_zone(0);
+        // No margins: the bars' and rails' exclusive zones
+        // already inset the anchor area of this lower layer, so
+        // the window lands exactly on the work area's corner.
+        // (Margins would stack on top of the zones.)
+        let _ = (right, bottom);
+        corner.set_child(Some(&frame_corner::CornerWidget::new(right, bottom)));
+        corner.present();
     }
-    corners.set_exclusive_zone(0);
-    corners.set_child(Some(&frame_corners::FrameCornersWidget::new()));
-    corners.present();
-    // Click-through: the fillets are pure decoration over the
-    // corners of tiled windows.
-    let corners_ref = corners.downgrade();
-    glib::idle_add_local_once(move || {
-        if let Some(win) = corners_ref.upgrade() {
-            if let Some(surface) = win.surface() {
-                surface.set_input_region(Some(&gtk4::cairo::Region::create()));
-            }
-        }
-    });
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks, &title_label);
@@ -391,36 +396,32 @@ fn build_bar(app: &Application) {
     });
 }
 
-// ---------- Frame corner fillets ----------
+// ---------- Frame corners ----------
 
-mod frame_corners {
+mod frame_corner {
     use gtk4::glib;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
+    use std::cell::Cell;
 
-    // The overlay surface is anchored to all four edges, and
-    // the compositor sizes it to the area the other surfaces'
-    // exclusive zones leave behind: the widget's own corners
-    // ARE the framed desktop's corners, so the insets are 0.
-    const INSET_LEFT: f64 = 0.0;
-    const INSET_RIGHT: f64 = 0.0;
-    const INSET_TOP: f64 = 0.0;
-    const INSET_BOTTOM: f64 = 0.0;
     const RADIUS: f64 = 12.0;
 
     #[derive(Default)]
-    pub struct FrameCorners;
+    pub struct Corner {
+        pub right: Cell<bool>,
+        pub bottom: Cell<bool>,
+    }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for FrameCorners {
-        const NAME: &'static str = "JmlFrameCorners";
-        type Type = FrameCornersWidget;
+    impl ObjectSubclass for Corner {
+        const NAME: &'static str = "JmlFrameCorner";
+        type Type = CornerWidget;
         type ParentType = gtk4::Widget;
     }
 
-    impl ObjectImpl for FrameCorners {}
+    impl ObjectImpl for Corner {}
 
-    impl WidgetImpl for FrameCorners {
+    impl WidgetImpl for Corner {
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
             let (w, h) = (obj.width() as f64, obj.height() as f64);
@@ -432,54 +433,31 @@ mod frame_corners {
             let cr = snapshot.append_cairo(&rect);
             // The bar colour, #1d1f23.
             cr.set_source_rgba(0.114, 0.122, 0.137, 1.0);
-            let r = RADIUS;
-            // (square origin, disc centre) per corner; the disc
-            // centre is the square corner pointing into the
-            // desktop, so square-minus-disc leaves a concave
-            // fillet that rounds the desktop's corner.
-            let corners = [
-                (INSET_LEFT, INSET_TOP, INSET_LEFT + r, INSET_TOP + r),
-                (
-                    w - INSET_RIGHT - r,
-                    INSET_TOP,
-                    w - INSET_RIGHT - r,
-                    INSET_TOP + r,
-                ),
-                (
-                    INSET_LEFT,
-                    h - INSET_BOTTOM - r,
-                    INSET_LEFT + r,
-                    h - INSET_BOTTOM - r,
-                ),
-                (
-                    w - INSET_RIGHT - r,
-                    h - INSET_BOTTOM - r,
-                    w - INSET_RIGHT - r,
-                    h - INSET_BOTTOM - r,
-                ),
-            ];
-            for (sx, sy, cx, cy) in corners {
-                cr.save().ok();
-                cr.rectangle(sx, sy, r, r);
-                cr.clip();
-                cr.rectangle(sx, sy, r, r);
-                cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
-                cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
-                cr.fill().ok();
-                cr.restore().ok();
-            }
+            // Square minus quarter-disc: the disc centre is the
+            // square corner pointing into the desktop, leaving a
+            // concave fillet that rounds the desktop's corner.
+            let cx = if self.right.get() { 0.0 } else { w };
+            let cy = if self.bottom.get() { 0.0 } else { h };
+            cr.rectangle(0.0, 0.0, w, h);
+            cr.arc(cx, cy, RADIUS, 0.0, 2.0 * std::f64::consts::PI);
+            cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+            cr.fill().ok();
         }
     }
 
     glib::wrapper! {
-        pub struct FrameCornersWidget(ObjectSubclass<FrameCorners>)
+        pub struct CornerWidget(ObjectSubclass<Corner>)
             @extends gtk4::Widget,
             @implements gtk4::Buildable, gtk4::ConstraintTarget;
     }
 
-    impl FrameCornersWidget {
-        pub fn new() -> Self {
-            glib::Object::new()
+    impl CornerWidget {
+        pub fn new(right: bool, bottom: bool) -> Self {
+            let obj: Self = glib::Object::new();
+            obj.imp().right.set(right);
+            obj.imp().bottom.set(bottom);
+            obj.set_size_request(RADIUS as i32, RADIUS as i32);
+            obj
         }
     }
 }
