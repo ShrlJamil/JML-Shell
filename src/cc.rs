@@ -1911,6 +1911,9 @@ fn show_pager_page(ui: &Rc<Ui>, page: &str) {
 }
 
 fn refresh_full(ui: &Rc<Ui>) {
+    // Take keyboard focus so Escape reaches the panel's key
+    // controller even though it was opened by a bar click.
+    ui.window.grab_focus();
     (ui.render_notifs)();
     show_pager_page(ui, "cc");
     refresh_basics(&mut ui.sys.borrow_mut());
@@ -2591,12 +2594,15 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     crate::pin_to_primary(&window);
     window.set_namespace(Some("jml-shell-control-center"));
     window.set_layer(Layer::Top);
+    // The window covers the whole output so a click anywhere
+    // outside the card closes the panel (the card keeps its
+    // bottom-right place inside it), and OnDemand keyboard
+    // access lets Escape close it too.
     window.set_anchor(Edge::Right, true);
     window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Top, false);
-    window.set_anchor(Edge::Left, false);
-    window.set_margin(Edge::Right, 12);
-    window.set_margin(Edge::Bottom, 10);
+    window.set_anchor(Edge::Top, true);
+    window.set_anchor(Edge::Left, true);
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
 
     let provider = gtk4::CssProvider::new();
     provider.load_from_data(&theme_css(&theme0));
@@ -3037,7 +3043,45 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     panel.append(&pager);
     panel.append(&dots);
     let panel = rounded_clip::RoundedClipWidget::new(&panel);
-    window.set_child(Some(&panel));
+    panel.set_margin_end(12);
+    panel.set_margin_bottom(10);
+    panel.set_halign(gtk4::Align::End);
+    let backdrop = GtkBox::new(Orientation::Vertical, 0);
+    let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
+    backdrop_spacer.set_vexpand(true);
+    backdrop.append(&backdrop_spacer);
+    backdrop.append(&panel);
+    window.set_child(Some(&backdrop));
+    {
+        // A press anywhere outside the card closes the panel.
+        let win = window.clone();
+        let card = panel.clone();
+        let base = backdrop.clone();
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(gdk::BUTTON_PRIMARY);
+        gesture.connect_pressed(move |_, _, x, y| {
+            let inside = card
+                .compute_bounds(&base)
+                .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
+                .unwrap_or(false);
+            if !inside {
+                win.set_visible(false);
+            }
+        });
+        backdrop.add_controller(gesture);
+    }
+    {
+        let win = window.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                win.set_visible(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+    }
     window.set_visible(false);
 
     let mut sys = Sys {

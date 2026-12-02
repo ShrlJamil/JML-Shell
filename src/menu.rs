@@ -311,12 +311,13 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     crate::pin_to_primary(&window);
     window.set_namespace(Some("jml-shell-start-menu"));
     window.set_layer(Layer::Top);
+    // The window covers the whole output so a click anywhere
+    // outside the card closes the menu (the card keeps its
+    // bottom-left place inside it).
     window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Right, false);
-    window.set_anchor(Edge::Top, false);
-    window.set_margin(Edge::Left, 12);
-    window.set_margin(Edge::Bottom, 10);
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Top, true);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 
     // ---------- left column ----------
@@ -423,7 +424,33 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     panel.append(&card);
 
     let clip = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 28.0);
-    window.set_child(Some(&clip));
+    clip.set_margin_start(12);
+    clip.set_margin_bottom(10);
+    clip.set_halign(gtk4::Align::Start);
+    let backdrop = GtkBox::new(Orientation::Vertical, 0);
+    let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
+    backdrop_spacer.set_vexpand(true);
+    backdrop.append(&backdrop_spacer);
+    backdrop.append(&clip);
+    window.set_child(Some(&backdrop));
+    {
+        // A press anywhere outside the card closes the menu.
+        let win = window.clone();
+        let card = clip.clone();
+        let base = backdrop.clone();
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(gtk4::gdk::BUTTON_PRIMARY);
+        gesture.connect_pressed(move |_, _, x, y| {
+            let inside = card
+                .compute_bounds(&base)
+                .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
+                .unwrap_or(false);
+            if !inside {
+                win.set_visible(false);
+            }
+        });
+        backdrop.add_controller(gesture);
+    }
 
     let ui = Rc::new(Ui {
         window: window.clone(),

@@ -261,23 +261,30 @@ fn build_bar(app: &Application) {
     let toggle_start_menu: Rc<dyn Fn()> = {
         let window = sm_window.clone();
         let refresh = sm_refresh.clone();
-        let button = menu_button.clone();
         Rc::new(move || {
             let show = !window.is_visible();
             if show {
                 refresh();
             }
             window.set_visible(show);
-            if show {
-                button.add_css_class("cc-open");
-            } else {
-                button.remove_css_class("cc-open");
-            }
         })
     };
     {
         let toggle = toggle_start_menu.clone();
         menu_button.connect_clicked(move |_| toggle());
+    }
+    {
+        // The button's open highlight follows the window's real
+        // visibility, so Escape and outside clicks (which close
+        // the menu from inside menu.rs) stay in sync too.
+        let button = menu_button.clone();
+        sm_window.connect_notify_local(Some("visible"), move |w, _| {
+            if w.is_visible() {
+                button.add_css_class("cc-open");
+            } else {
+                button.remove_css_class("cc-open");
+            }
+        });
     }
     menu_box.append(&menu_button);
 
@@ -301,29 +308,35 @@ fn build_bar(app: &Application) {
     let cc_refresh = cc.refresh.clone();
     let cc_on_notifs = cc.on_notifs.clone();
     let cluster_refresh = cluster.refresh.clone();
-    cc_button.connect_clicked(move |btn| {
+    let cc_window_notify = cc_window.clone();
+    cc_button.connect_clicked(move |_| {
         if cc_window.is_visible() && cc_on_notifs() {
             // The panel is open on the notifications page: the
             // pill just switches it back to the Control Center.
             cc_refresh();
-            btn.add_css_class("cc-open");
             return;
         }
         let show = !cc_window.is_visible();
         if show {
             cc_refresh();
-        } else {
-            // The panel may have changed radio or volume state.
-            cluster_refresh();
         }
         cc_window.set_visible(show);
-        // The pill carries an active background while its panel is open.
-        if show {
-            btn.add_css_class("cc-open");
-        } else {
-            btn.remove_css_class("cc-open");
-        }
     });
+    {
+        // The pill's open highlight follows the window's real
+        // visibility, so Escape and outside clicks (which close
+        // the panel from inside cc.rs) stay in sync too; on
+        // close the cluster re-reads radio and volume state.
+        let button = cc_button.clone();
+        cc_window_notify.connect_notify_local(Some("visible"), move |w, _| {
+            if w.is_visible() {
+                button.add_css_class("cc-open");
+            } else {
+                button.remove_css_class("cc-open");
+                cluster_refresh();
+            }
+        });
+    }
 
     // Radios and volume also change outside the panel (volume keys,
     // network drops); a slow timer keeps the glyphs honest.
