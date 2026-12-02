@@ -329,6 +329,16 @@ scale.qs-slider highlight {{ background-color: {active}; border-radius: 13px; bo
 scale.qs-slider slider {{ background-image: none; min-width: 5px; min-height: 32px; padding: 0px; margin: -3px 6.5px; border-radius: 2.5px; background-color: {active}; border-width: 0px; border-style: none; border-color: transparent; outline: none; box-shadow: none; }}
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
+.sm-panel {{ background-color: {panel_bg}; border-radius: 28px; color: {text}; font-family: '{font}'; }}
+.sm-card {{ background-color: {sunken}; border-radius: 20px; }}
+.sm-row {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
+.sm-row:hover {{ background-color: {surface}; }}
+.sm-row-label {{ font-size: 13px; color: {text}; }}
+.sm-search {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; min-height: 38px; padding: 0 12px; font-size: 13px; }}
+.sm-avatar {{ background-color: {active}; border-radius: 999px; }}
+.sm-avatar-label {{ font-size: 13px; font-weight: 700; color: {on_active}; }}
+.sm-username {{ font-size: 13.5px; font-weight: 700; color: {text}; }}
+.sm-allapps-label {{ font-size: 13px; font-weight: 600; color: {text}; }}
 ",
         panel_bg = t.panel_bg.css(),
         surface = t.panel_surface.css(),
@@ -856,10 +866,11 @@ fn save_dnd(on: bool) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(
-        path,
-        serde_json::json!({ "dnd": on }).to_string(),
-    );
+    // Merge: state.json is shared with the shell's other keys
+    // (the start menu's launch counts live there too).
+    let mut value = read_json(&path).unwrap_or(serde_json::json!({}));
+    value["dnd"] = serde_json::json!(on);
+    let _ = std::fs::write(path, value.to_string());
 }
 
 // ---------------------------------------------------------------------
@@ -2160,7 +2171,7 @@ const POWER_ACTIONS: [(&str, &str, &[&str]); 6] = [
 /// sliding pages to its own sharp rectangle, so without this the
 /// pages' content pokes past the panel's rounded outline during
 /// a swipe, showing up as sharp-cornered fragments at the corners.
-mod rounded_clip {
+pub(crate) mod rounded_clip {
     use gtk4::glib;
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
@@ -2169,6 +2180,7 @@ mod rounded_clip {
     #[derive(Default)]
     pub struct RoundedClip {
         pub child: RefCell<Option<gtk4::Widget>>,
+        pub radius: std::cell::Cell<f32>,
     }
 
     #[glib::object_subclass]
@@ -2212,7 +2224,8 @@ mod rounded_clip {
                 obj.width() as f32,
                 obj.height() as f32,
             );
-            let corner = gtk4::graphene::Size::new(36.0, 36.0);
+            let r = self.radius.get();
+            let corner = gtk4::graphene::Size::new(r, r);
             let rounded =
                 gtk4::gsk::RoundedRect::new(rect, corner, corner, corner, corner);
             snapshot.push_rounded_clip(&rounded);
@@ -2231,7 +2244,15 @@ mod rounded_clip {
 
     impl RoundedClipWidget {
         pub fn new(child: &impl glib::object::IsA<gtk4::Widget>) -> Self {
+            Self::new_with_radius(child, 36.0)
+        }
+
+        pub fn new_with_radius(
+            child: &impl glib::object::IsA<gtk4::Widget>,
+            radius: f32,
+        ) -> Self {
             let obj: Self = glib::Object::new();
+            obj.imp().radius.set(radius);
             let widget = child.as_ref().clone();
             widget.set_parent(&obj);
             *obj.imp().child.borrow_mut() = Some(widget.upcast::<gtk4::Widget>());

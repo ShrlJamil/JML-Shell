@@ -31,6 +31,7 @@
 
 mod cc;
 mod hypr;
+mod menu;
 
 use gtk4::gdk;
 use gtk4::gio;
@@ -59,6 +60,7 @@ window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,25
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 window.topbar-window { background: transparent; }
+window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
 .clock { font-size: 12.5px; font-weight: 600; }
@@ -195,11 +197,50 @@ fn build_bar(app: &Application) {
         db,
         pins,
         active_address: hypr::active_address(),
+        launch_counts: load_launch_counts(),
         ..Default::default()
     }));
 
-    // Left: empty for now; the launcher/menu returns here later.
+    // Left: the start menu. Its panel is the Control Center's
+    // mirror image, anchored above this button at the bar's left
+    // end; the button toggles it and carries the same open-state
+    // highlight as the Control Center pill.
+    let start_menu = menu::build_start_menu(app, &state);
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
+    let menu_button = Button::new();
+    menu_button.add_css_class("flat-btn");
+    let grid_icon = [
+        "view-app-grid-symbolic",
+        "view-grid-symbolic",
+        "open-menu-symbolic",
+    ]
+    .iter()
+    .find(|name| {
+        gdk::Display::default()
+            .map(|d| gtk4::IconTheme::for_display(&d).has_icon(name))
+            .unwrap_or(false)
+    })
+    .copied()
+    .unwrap_or("view-grid-symbolic");
+    let menu_icon = Image::from_icon_name(grid_icon);
+    menu_icon.set_pixel_size(20);
+    menu_button.set_child(Some(&menu_icon));
+    menu_button.set_tooltip_text(Some("Start menu"));
+    let sm_window = start_menu.window.clone();
+    let sm_refresh = start_menu.refresh.clone();
+    menu_button.connect_clicked(move |btn| {
+        let show = !sm_window.is_visible();
+        if show {
+            sm_refresh();
+        }
+        sm_window.set_visible(show);
+        if show {
+            btn.add_css_class("cc-open");
+        } else {
+            btn.remove_css_class("cc-open");
+        }
+    });
+    menu_box.append(&menu_button);
 
     // Centre: the task area.
     let tasks = GtkBox::new(Orientation::Horizontal, 4);
@@ -288,6 +329,56 @@ fn build_bar(app: &Application) {
     });
 }
 
+// ---------- Launch counts ----------
+
+fn state_json_path() -> std::path::PathBuf {
+    glib::user_config_dir().join("jml-shell").join("state.json")
+}
+
+fn load_launch_counts() -> HashMap<String, u64> {
+    let Ok(text) = std::fs::read_to_string(state_json_path()) else {
+        return HashMap::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    value["launch_counts"]
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, n)| n.as_u64().map(|n| (k.clone(), n)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_launch_counts(counts: &HashMap<String, u64>) {
+    let path = state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // Merge: state.json is shared with the Control Center's keys.
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or(serde_json::json!({}));
+    value["launch_counts"] = serde_json::json!(counts);
+    if let Ok(text) = serde_json::to_string(&value) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// Record one launch of an app through the shell (task button,
+/// task menu, start menu) for the start menu's frequent list.
+pub(crate) fn note_launch(state: &Rc<RefCell<State>>, id: &str) {
+    let counts = {
+        let mut st = state.borrow_mut();
+        *st.launch_counts.entry(id.to_string()).or_insert(0) += 1;
+        st.launch_counts.clone()
+    };
+    save_launch_counts(&counts);
+}
+
 // ---------- Task area ----------
 
 struct AppEntry {
@@ -327,6 +418,10 @@ struct State {
     /// A refresh was deferred while a menu was open; flush it when
     /// the menu closes.
     pending_refresh: bool,
+    /// Desktop id -> how often the app was launched through the
+    /// shell. Feeds the start menu's frequent list; persisted
+    /// merged into ~/.config/jml-shell/state.json.
+    launch_counts: HashMap<String, u64>,
 }
 
 /// Index the installed desktop files. A window's class is matched to
@@ -510,7 +605,9 @@ fn task_menu(
     if windows.is_empty() {
         if let Some(app) = &entry {
             let launch = app.clone();
+            let launch_state = state.clone();
             let item = menu_item(&pop, "Launch", move || {
+                note_launch(&launch_state, &launch.id);
                 let files: &[gio::File] = &[];
                 let _ = launch
                     .info
@@ -542,7 +639,9 @@ fn task_menu(
     if !windows.is_empty() {
         if let Some(app) = &entry {
             let launch = app.clone();
+            let launch_state = state.clone();
             let item = menu_item(&pop, "New window", move || {
+                note_launch(&launch_state, &launch.id);
                 let files: &[gio::File] = &[];
                 let _ = launch
                     .info
@@ -723,6 +822,7 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
             if addresses.is_empty() {
                 // Pinned and not running: launch it.
                 if let Some(app) = &launch {
+                    note_launch(&state_click, &app.id);
                     let files: &[gio::File] = &[];
                     let _ = app
                         .info
