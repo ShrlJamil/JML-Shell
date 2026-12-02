@@ -62,7 +62,8 @@ window.frame-left { border-right: 1px solid rgba(255,255,255,0.07); }
 window.frame-right { border-left: 1px solid rgba(255,255,255,0.07); }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background-color: #1d1f23; border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; }
+window.topbar-window { background-color: #1d1f23; border-bottom: 1px solid rgba(255,255,255,0.07); }
+window.frame-corners-window { background: transparent; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
@@ -148,13 +149,6 @@ fn build_bar(app: &Application) {
     top_window.set_anchor(Edge::Right, true);
     top_window.set_anchor(Edge::Top, true);
     top_window.set_anchor(Edge::Bottom, false);
-    // The top bar is a floating panel now, like the Control
-    // Center and the start menu: solid background, rounded on
-    // all four corners, inset from the screen edges and nested
-    // inside the frame rails (11 px) with an even gap.
-    top_window.set_margin(Edge::Top, 8);
-    top_window.set_margin(Edge::Left, 19);
-    top_window.set_margin(Edge::Right, 19);
     top_window.auto_exclusive_zone_enable();
 
     let title_label = Label::new(None);
@@ -351,6 +345,37 @@ fn build_bar(app: &Application) {
         rail.present();
     }
 
+    // ---------- Frame corners: rounded inner screen corners ----------
+    // The rounding belongs to the SCREEN inside the frame, not
+    // to any bar: a click-through overlay paints a bar-colour
+    // fillet into each inner corner of the framed desktop, so
+    // the work area's corners curve like a window's do.
+    let corners = ApplicationWindow::builder()
+        .application(app)
+        .title("JML Shell — Frame Corners")
+        .build();
+    corners.add_css_class("frame-corners-window");
+    corners.init_layer_shell();
+    pin_to_primary(&corners);
+    corners.set_namespace(Some("jml-shell-frame-corners"));
+    corners.set_layer(Layer::Top);
+    for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+        corners.set_anchor(edge, true);
+    }
+    corners.set_exclusive_zone(0);
+    corners.set_child(Some(&frame_corners::FrameCornersWidget::new()));
+    corners.present();
+    // Click-through: the fillets are pure decoration over the
+    // corners of tiled windows.
+    let corners_ref = corners.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(win) = corners_ref.upgrade() {
+            if let Some(surface) = win.surface() {
+                surface.set_input_region(Some(&gtk4::cairo::Region::create()));
+            }
+        }
+    });
+
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks, &title_label);
     let (tx, rx) = async_channel::unbounded::<HyprEvent>();
@@ -367,6 +392,99 @@ fn build_bar(app: &Application) {
             }
         }
     });
+}
+
+// ---------- Frame corner fillets ----------
+
+mod frame_corners {
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+
+    // The overlay surface is anchored to all four edges, and
+    // the compositor sizes it to the area the other surfaces'
+    // exclusive zones leave behind: the widget's own corners
+    // ARE the framed desktop's corners, so the insets are 0.
+    const INSET_LEFT: f64 = 0.0;
+    const INSET_RIGHT: f64 = 0.0;
+    const INSET_TOP: f64 = 0.0;
+    const INSET_BOTTOM: f64 = 0.0;
+    const RADIUS: f64 = 12.0;
+
+    #[derive(Default)]
+    pub struct FrameCorners;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FrameCorners {
+        const NAME: &'static str = "JmlFrameCorners";
+        type Type = FrameCornersWidget;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for FrameCorners {}
+
+    impl WidgetImpl for FrameCorners {
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let obj = self.obj();
+            let (w, h) = (obj.width() as f64, obj.height() as f64);
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let rect =
+                gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+            let cr = snapshot.append_cairo(&rect);
+            // The bar colour, #1d1f23.
+            cr.set_source_rgba(0.114, 0.122, 0.137, 1.0);
+            let r = RADIUS;
+            // (square origin, disc centre) per corner; the disc
+            // centre is the square corner pointing into the
+            // desktop, so square-minus-disc leaves a concave
+            // fillet that rounds the desktop's corner.
+            let corners = [
+                (INSET_LEFT, INSET_TOP, INSET_LEFT + r, INSET_TOP + r),
+                (
+                    w - INSET_RIGHT - r,
+                    INSET_TOP,
+                    w - INSET_RIGHT - r,
+                    INSET_TOP + r,
+                ),
+                (
+                    INSET_LEFT,
+                    h - INSET_BOTTOM - r,
+                    INSET_LEFT + r,
+                    h - INSET_BOTTOM - r,
+                ),
+                (
+                    w - INSET_RIGHT - r,
+                    h - INSET_BOTTOM - r,
+                    w - INSET_RIGHT - r,
+                    h - INSET_BOTTOM - r,
+                ),
+            ];
+            for (sx, sy, cx, cy) in corners {
+                cr.save().ok();
+                cr.rectangle(sx, sy, r, r);
+                cr.clip();
+                cr.rectangle(sx, sy, r, r);
+                cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
+                cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+                cr.fill().ok();
+                cr.restore().ok();
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct FrameCornersWidget(ObjectSubclass<FrameCorners>)
+            @extends gtk4::Widget,
+            @implements gtk4::Buildable, gtk4::ConstraintTarget;
+    }
+
+    impl FrameCornersWidget {
+        pub fn new() -> Self {
+            glib::Object::new()
+        }
+    }
 }
 
 // ---------- Launch counts ----------
