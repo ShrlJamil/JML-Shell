@@ -65,6 +65,7 @@ window.cc-window { background: transparent; }
 .win-title { font-size: 12px; font-weight: 600; }
 .clock { font-size: 12.5px; font-weight: 600; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
+.flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
 .flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
@@ -227,6 +228,11 @@ fn build_bar(app: &Application) {
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
     menu_button.add_css_class("flat-btn");
+    // The start button's background is as wide as a task
+    // button's (icon 24 + 10px each side = 44, matching the
+    // centre apps' 30 + 7px each side), so its hover and
+    // open highlight sit in proportion with the task area.
+    menu_button.add_css_class("start-btn");
     let menu_icon = Image::new();
     if let Some(mark) = start_icon_texture() {
         menu_icon.set_paintable(Some(&mark));
