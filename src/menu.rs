@@ -190,11 +190,14 @@ fn show_page(ui: &Rc<Ui>, page: &'static str) {
 /// set the name or picture at the system level and the menu
 /// follows, like GNOME's does.
 fn user_identity() -> (String, String, Option<PathBuf>) {
-    let name = glib::real_name().to_string_lossy().into_owned();
-    let name = if name.trim().is_empty() {
-        glib::user_name().to_string_lossy().into_owned()
+    // Read /etc/passwd directly: glib's real_name() answers
+    // "Unknown" for an empty GECOS instead of falling back to
+    // the login name.
+    let (login, gecos) = passwd_entry();
+    let name = if gecos.trim().is_empty() {
+        login.clone()
     } else {
-        name
+        gecos
     };
     let words: Vec<&str> = name.split_whitespace().collect();
     let initials = match words.as_slice() {
@@ -211,7 +214,7 @@ fn user_identity() -> (String, String, Option<PathBuf>) {
             .to_string(),
         [] => "?".to_string(),
     };
-    let username = glib::user_name().to_string_lossy().into_owned();
+    let username = login;
     let face = [
         glib::home_dir().join(".face"),
         glib::home_dir().join(".face.icon"),
@@ -220,6 +223,23 @@ fn user_identity() -> (String, String, Option<PathBuf>) {
     .into_iter()
     .find(|p| p.is_file());
     (name, initials, face)
+}
+
+/// (login name, GECOS full name) for the current uid from
+/// /etc/passwd; both empty when the entry cannot be found.
+fn passwd_entry() -> (String, String) {
+    let uid = unsafe { libc::getuid() };
+    let Ok(text) = std::fs::read_to_string("/etc/passwd") else {
+        return (String::new(), String::new());
+    };
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 5 && fields[2].parse::<u32>().ok() == Some(uid) {
+            let gecos = fields[4].split(',').next().unwrap_or("").to_string();
+            return (fields[0].to_string(), gecos);
+        }
+    }
+    (String::new(), String::new())
 }
 
 /// The account picture as a round texture, centre-cropped to a
