@@ -56,13 +56,11 @@ const ICON_SIZE: i32 = 30;
 const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
-window.bar-window { background-color: #1d1f23; border-top: 1px solid rgba(255,255,255,0.07); }
+window.bar-window { background-color: #1d1f23; }
 window.frame-window { background-color: #1d1f23; }
-window.frame-left { border-right: 1px solid rgba(255,255,255,0.07); }
-window.frame-right { border-left: 1px solid rgba(255,255,255,0.07); }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background-color: #1d1f23; border-bottom: 1px solid rgba(255,255,255,0.07); }
+window.topbar-window { background-color: #1d1f23; }
 window.frame-corners-window { background: transparent; }
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
@@ -321,16 +319,15 @@ fn build_bar(app: &Application) {
     // bottom bars already form two sides; these rails close the
     // left and right so the desktop reads as one framed picture.
     // Exclusive zones make tiled windows live INSIDE the frame.
-    for (edge, class, ns) in [
-        (Edge::Left, "frame-left", "jml-shell-frame-left"),
-        (Edge::Right, "frame-right", "jml-shell-frame-right"),
+    for (edge, ns) in [
+        (Edge::Left, "jml-shell-frame-left"),
+        (Edge::Right, "jml-shell-frame-right"),
     ] {
         let rail = ApplicationWindow::builder()
             .application(app)
             .title("JML Shell — Frame")
             .build();
         rail.add_css_class("frame-window");
-        rail.add_css_class(class);
         rail.init_layer_shell();
         pin_to_primary(&rail);
         rail.set_namespace(Some(ns));
