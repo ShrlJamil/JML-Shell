@@ -536,6 +536,22 @@ fn task_menu(
         content.append(&sep);
     }
 
+    // New window for a running app: relaunch it. Multi-window
+    // apps open a fresh window; single-instance apps (Telegram)
+    // just raise the window they already have.
+    if !windows.is_empty() {
+        if let Some(app) = &entry {
+            let launch = app.clone();
+            let item = menu_item(&pop, "New window", move || {
+                let files: &[gio::File] = &[];
+                let _ = launch
+                    .info
+                    .launch(files, Option::<&gio::AppLaunchContext>::None);
+            });
+            content.append(&item);
+        }
+    }
+
     let pin_state = state.clone();
     let pin_tasks = tasks.clone();
     let pin_title = title.clone();
