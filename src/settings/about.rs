@@ -267,15 +267,20 @@ pub fn build() -> GtkBox {
 
     let list = GtkBox::new(Orientation::Vertical, 0);
     list.add_css_class("set-card");
-    list.set_margin_top(4);
-    list.set_margin_bottom(4);
-    list.append(&row("OS / Distro", os_pretty_name()));
-    list.append(&row(
+    // Inner padding so the first and last rows sit as far
+    // from the card's edge as the rows sit from each other
+    // (each row carries 8 px above and below its text).
+    let list_in = GtkBox::new(Orientation::Vertical, 0);
+    list_in.set_margin_top(14);
+    list_in.set_margin_bottom(14);
+    list.append(&list_in);
+    list_in.append(&row("OS / Distro", os_pretty_name()));
+    list_in.append(&row(
         "Kernel Version",
         read_trimmed("/proc/sys/kernel/osrelease")
             .unwrap_or_else(|| "Unknown".to_string()),
     ));
-    list.append(&row(
+    list_in.append(&row(
         "Desktop Shell",
         format!("JML-Shell {}", env!("CARGO_PKG_VERSION")),
     ));
@@ -288,11 +293,11 @@ pub fn build() -> GtkBox {
             }
         })
         .unwrap_or_else(|| "Hyprland".to_string());
-    list.append(&row("Compositor", compositor));
+    list_in.append(&row("Compositor", compositor));
     if let Some(n) = package_count() {
-        list.append(&row("Packages", format!("{n} (pacman)")));
+        list_in.append(&row("Packages", format!("{n} (pacman)")));
     }
-    list.append(&row("Uptime", uptime_pretty()));
+    list_in.append(&row("Uptime", uptime_pretty()));
     page.append(&list);
 
     page
