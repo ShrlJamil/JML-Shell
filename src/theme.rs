@@ -207,6 +207,13 @@ levelbar.set-level block.empty {{ background-color: transparent; border: none; }
 .set-mode-icon {{ color: {icon}; }}
 .set-mode-active .set-mode-icon {{ color: {on_active}; }}
 .set-swatch {{ border-radius: 8px; }}
+.set-pal-circle {{ background-image: none; border: none; box-shadow: none; border-radius: 999px; padding: 0; min-width: 30px; min-height: 30px; }}
+.set-pal-circle:hover {{ box-shadow: 0 0 0 2px {hover}; }}
+.set-pal-active, .set-pal-active:hover {{ box-shadow: 0 0 0 2px {panel_bg}, 0 0 0 5px {active}; }}
+.set-browse {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; }}
+.set-browse:hover {{ background-color: {surface}; }}
+.set-dropdown > button {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 7px 10px; font-size: 13px; }}
+.set-preview-title {{ font-size: 13px; font-weight: 600; color: {text}; }}
 .set-empty-icon {{ color: {muted}; }}
 ",
         panel_bg = t.panel_bg.css(),

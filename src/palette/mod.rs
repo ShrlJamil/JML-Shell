@@ -290,10 +290,34 @@ pub(crate) fn set_dark_mode(dark: bool) {
     notify_theme_changed();
 }
 
+/// The Appearance page's view of the generator's
+/// switches, in one read: dynamic colour on or off, the
+/// colour style, and the dark mode.
+pub(crate) fn controls() -> (bool, Style, bool) {
+    let settings = load_settings();
+    (settings.dynamic, settings.style, settings.dark)
+}
+
+/// Turn Dynamic Colour on or off and regenerate: off
+/// means the built-in neutral (Monochrome) theme.
+pub(crate) fn set_dynamic(dynamic: bool) {
+    merge_state("dynamic_color", json!(dynamic));
+    let settings = load_settings();
+    regenerate_from_record(&settings);
+    notify_theme_changed();
+}
+
+/// Record a colour style pick and regenerate in it.
+pub(crate) fn set_style(style: Style) {
+    merge_state("color_style", json!(style.id()));
+    let settings = load_settings();
+    regenerate_from_record(&settings);
+    notify_theme_changed();
+}
+
 /// Record a seed pick for the current wallpaper and
 /// regenerate around it. The Appearance page's palette row
 /// and colour picker both land here.
-#[allow(dead_code)]
 pub(crate) fn set_seed_for_current(seed: Rgb) {
     if let Some(wallpaper) = current_wallpaper() {
         let mut map = state_value()["seed_by_wallpaper"].clone();
@@ -310,7 +334,6 @@ pub(crate) fn set_seed_for_current(seed: Rgb) {
 
 /// The extracted candidates for an image, for the
 /// Appearance page's palette row.
-#[allow(dead_code)]
 pub(crate) fn candidates_for(path: &Path) -> Vec<Rgb> {
     candidates_from_file(path)
 }

@@ -1,18 +1,29 @@
-//! The Appearance page: a wallpaper picker over the
-//! shell's own wallpaper engine, the dark and light mode
-//! cards (the same mechanism as the Control Center's Dark
-//! Mode tile), and the current accent, which follows the
-//! wallpaper palette on its own until the shell grows its
-//! own colour generator.
+//! The Appearance page, second version: everything the
+//! shell's own palette generator offers, in one page. A
+//! paged wallpaper strip with a Browse button for images
+//! outside the usual folder, and a tall preview of the
+//! selected wallpaper on the right with its title under
+//! it. Below the strip: the Dynamic Color switch and the
+//! Material color styles, the active wallpaper's own
+//! palette as pickable swatches plus a custom color
+//! picker, and the dark and light mode cards. Picks are
+//! remembered per wallpaper by the generator, so coming
+//! back to a wallpaper brings its accent back with it.
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, CssProvider, Grid, Image, Label, Orientation};
+use gtk4::{
+    Box as GtkBox, Button, ColorChooserDialog, CssProvider, DropDown,
+    FileChooserAction, FileChooserNative, FileFilter, Image, Label,
+    Orientation, ResponseType, StringList, Switch, Window,
+};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::control_center::rounded_clip::RoundedClipWidget;
+use crate::palette::Style;
 use crate::start_menu::cover_picture::CoverPicture;
+use crate::theme::Rgb;
 
 fn section_label(text: &str) -> Label {
     let l = Label::new(Some(text));
@@ -40,50 +51,107 @@ fn thumb_path(src: &Path) -> PathBuf {
     cache.join(format!("{stem}-{stamp}.png"))
 }
 
-/// The wallpaper grid's shared state: the loaded items
-/// and the column count the current width calls for.
-struct GridState {
-    items: Vec<(String, PathBuf, PathBuf)>,
-    cols: i32,
-}
-
-/// How many wallpaper columns fit a holder of this width.
-/// Cards keep a sane minimum and stretch to fill their
-/// column, so the grid fills the body at any window width
-/// instead of stranding the content.
-fn grid_cols_for_width(width: i32) -> i32 {
-    (width / 186).clamp(2, 5)
-}
-
-fn build_grid(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
-    while let Some(child) = holder.first_child() {
-        holder.remove(&child);
+/// Render the cached thumbnail for one image if it is not
+/// on disk yet, and hand back its path. Blocking: call it
+/// off the main thread.
+fn ensure_thumb(src: &Path) -> PathBuf {
+    let thumb = thumb_path(src);
+    if !thumb.exists() {
+        if let Some(parent) = thumb.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(pixbuf) =
+            gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(src, 336, 200, true)
+        {
+            let _ = pixbuf.savev(&thumb, "png", &[]);
+        }
     }
-    let (items, cols) = {
-        let st = state.borrow();
-        (st.items.clone(), st.cols)
+    thumb
+}
+
+/// A display title from a file name: the stem with its
+/// separators turned into spaces.
+fn pretty_title(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    stem.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One wallpaper in the strip: display name, image path,
+/// thumbnail path.
+type Item = (String, PathBuf, PathBuf);
+
+struct ApState {
+    items: Vec<Item>,
+    page: usize,
+    page_size: usize,
+    active: Option<PathBuf>,
+    candidates: Vec<Rgb>,
+    /// The effective seed's css, for the palette ring.
+    seed: String,
+    dynamic: bool,
+}
+
+struct Ui {
+    state: Rc<RefCell<ApState>>,
+    strip: GtkBox,
+    prev_btn: Button,
+    next_btn: Button,
+    preview_pic: CoverPicture,
+    preview_title: Label,
+    palette_row: GtkBox,
+    palette_card: GtkBox,
+    style_dropdown: DropDown,
+}
+
+/// How many strip cards fit a holder of this width. Below
+/// 340 px a single card gets the whole row rather than two
+/// squeezed ones.
+fn page_size_for_width(width: i32) -> usize {
+    if width < 340 {
+        1
+    } else {
+        (width / 170).clamp(2, 4) as usize
+    }
+}
+
+fn build_strip(ui: &Rc<Ui>) {
+    while let Some(child) = ui.strip.first_child() {
+        ui.strip.remove(&child);
+    }
+    let (items, page, page_size, active) = {
+        let st = ui.state.borrow();
+        (st.items.clone(), st.page, st.page_size, st.active.clone())
     };
     if items.is_empty() {
-        let empty = Label::new(Some("No wallpapers in ~/Pictures/Wallpapers"));
+        let empty = Label::new(Some("Loading wallpapers…"));
         empty.add_css_class("set-row-label");
         empty.set_halign(gtk4::Align::Start);
-        holder.append(&empty);
+        ui.strip.append(&empty);
+        ui.prev_btn.set_sensitive(false);
+        ui.next_btn.set_sensitive(false);
         return;
     }
-    let active = crate::start_menu::wallpaper_path();
-    let grid = Grid::new();
-    grid.set_column_homogeneous(true);
-    grid.set_column_spacing(10);
-    grid.set_row_spacing(10);
-    let buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
-    for (i, (name, path, thumb)) in items.into_iter().enumerate() {
+    let pages = items.len().div_ceil(page_size);
+    let page = page.min(pages - 1);
+    if page != ui.state.borrow().page {
+        ui.state.borrow_mut().page = page;
+    }
+    ui.prev_btn.set_sensitive(page > 0);
+    ui.next_btn.set_sensitive(page + 1 < pages);
+    for (name, path, thumb) in items
+        .into_iter()
+        .skip(page * page_size)
+        .take(page_size)
+    {
         let pic = CoverPicture::new();
-        pic.set_fixed_width(160);
-        pic.set_size_request(-1, 92);
-        pic.set_hexpand(true);
+        pic.set_fixed_width(148);
+        pic.set_size_request(-1, 84);
         pic.set_wallpaper(&thumb);
         let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
-        clip.set_hexpand(true);
+        clip.set_halign(gtk4::Align::Center);
         let inner = GtkBox::new(Orientation::Vertical, 6);
         inner.append(&clip);
         let name_label = Label::new(Some(&name));
@@ -92,34 +160,141 @@ fn build_grid(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
         inner.append(&name_label);
         let btn = Button::new();
         btn.add_css_class("set-wp-card");
+        btn.set_hexpand(true);
         if active.as_deref() == Some(path.as_path()) {
             btn.add_css_class("set-wp-active");
         }
         btn.set_child(Some(&inner));
         {
-            let buttons = buttons.clone();
-            let path = path.clone();
-            btn.connect_clicked(move |me| {
-                crate::wallpaper::set_active(&path.to_string_lossy());
-                for other in buttons.borrow().iter() {
-                    other.remove_css_class("set-wp-active");
-                }
-                me.add_css_class("set-wp-active");
-            });
+            let ui = ui.clone();
+            btn.connect_clicked(move |_| select_wallpaper(&ui, &path));
         }
-        buttons.borrow_mut().push(btn.clone());
-        grid.attach(&btn, (i as i32) % cols, (i as i32) / cols, 1, 1);
+        ui.strip.append(&btn);
     }
-    holder.append(&grid);
 }
 
-fn load_wallpapers(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
-    let (tx, rx) = async_channel::unbounded::<Vec<(String, PathBuf, PathBuf)>>();
+fn build_palette(ui: &Rc<Ui>) {
+    while let Some(child) = ui.palette_row.first_child() {
+        ui.palette_row.remove(&child);
+    }
+    let (candidates, seed) = {
+        let st = ui.state.borrow();
+        (st.candidates.clone(), st.seed.clone())
+    };
+    if candidates.is_empty() {
+        let note = Label::new(Some("No colors extracted from this wallpaper"));
+        note.add_css_class("set-card-sub");
+        note.set_halign(gtk4::Align::Start);
+        ui.palette_row.append(&note);
+    }
+    for cand in candidates {
+        let css = cand.css();
+        let btn = Button::new();
+        btn.add_css_class("set-pal-circle");
+        btn.set_size_request(30, 30);
+        btn.set_tooltip_text(Some(&css));
+        let provider = CssProvider::new();
+        provider.load_from_data(&format!(
+            ".set-pal-circle {{ background-color: {css}; }}"
+        ));
+        btn.style_context()
+            .add_provider(&provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        if css == seed {
+            btn.add_css_class("set-pal-active");
+        }
+        {
+            let ui = ui.clone();
+            btn.connect_clicked(move |_| {
+                crate::palette::set_seed_for_current(cand);
+                ui.state.borrow_mut().seed = cand.css();
+                build_palette(&ui);
+            });
+        }
+        ui.palette_row.append(&btn);
+    }
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    ui.palette_row.append(&spacer);
+    let pick = Button::new();
+    pick.add_css_class("set-closebtn");
+    pick.set_size_request(30, 30);
+    pick.set_tooltip_text(Some("Pick a custom color"));
+    let pick_img = Image::from_icon_name("color-picker");
+    pick_img.set_pixel_size(15);
+    pick.set_child(Some(&pick_img));
+    {
+        let ui = ui.clone();
+        pick.connect_clicked(move |btn| pick_custom_color(&ui, btn));
+    }
+    ui.palette_row.append(&pick);
+}
+
+/// Extract the active wallpaper's candidates off the main
+/// thread and rebuild the palette row when they land. The
+/// effective seed is re-read at completion time, when a
+/// regeneration triggered by the wallpaper switch has had
+/// its moment to land.
+fn refresh_palette(ui: &Rc<Ui>) {
+    let Some(path) = ui.state.borrow().active.clone() else {
+        return;
+    };
+    let (tx, rx) = async_channel::unbounded::<Vec<Rgb>>();
+    gtk4::gio::spawn_blocking(move || {
+        let _ = tx.send_blocking(crate::palette::candidates_for(&path));
+    });
+    let ui = ui.clone();
+    gtk4::glib::MainContext::default().spawn_local(async move {
+        let Ok(cands) = rx.recv().await else {
+            return;
+        };
+        {
+            let mut st = ui.state.borrow_mut();
+            st.candidates = cands;
+            st.seed = crate::theme::load_theme().seed.css();
+        }
+        build_palette(&ui);
+    });
+}
+
+/// Point the preview at a wallpaper: its thumbnail in the
+/// tall panel, its cleaned-up file name under it.
+fn refresh_preview(ui: &Rc<Ui>, path: &Path, thumb: &Path) {
+    ui.preview_pic.set_wallpaper(thumb);
+    ui.preview_title.set_text(&pretty_title(path));
+}
+
+/// Make a wallpaper the active one: the engine switches
+/// (and the palette regenerates behind it), the strip
+/// ring, the preview and the palette row follow.
+fn select_wallpaper(ui: &Rc<Ui>, path: &Path) {
+    crate::wallpaper::set_active(&path.to_string_lossy());
+    let thumb = {
+        let mut st = ui.state.borrow_mut();
+        st.active = Some(path.to_path_buf());
+        st.items
+            .iter()
+            .find(|(_, p, _)| p == path)
+            .map(|(_, _, t)| t.clone())
+    };
+    build_strip(ui);
+    if let Some(thumb) = thumb {
+        refresh_preview(ui, path, &thumb);
+    }
+    refresh_palette(ui);
+}
+
+/// Load the wallpaper folder (plus the active wallpaper
+/// when it lives elsewhere) with its thumbnails, off the
+/// main thread, then build the strip and point the page
+/// at the page holding the active wallpaper.
+fn load_wallpapers(ui: &Rc<Ui>) {
+    let active = ui.state.borrow().active.clone();
+    let (tx, rx) = async_channel::unbounded::<Vec<Item>>();
     gtk4::gio::spawn_blocking(move || {
         let dir = gtk4::glib::home_dir()
             .join("Pictures")
             .join("Wallpapers");
-        let mut items: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -134,45 +309,165 @@ fn load_wallpapers(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let thumb = thumb_path(&path);
-                if !thumb.exists() {
-                    if let Some(parent) = thumb.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Ok(pixbuf) =
-                        gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(
-                            &path, 336, 200, true,
-                        )
-                    {
-                        let _ = pixbuf.savev(&thumb, "png", &[]);
-                    }
-                }
+                let thumb = ensure_thumb(&path);
                 items.push((name, path, thumb));
             }
         }
         items.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(active) = &active {
+            if active.is_file() && !items.iter().any(|(_, p, _)| p == active) {
+                let name = active
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let thumb = ensure_thumb(active);
+                items.insert(0, (name, active.clone(), thumb));
+            }
+        }
         let _ = tx.send_blocking(items);
     });
 
-    let holder = holder.clone();
-    let state = state.clone();
+    let ui = ui.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
         let Ok(items) = rx.recv().await else {
             return;
         };
-        {
-            let mut st = state.borrow_mut();
+        let active_thumb = {
+            let mut st = ui.state.borrow_mut();
             st.items = items;
-            let w = holder.width();
-            if w > 100 {
-                st.cols = grid_cols_for_width(w);
+            if let Some(active) = &st.active {
+                if let Some(idx) =
+                    st.items.iter().position(|(_, p, _)| p == active)
+                {
+                    st.page = idx / st.page_size.max(1);
+                }
+                st.items
+                    .iter()
+                    .find(|(_, p, _)| Some(p) == st.active.as_ref())
+                    .map(|(_, _, t)| t.clone())
+            } else {
+                None
             }
+        };
+        build_strip(&ui);
+        if let (Some(active), Some(thumb)) =
+            (ui.state.borrow().active.clone(), active_thumb)
+        {
+            refresh_preview(&ui, &active, &thumb);
         }
-        build_grid(&holder, &state);
     });
 }
 
-fn mode_card(icon: &str, label: &str, dark: bool) -> Button {
+/// Browse for an image outside the wallpaper folder and
+/// make it the wallpaper: it joins the strip at the front
+/// so the pick stays visible and selectable.
+fn browse_wallpaper(ui: &Rc<Ui>, btn: &Button) {
+    let parent = btn
+        .root()
+        .and_then(|root| root.downcast::<Window>().ok());
+    let dialog = FileChooserNative::new(
+        Some("Choose a wallpaper"),
+        parent.as_ref(),
+        FileChooserAction::Open,
+        Some("Open"),
+        Some("Cancel"),
+    );
+    dialog.set_modal(true);
+    let filter = FileFilter::new();
+    filter.add_pixbuf_formats();
+    filter.set_name(Some("Images"));
+    dialog.add_filter(&filter);
+    dialog.set_filter(&filter);
+    let ui = ui.clone();
+    dialog.connect_response(move |dlg, response| {
+        if response == ResponseType::Accept {
+            let Some(file) = dlg.file() else {
+                return;
+            };
+            let Some(path) = file.path() else {
+                return;
+            };
+            if ui.state.borrow().items.iter().any(|(_, p, _)| *p == path) {
+                let idx = ui
+                    .state
+                    .borrow()
+                    .items
+                    .iter()
+                    .position(|(_, p, _)| *p == path)
+                    .unwrap_or(0);
+                let size = ui.state.borrow().page_size.max(1);
+                ui.state.borrow_mut().page = idx / size;
+                select_wallpaper(&ui, &path);
+                return;
+            }
+            let (tx, rx) = async_channel::unbounded::<PathBuf>();
+            {
+                let path = path.clone();
+                gtk4::gio::spawn_blocking(move || {
+                    let _ = tx.send_blocking(ensure_thumb(&path));
+                });
+            }
+            let ui = ui.clone();
+            gtk4::glib::MainContext::default().spawn_local(async move {
+                let Ok(thumb) = rx.recv().await else {
+                    return;
+                };
+                let name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                {
+                    let mut st = ui.state.borrow_mut();
+                    st.items.insert(0, (name, path.clone(), thumb));
+                    st.page = 0;
+                }
+                select_wallpaper(&ui, &path);
+            });
+        }
+    });
+    dialog.show();
+}
+
+/// The custom color picker: GTK's color dialog seeded
+/// with the current accent (its editor carries a hex
+/// field), landing on the generator's per-wallpaper seed
+/// memory like a palette swatch pick.
+fn pick_custom_color(ui: &Rc<Ui>, btn: &Button) {
+    let parent = btn
+        .root()
+        .and_then(|root| root.downcast::<Window>().ok());
+    let dialog = ColorChooserDialog::new(
+        Some("Pick an accent color"),
+        parent.as_ref(),
+    );
+    let seed = Rgb::from_hex(&ui.state.borrow().seed).unwrap_or(Rgb(97, 140, 242));
+    let initial = gtk4::gdk::RGBA::new(
+        seed.0 as f32 / 255.0,
+        seed.1 as f32 / 255.0,
+        seed.2 as f32 / 255.0,
+        1.0,
+    );
+    dialog.set_rgba(&initial);
+    dialog.set_property("show-editor", true);
+    let ui = ui.clone();
+    dialog.connect_response(move |dlg, response| {
+        if response == ResponseType::Accept {
+            let rgba = dlg.rgba();
+            let picked = Rgb(
+                (rgba.red() * 255.0).round() as u8,
+                (rgba.green() * 255.0).round() as u8,
+                (rgba.blue() * 255.0).round() as u8,
+            );
+            crate::palette::set_seed_for_current(picked);
+            ui.state.borrow_mut().seed = picked.css();
+            build_palette(&ui);
+        }
+        dlg.close();
+    });
+    dialog.show();
+}
+
+fn mode_card(icon: &str, label: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("set-mode-card");
     btn.set_size_request(150, 84);
@@ -187,59 +482,240 @@ fn mode_card(icon: &str, label: &str, dark: bool) -> Button {
     lab.add_css_class("set-mode-label");
     inner.append(&lab);
     btn.set_child(Some(&inner));
-    let _ = dark;
+    btn
+}
+
+fn arrow_button(icon: &str) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("set-closebtn");
+    btn.set_size_request(30, 30);
+    btn.set_valign(gtk4::Align::Center);
+    let img = Image::from_icon_name(icon);
+    img.set_pixel_size(15);
+    btn.set_child(Some(&img));
     btn
 }
 
 pub fn build() -> GtkBox {
-    let page = GtkBox::new(Orientation::Vertical, 14);
+    let (dynamic, style_now, dark_now) = crate::palette::controls();
+    let active = crate::start_menu::wallpaper_path();
+
+    let page = GtkBox::new(Orientation::Vertical, 0);
     page.set_margin_start(20);
     page.set_margin_end(28);
     page.set_margin_top(14);
     page.set_margin_bottom(26);
 
-    page.append(&section_label("Wallpaper"));
-    let holder = GtkBox::new(Orientation::Vertical, 0);
-    let loading = Label::new(Some("Loading wallpapers…"));
-    loading.add_css_class("set-row-label");
-    loading.set_halign(gtk4::Align::Start);
-    holder.append(&loading);
-    page.append(&holder);
-    let grid_state = Rc::new(RefCell::new(GridState {
-        items: Vec::new(),
-        cols: 3,
-    }));
-    holder.add_tick_callback({
-        let state = grid_state.clone();
-        move |widget, _| {
-            let w = widget.width();
-            if w > 100 {
-                let cols = grid_cols_for_width(w);
-                let stale = {
-                    let st = state.borrow();
-                    !st.items.is_empty() && st.cols != cols
-                };
-                if stale {
-                    state.borrow_mut().cols = cols;
-                    build_grid(widget, &state);
-                }
-            }
-            gtk4::glib::ControlFlow::Continue
-        }
-    });
-    load_wallpapers(&holder, &grid_state);
+    let split = GtkBox::new(Orientation::Horizontal, 18);
+    page.append(&split);
 
-    page.append(&section_label("Mode"));
-    let dark_now = crate::theme::load_theme().dark;
+    // ---------- left column ----------
+    let left = GtkBox::new(Orientation::Vertical, 14);
+    left.set_hexpand(true);
+    split.append(&left);
+
+    let wp_header = GtkBox::new(Orientation::Horizontal, 10);
+    wp_header.append(&section_label("Wallpaper"));
+    let wp_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    wp_spacer.set_hexpand(true);
+    wp_header.append(&wp_spacer);
+    let browse_btn = Button::with_label("Browse");
+    browse_btn.add_css_class("set-browse");
+    wp_header.append(&browse_btn);
+    left.append(&wp_header);
+
+    let strip_row = GtkBox::new(Orientation::Horizontal, 8);
+    let prev_btn = arrow_button("go-previous-symbolic");
+    let next_btn = arrow_button("go-next-symbolic");
+    let strip = GtkBox::new(Orientation::Horizontal, 10);
+    strip.set_homogeneous(true);
+    strip.set_hexpand(true);
+    strip_row.append(&prev_btn);
+    strip_row.append(&strip);
+    strip_row.append(&next_btn);
+    left.append(&strip_row);
+
+    left.append(&section_label("Dynamic Color"));
+    let dyn_card = GtkBox::new(Orientation::Vertical, 0);
+    dyn_card.add_css_class("set-card");
+    let dyn_in = GtkBox::new(Orientation::Vertical, 10);
+    dyn_in.set_margin_start(14);
+    dyn_in.set_margin_end(14);
+    dyn_in.set_margin_top(12);
+    dyn_in.set_margin_bottom(12);
+    let dyn_row = GtkBox::new(Orientation::Horizontal, 10);
+    let dyn_text = GtkBox::new(Orientation::Vertical, 2);
+    let dyn_label = Label::new(Some("Dynamic Color"));
+    dyn_label.add_css_class("set-row-value");
+    dyn_label.set_halign(gtk4::Align::Start);
+    dyn_text.append(&dyn_label);
+    let dyn_sub = Label::new(Some("Build the theme from the wallpaper"));
+    dyn_sub.add_css_class("set-card-sub");
+    dyn_sub.set_halign(gtk4::Align::Start);
+    dyn_text.append(&dyn_sub);
+    dyn_row.append(&dyn_text);
+    let dyn_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    dyn_spacer.set_hexpand(true);
+    dyn_row.append(&dyn_spacer);
+    let dyn_switch = Switch::new();
+    dyn_switch.set_valign(gtk4::Align::Center);
+    dyn_switch.set_active(dynamic);
+    dyn_row.append(&dyn_switch);
+    dyn_in.append(&dyn_row);
+    let style_row = GtkBox::new(Orientation::Horizontal, 10);
+    let style_label = Label::new(Some("Color Style"));
+    style_label.add_css_class("set-row-label");
+    style_label.set_valign(gtk4::Align::Center);
+    style_row.append(&style_label);
+    let style_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    style_spacer.set_hexpand(true);
+    style_row.append(&style_spacer);
+    let labels: Vec<&str> = Style::ALL.iter().map(|s| s.label()).collect();
+    let model = StringList::new(&labels);
+    let style_dropdown = DropDown::new(Some(model), None::<gtk4::Expression>);
+    style_dropdown.add_css_class("set-dropdown");
+    style_dropdown.set_selected(
+        Style::ALL.iter().position(|s| *s == style_now).unwrap_or(0) as u32,
+    );
+    style_dropdown.set_sensitive(dynamic);
+    style_row.append(&style_dropdown);
+    dyn_in.append(&style_row);
+    dyn_card.append(&dyn_in);
+    left.append(&dyn_card);
+
+    left.append(&section_label("Wallpaper Palette"));
+    let palette_card = GtkBox::new(Orientation::Vertical, 0);
+    palette_card.add_css_class("set-card");
+    let palette_row = GtkBox::new(Orientation::Horizontal, 10);
+    palette_row.set_margin_start(14);
+    palette_row.set_margin_end(14);
+    palette_row.set_margin_top(12);
+    palette_row.set_margin_bottom(12);
+    palette_card.append(&palette_row);
+    palette_card.set_sensitive(dynamic);
+    left.append(&palette_card);
+
+    left.append(&section_label("Theme Mode"));
     let modes = GtkBox::new(Orientation::Horizontal, 10);
-    let dark_card = mode_card("weather-clear-night", "Dark", true);
-    let light_card = mode_card("weather-clear", "Light", false);
+    let dark_card = mode_card("weather-clear-night", "Dark");
+    let light_card = mode_card("weather-clear", "Light");
     dark_card.set_hexpand(true);
     light_card.set_hexpand(true);
     if dark_now {
         dark_card.add_css_class("set-mode-active");
     } else {
         light_card.add_css_class("set-mode-active");
+    }
+    modes.append(&dark_card);
+    modes.append(&light_card);
+    left.append(&modes);
+
+    // ---------- right column: the preview ----------
+    let right = GtkBox::new(Orientation::Vertical, 10);
+    let preview_pic = CoverPicture::new();
+    preview_pic.set_fixed_width(232);
+    preview_pic.set_size_request(232, 400);
+    preview_pic.set_vexpand(true);
+    let preview_clip = RoundedClipWidget::new_with_radius(&preview_pic, 16.0);
+    preview_clip.set_vexpand(true);
+    right.append(&preview_clip);
+    let preview_title = Label::new(Some(""));
+    preview_title.add_css_class("set-preview-title");
+    preview_title.set_halign(gtk4::Align::Center);
+    preview_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    preview_title.set_max_width_chars(30);
+    right.append(&preview_title);
+    split.append(&right);
+
+    // ---------- shared state + wiring ----------
+    let ui = Rc::new(Ui {
+        state: Rc::new(RefCell::new(ApState {
+            items: Vec::new(),
+            page: 0,
+            page_size: 2,
+            active: active.clone(),
+            candidates: Vec::new(),
+            seed: crate::theme::load_theme().seed.css(),
+            dynamic,
+        })),
+        strip: strip.clone(),
+        prev_btn: prev_btn.clone(),
+        next_btn: next_btn.clone(),
+        preview_pic,
+        preview_title,
+        palette_row,
+        palette_card: palette_card.clone(),
+        style_dropdown: style_dropdown.clone(),
+    });
+
+    if let Some(active) = &active {
+        ui.preview_title.set_text(&pretty_title(active));
+    }
+
+    {
+        let ui = ui.clone();
+        browse_btn.connect_clicked(move |btn| browse_wallpaper(&ui, btn));
+    }
+    {
+        let ui = ui.clone();
+        prev_btn.connect_clicked(move |_| {
+            let mut st = ui.state.borrow_mut();
+            if st.page > 0 {
+                st.page -= 1;
+                drop(st);
+                build_strip(&ui);
+            }
+        });
+    }
+    {
+        let ui = ui.clone();
+        next_btn.connect_clicked(move |_| {
+            let mut st = ui.state.borrow_mut();
+            let pages = st.items.len().div_ceil(st.page_size.max(1));
+            if st.page + 1 < pages {
+                st.page += 1;
+                drop(st);
+                build_strip(&ui);
+            }
+        });
+    }
+    strip.add_tick_callback({
+        let ui = ui.clone();
+        move |widget, _| {
+            let w = widget.width();
+            if w > 100 {
+                let size = page_size_for_width(w);
+                let stale = {
+                    let st = ui.state.borrow();
+                    !st.items.is_empty() && st.page_size != size
+                };
+                if stale {
+                    ui.state.borrow_mut().page_size = size;
+                    build_strip(&ui);
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+    {
+        let ui = ui.clone();
+        dyn_switch.connect_active_notify(move |sw| {
+            let on = sw.is_active();
+            crate::palette::set_dynamic(on);
+            ui.state.borrow_mut().dynamic = on;
+            ui.style_dropdown.set_sensitive(on);
+            ui.palette_card.set_sensitive(on);
+        });
+    }
+    {
+        let ui = ui.clone();
+        style_dropdown.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(style) = Style::ALL.get(idx) {
+                crate::palette::set_style(*style);
+                let _ = &ui;
+            }
+        });
     }
     {
         let light = light_card.clone();
@@ -265,30 +741,9 @@ pub fn build() -> GtkBox {
             );
         });
     }
-    modes.append(&dark_card);
-    modes.append(&light_card);
-    page.append(&modes);
 
-    page.append(&section_label("Accent"));
-    let accent_row = GtkBox::new(Orientation::Horizontal, 10);
-    let hex = crate::theme::accent_hex();
-    let swatch = GtkBox::new(Orientation::Horizontal, 0);
-    swatch.add_css_class("set-swatch");
-    swatch.set_size_request(26, 26);
-    let swatch_provider = CssProvider::new();
-    swatch_provider
-        .load_from_data(&format!(".set-swatch {{ background-color: {hex}; }}"));
-    swatch
-        .style_context()
-        .add_provider(&swatch_provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    accent_row.append(&swatch);
-    let hex_label = Label::new(Some(&hex));
-    hex_label.add_css_class("set-row-value");
-    accent_row.append(&hex_label);
-    let note = Label::new(Some("Follows the wallpaper palette"));
-    note.add_css_class("set-row-label");
-    accent_row.append(&note);
-    page.append(&accent_row);
+    load_wallpapers(&ui);
+    refresh_palette(&ui);
 
     page
 }
