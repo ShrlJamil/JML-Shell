@@ -1430,12 +1430,14 @@ fn build_status_cluster() -> StatusCluster {
     let widget = GtkBox::new(Orientation::Horizontal, 6);
     widget.set_valign(gtk4::Align::Center);
 
+    // Glyph sizes from the QML cluster: Wi-Fi 23, Bluetooth 19,
+    // volume 21 (all three sat at a too-small 17 before).
     let wifi = Image::from_icon_name("network-wireless-symbolic");
-    wifi.set_pixel_size(17);
+    wifi.set_pixel_size(23);
     let bluetooth = Image::new();
-    bluetooth.set_pixel_size(17);
+    bluetooth.set_pixel_size(19);
     let volume = Image::new();
-    volume.set_pixel_size(17);
+    volume.set_pixel_size(21);
     widget.append(&wifi);
     widget.append(&bluetooth);
     widget.append(&volume);
@@ -1444,6 +1446,7 @@ fn build_status_cluster() -> StatusCluster {
         "bluetooth-off",
         "bluetooth-on",
         "bluetooth-signal",
+        "bluetooth-connect",
         "volume-off",
         "volume-low",
         "volume-medium",
@@ -1486,13 +1489,16 @@ fn build_status_cluster() -> StatusCluster {
         let powered = cmd_out("bluetoothctl", &["show"])
             .map(|out| out.contains("Powered: yes"))
             .unwrap_or(false);
+        // A connected device takes the connect glyph, as in the
+        // QML cluster (the signal glyph there means scanning,
+        // which this cluster does not track).
         let bt_name = if !powered {
             "bluetooth-off"
         } else if cmd_out("bluetoothctl", &["devices", "Connected"])
             .map(|out| !out.is_empty())
             .unwrap_or(false)
         {
-            "bluetooth-signal"
+            "bluetooth-connect"
         } else {
             "bluetooth-on"
         };
