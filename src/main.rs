@@ -32,6 +32,7 @@
 mod control_center;
 mod hypr;
 mod ipc;
+mod palette;
 mod start_menu;
 mod search;
 mod settings;
@@ -134,6 +135,17 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    // Offline palette inspection: `jml-shell
+    // --dump-palette <image>` prints the colours the
+    // generator extracts from an image and the themes its
+    // styles would build, then exits.
+    if let Some(pos) = argv.iter().position(|a| a == "--dump-palette") {
+        match argv.get(pos + 1) {
+            Some(path) => palette::dump(std::path::Path::new(path)),
+            None => eprintln!("usage: jml-shell --dump-palette <image>"),
+        }
+        return;
     }
     // IPC client mode: `jml-shell --wallpaper <path>` asks the
     // running shell's own wallpaper engine to show the image.

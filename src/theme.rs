@@ -1,14 +1,26 @@
-//! The shell's theme: the palette read from the wallust-generated palette.json, the colour math that
-//! derives the full set from it (the old Quickshell Theme.qml formulas), and the stylesheet every
-//! themed surface shares. Kept apart from any one feature so the bar, the Control Center and the
-//! start menu all drink from the same well.
+//! The shell's theme: the Theme struct the palette
+//! generator produces, and the stylesheet every themed
+//! surface shares. Kept apart from any one feature so the
+//! bar, the Control Center and the start menu all drink
+//! from the same well.
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
     pub fn css(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+    pub(crate) fn from_hex(s: &str) -> Option<Rgb> {
+        let s = s.strip_prefix('#')?;
+        if s.len() != 6 {
+            return None;
+        }
+        Some(Rgb(
+            u8::from_str_radix(&s[0..2], 16).ok()?,
+            u8::from_str_radix(&s[2..4], 16).ok()?,
+            u8::from_str_radix(&s[4..6], 16).ok()?,
+        ))
     }
     pub fn from_unit(r: f32, g: f32, b: f32) -> Rgb {
         Rgb(
@@ -19,62 +31,11 @@ impl Rgb {
     }
 }
 
-fn parse_hex(s: &str) -> Option<(f32, f32, f32)> {
-    let s = s.strip_prefix('#')?;
-    if s.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
-    let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
-    let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
-    Some((r, g, b))
-}
-
-/// RGB -> HSL with hue in 0..1, or -1 for achromatic colours
-/// (matching Qt's hslHue convention Theme.qml relies on).
-fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    if (max - min).abs() < f32::EPSILON {
-        return (-1.0, 0.0, l);
-    }
-    let d = max - min;
-    let s = if l > 0.5 {
-        d / (2.0 - max - min)
-    } else {
-        d / (max + min)
-    };
-    let h = if max == r {
-        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
-    } else if max == g {
-        ((b - r) / d + 2.0) / 6.0
-    } else {
-        ((r - g) / d + 4.0) / 6.0
-    };
-    (h, s, l)
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgb {
-    let h = h.rem_euclid(1.0);
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h * 6.0) % 2.0 - 1.0).abs());
-    let m = l - c / 2.0;
-    let (r, g, b) = match (h * 6.0) as i32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    Rgb::from_unit(r + m, g + m, b + m)
-}
-
 #[derive(Clone)]
 pub(crate) struct Theme {
     pub(crate) dark: bool,
     pub(crate) font: String,
+    pub(crate) seed: Rgb,
     pub(crate) panel_bg: Rgb,
     pub(crate) panel_surface: Rgb,
     pub(crate) panel_raised: Rgb,
@@ -110,127 +71,18 @@ pub(crate) fn prefs_path() -> Option<std::path::PathBuf> {
     None
 }
 
-/// The palette accent as a hex string, for the one place that
-/// needs a literal colour instead of a CSS variable: the Pango
-/// markup highlighting matched characters in the start menu's
-/// search results. Same source and fallback as load_theme.
+/// The theme's seed colour as a hex string, for the one
+/// place that needs a literal colour instead of a CSS
+/// variable: the Pango markup highlighting matched
+/// characters in the start menu's search results.
 pub(crate) fn accent_hex() -> String {
-    let palette = read_json(&std::path::PathBuf::from(format!(
-        "{}/.config/quickshell/palette.json",
-        home()
-    )))
-    .unwrap_or(serde_json::Value::Null);
-    palette["accent"]
-        .as_str()
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "#618cf2".to_string())
+    crate::palette::current_theme().seed.css()
 }
 
+/// The shell's current theme, from the palette generator:
+/// its cache when current, a fresh generation otherwise.
 pub(crate) fn load_theme() -> Theme {
-    let palette = read_json(&std::path::PathBuf::from(format!(
-        "{}/.config/quickshell/palette.json",
-        home()
-    )))
-    .unwrap_or(serde_json::Value::Null);
-    let prefs = prefs_path()
-        .and_then(|p| read_json(&p))
-        .unwrap_or(serde_json::Value::Null);
-
-    let dark = prefs["appearance"]["darkMode"].as_bool().unwrap_or(true);
-    let font = prefs["typography"]["fontFamily"]
-        .as_str()
-        .unwrap_or("Inter")
-        .to_string();
-
-    let bg = palette["background"]
-        .as_str()
-        .and_then(parse_hex)
-        .unwrap_or((0.09, 0.09, 0.10));
-    let accent = palette["accent"]
-        .as_str()
-        .and_then(parse_hex)
-        .unwrap_or((0.38, 0.55, 0.95));
-
-    let (bg_h, _bg_s, bg_l) = rgb_to_hsl(bg.0, bg.1, bg.2);
-    let (ac_h, ac_s, _ac_l) = rgb_to_hsl(accent.0, accent.1, accent.2);
-    let seed_hue = if ac_h >= 0.0 {
-        ac_h
-    } else if bg_h >= 0.0 {
-        bg_h
-    } else {
-        0.62
-    };
-    let seed_sat = ac_s;
-    let neutral_sat = (seed_sat * 0.55).clamp(0.22, 0.42);
-    let base_l = if dark {
-        bg_l.clamp(0.09, 0.15)
-    } else {
-        (1.0 - bg_l).clamp(0.86, 0.90)
-    };
-    let text_sat = neutral_sat.min(0.25);
-    let active_sat = if seed_sat < 0.05 {
-        0.05
-    } else {
-        (seed_sat * 0.9).clamp(0.40, 0.85)
-    };
-    let panel_sat = if seed_sat < 0.05 {
-        neutral_sat
-    } else {
-        (seed_sat * 0.7).clamp(0.24, 0.50)
-    };
-    let panel_hue = if seed_sat < 0.05 {
-        seed_hue
-    } else {
-        let deg = seed_hue * 360.0;
-        if deg < 175.0 || deg > 215.0 {
-            seed_hue
-        } else {
-            (deg + (210.0 - deg).clamp(0.0, 9.0)) / 360.0
-        }
-    };
-    let panel_tone = |l: f32| -> Rgb {
-        let l = if dark {
-            l
-        } else {
-            base_l + (l - base_l) * 0.55
-        };
-        hsl_to_rgb(panel_hue, panel_sat, l)
-    };
-
-    let icon = if dark {
-        // Theme.tint(accent, 0.65): mix toward white.
-        Rgb::from_unit(
-            accent.0 + (1.0 - accent.0) * 0.65,
-            accent.1 + (1.0 - accent.1) * 0.65,
-            accent.2 + (1.0 - accent.2) * 0.65,
-        )
-    } else {
-        hsl_to_rgb(seed_hue, active_sat.min(0.6), 0.30)
-    };
-
-    Theme {
-        dark,
-        font,
-        panel_bg: panel_tone(base_l + 0.130),
-        panel_surface: panel_tone(base_l + 0.175),
-        panel_raised: panel_tone(base_l + 0.215),
-        sunken: hsl_to_rgb(
-            panel_hue,
-            panel_sat * 0.85,
-            base_l + if dark { 0.095 } else { 0.037 },
-        ),
-        active: hsl_to_rgb(seed_hue, active_sat, 0.80),
-        active_hover: hsl_to_rgb(seed_hue, active_sat, 0.76),
-        on_active: hsl_to_rgb(seed_hue, active_sat.min(0.55), 0.12),
-        text: hsl_to_rgb(seed_hue, text_sat, if dark { 0.92 } else { 0.13 }),
-        text_muted: hsl_to_rgb(seed_hue, text_sat, if dark { 0.66 } else { 0.42 }),
-        icon,
-        hover_rgba: if dark {
-            "rgba(255,255,255,0.05)".to_string()
-        } else {
-            "rgba(0,0,0,0.05)".to_string()
-        },
-    }
+    crate::palette::current_theme()
 }
 
 pub(crate) fn theme_css(t: &Theme) -> String {

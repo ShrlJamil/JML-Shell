@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use crate::{cmd_out, cmd_run, icon_theme};
 
-use crate::theme::{home, load_theme, prefs_path, read_json, theme_css, Rgb, Theme};
+use crate::theme::{home, load_theme, read_json, theme_css, Rgb, Theme};
 
 pub struct ControlCenter {
     pub window: ApplicationWindow,
@@ -67,6 +67,22 @@ thread_local! {
 
 pub(crate) fn set_persistent_hook(hook: Rc<dyn Fn([bool; 4])>) {
     PERSISTENT_HOOK.with(|h| *h.borrow_mut() = Some(hook));
+}
+
+thread_local! {
+    static THEME_HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Repaint the panel with the theme the palette generator
+/// just produced. The palette module calls this whenever
+/// the theme changes outside the panel's own toggles (a
+/// wallpaper change, a mode flip from Settings).
+pub(crate) fn refresh_theme() {
+    THEME_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow().as_ref() {
+            hook();
+        }
+    });
 }
 
 fn notify_persistent(now: [bool; 4]) {
@@ -1635,8 +1651,12 @@ fn refresh_widgets(ui: &Ui) {
 }
 
 fn apply_theme(ui: &Ui) {
+    apply_theme_inner(ui, false);
+}
+
+fn apply_theme_inner(ui: &Ui, force: bool) {
     let t = load_theme();
-    let changed = {
+    let changed = force || {
         let cur = ui.theme.borrow();
         cur.dark != t.dark || cur.font != t.font || cur.panel_bg != t.panel_bg
     };
@@ -1690,23 +1710,13 @@ fn refresh_full(ui: &Rc<Ui>) {
 // Actions
 // ---------------------------------------------------------------------
 
-/// Write the colour-scheme choice and regenerate the
-/// palette from it. Shared by the Dark Mode tile below and
-/// the Settings Appearance page; each caller refreshes its
-/// own UI afterwards.
+/// Switch the colour scheme. Shared by the Dark Mode tile
+/// below and the Settings Appearance page. The palette
+/// module owns the mode now: it records the choice, runs
+/// the system bridge, and regenerates the theme, which
+/// repaints this panel through the theme hook as well.
 pub(crate) fn set_dark_mode(dark: bool) {
-    if let Some(path) = prefs_path() {
-        let mut value = read_json(&path).unwrap_or(serde_json::json!({ "version": 1 }));
-        if !value["appearance"].is_object() {
-            value["appearance"] = serde_json::json!({});
-        }
-        value["appearance"]["darkMode"] = serde_json::json!(dark);
-        if let Ok(text) = serde_json::to_string_pretty(&value) {
-            let _ = std::fs::write(&path, text);
-        }
-    }
-    let script = format!("{}/.config/quickshell/scripts/theme-mode.sh", home());
-    spawn_detached(&script, &[if dark { "dark" } else { "light" }]);
+    crate::palette::set_dark_mode(dark);
 }
 
 fn toggle_dark(ui: &Rc<Ui>) {
@@ -3348,6 +3358,14 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
 
     let refresh_ui = ui.clone();
     let page_ui = ui.clone();
+    THEME_HOOK.with(|slot| {
+        let hook_ui = refresh_ui.clone();
+        *slot.borrow_mut() = Some(Rc::new(move || {
+            apply_theme_inner(&hook_ui, true);
+            refresh_widgets(&hook_ui);
+        }));
+    });
+
     ControlCenter {
         window: ui.window.clone(),
         refresh: Rc::new(move || refresh_full(&refresh_ui)),

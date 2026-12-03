@@ -295,6 +295,15 @@ impl WallpaperEngine {
             eprintln!("jml-shell: wallpaper not found: {}", path.display());
             return;
         }
-        self.load(path, false);
+        // Record the choice now, not when the decode
+        // lands: the palette generator keys its cache off
+        // this path, and a state that lags the request
+        // makes it validate against the previous wallpaper.
+        save_path(&path);
+        self.load(path.clone(), false);
+        // A new wallpaper means a new palette: the
+        // generator re-extracts and re-themes the shell
+        // around it.
+        crate::palette::regenerate_async_for(path);
     }
 }
