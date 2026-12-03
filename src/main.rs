@@ -292,6 +292,10 @@ fn build_bar(app: &Application) {
     // opens the panel above the bar on its Control Center page;
     // the notifications page is a swipe away inside the panel.
     let cluster = build_status_cluster();
+    // Real-time pill indicators: the Control Center calls
+    // this the moment a persistent toggle flips, so the
+    // glyph lands in the pill with the click itself.
+    cc::set_persistent_hook(cluster.refresh_indicators.clone());
     (cluster.refresh)();
 
     let cc_button = Button::new();
@@ -399,8 +403,10 @@ fn build_bar(app: &Application) {
     system_zone.append(&battery_widget);
     {
         let refresh = mic_refresh.clone();
+        let indicators = cluster.refresh_indicators.clone();
         glib::timeout_add_seconds_local(5, move || {
             refresh();
+            indicators();
             glib::ControlFlow::Continue
         });
         let refresh = battery_refresh.clone();
@@ -1450,6 +1456,56 @@ fn asset_texture_accent(name: &str) -> Option<gdk::Texture> {
 }
 
 fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Texture> {
+    tint_texture(&asset_pixbuf(name, 64)?, tint)
+}
+
+/// A glyph texture fitted by its painted content into a
+/// common square: the bundled sets pad their canvases
+/// differently, so equal pixel sizes still draw at different
+/// optical sizes. The glyph is trimmed to its alpha bounding
+/// box and scaled to fit the square, centred, so a row of
+/// glyphs from mixed sets reads at one uniform size.
+fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
+    const RENDER: i32 = 96;
+    const BOX: i32 = 40;
+    let pixbuf = asset_pixbuf(name, RENDER)?;
+    let (w, h) = (pixbuf.width(), pixbuf.height());
+    let channels = pixbuf.n_channels() as usize;
+    let rowstride = pixbuf.rowstride() as usize;
+    let src = unsafe { pixbuf.pixels() };
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, -1i32, -1i32);
+    for y in 0..h {
+        for x in 0..w {
+            if src[y as usize * rowstride + x as usize * channels + 3] >= 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < 0 {
+        return None;
+    }
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let cropped = pixbuf.new_subpixbuf(x0, y0, bw, bh);
+    let scale = (BOX as f64 / bw as f64).min(BOX as f64 / bh as f64);
+    let sw = ((bw as f64 * scale).round() as i32).max(1);
+    let sh = ((bh as f64 * scale).round() as i32).max(1);
+    let scaled = cropped.scale_simple(sw, sh, gtk4::gdk_pixbuf::InterpType::Bilinear)?;
+    let canvas = gtk4::gdk_pixbuf::Pixbuf::new(
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        BOX,
+        BOX,
+    )?;
+    canvas.fill(0);
+    scaled.copy_area(0, 0, sw, sh, &canvas, (BOX - sw) / 2, (BOX - sh) / 2);
+    tint_texture(&canvas, TINT)
+}
+
+fn asset_bytes(name: &str) -> Option<&'static [u8]> {
     let bytes: &[u8] = match name {
         "bluetooth-off" => include_bytes!("../assets/bluetooth-off-svgrepo-com.svg"),
         "bluetooth-on" => include_bytes!("../assets/bluetooth-on-svgrepo-com.svg"),
@@ -1474,24 +1530,36 @@ fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Textur
         "battery-9" => include_bytes!("../assets/battery-9-svgrepo-com.svg"),
         "battery-full" => include_bytes!("../assets/battery-full-svgrepo-com.svg"),
         "battery-charge" => include_bytes!("../assets/battery-charge-svgrepo-com.svg"),
+        "coffee" => include_bytes!("../assets/coffee-svgrepo-com.svg"),
+        "moon" => include_bytes!("../assets/moon-svgrepo-com.svg"),
+        "bell-off" => include_bytes!("../assets/bell-off-svgrepo-com.svg"),
+        "display-mode" => include_bytes!("../assets/display-mode.svg"),
         "mic-on" => include_bytes!("../assets/mic-on.svg"),
         "mic-off" => include_bytes!("../assets/mic-off.svg"),
         _ => return None,
     };
+    Some(bytes)
+}
+
+fn asset_pixbuf(name: &str, size: i32) -> Option<gtk4::gdk_pixbuf::Pixbuf> {
+    let bytes = asset_bytes(name)?;
     let stream = gtk4::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(bytes));
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,
-        64,
-        64,
+        size,
+        size,
         true,
         Option::<&gtk4::gio::Cancellable>::None,
     )
     .ok()?;
-    let pixbuf = if pixbuf.has_alpha() {
-        pixbuf
+    if pixbuf.has_alpha() {
+        Some(pixbuf)
     } else {
-        pixbuf.add_alpha(false, 0, 0, 0).ok()?
-    };
+        pixbuf.add_alpha(false, 0, 0, 0).ok()
+    }
+}
+
+fn tint_texture(pixbuf: &gtk4::gdk_pixbuf::Pixbuf, tint: (f32, f32, f32)) -> Option<gdk::Texture> {
     // The svgrepo glyphs are black silhouettes; the QML shell tinted
     // them with a ColorOverlay, here the tint is baked into the pixels.
     let width = pixbuf.width();
@@ -1526,6 +1594,7 @@ fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Textur
 struct StatusCluster {
     widget: GtkBox,
     refresh: Rc<dyn Fn()>,
+    refresh_indicators: Rc<dyn Fn()>,
 }
 
 /// The Control Center trigger: Wi-Fi, Bluetooth and volume glyphs in
@@ -1690,6 +1759,102 @@ fn build_status_cluster() -> StatusCluster {
     let widget = GtkBox::new(Orientation::Horizontal, 6);
     widget.set_valign(gtk4::Align::Center);
 
+    // Persistent-feature indicators: glyphs for the Control
+    // Center toggles that stay on (Caffeine, Mirror, Night
+    // Light, Focus), shown ahead of the status glyphs; the
+    // pill widens to fit however many are active.
+    let indicators = GtkBox::new(Orientation::Horizontal, 6);
+    indicators.set_valign(gtk4::Align::Center);
+    indicators.set_visible(false);
+    widget.append(&indicators);
+    // One revealer per persistent feature, in the grid's
+    // order; the pill grows and shrinks through their slide
+    // animation instead of jumping. Textures are content-
+    // fitted, so the four glyphs read at one uniform size
+    // despite their sets padding their canvases differently.
+    let mut ind_slots: Vec<gtk4::Revealer> = Vec::new();
+    for name in ["coffee", "display-mode", "moon", "bell-off"] {
+        let img = Image::new();
+        img.set_pixel_size(20);
+        if let Some(tex) = asset_texture_fitted(name) {
+            img.set_paintable(Some(&tex));
+        }
+        let rev = gtk4::Revealer::new();
+        rev.set_transition_type(gtk4::RevealerTransitionType::SlideLeft);
+        rev.set_transition_duration(250);
+        rev.set_child(Some(&img));
+        rev.set_reveal_child(false);
+        rev.set_visible(false);
+        indicators.append(&rev);
+        ind_slots.push(rev);
+    }
+    let ind_prev = Rc::new(RefCell::new([false; 4]));
+    let ind_gens = Rc::new(RefCell::new([0u32; 4]));
+    let refresh_indicators: Rc<dyn Fn()> = {
+        let indicators = indicators.clone();
+        Rc::new(move || {
+            // The same state sources the Control Center reads:
+            // the inhibit process for Caffeine, the monitors'
+            // mirrorOf for Mirror, the hyprsunset process for
+            // Night Light, the shared state file for Focus.
+            let caffeine = cmd_out("pgrep", &["-f", "Caffeine active"]).is_some();
+            let mirror = cmd_out("hyprctl", &["monitors", "all", "-j"])
+                .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok())
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.iter().any(|m| {
+                        let mo = &m["mirrorOf"];
+                        !(mo.is_null()
+                            || mo.as_str() == Some("none")
+                            || mo.as_str() == Some("")
+                            || mo.as_i64() == Some(-1))
+                    })
+                })
+                .unwrap_or(false);
+            let night = cmd_out("pgrep", &["-x", "hyprsunset"]).is_some();
+            let focus = std::fs::read_to_string(state_json_path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|v| v["dnd"].as_bool())
+                .unwrap_or(false);
+            let states = [caffeine, mirror, night, focus];
+            let mut prev = ind_prev.borrow_mut();
+            for (i, rev) in ind_slots.iter().enumerate() {
+                if states[i] == prev[i] {
+                    continue;
+                }
+                ind_gens.borrow_mut()[i] += 1;
+                if states[i] {
+                    indicators.set_visible(true);
+                    rev.set_visible(true);
+                    rev.set_reveal_child(true);
+                } else {
+                    rev.set_reveal_child(false);
+                    // Hide the slot once it has slid away,
+                    // unless a newer transition superseded
+                    // this one (same generation guard as the
+                    // OSD: never remove a glib source).
+                    let g = ind_gens.borrow()[i];
+                    let revs = ind_slots.clone();
+                    let gens = ind_gens.clone();
+                    let ind_box = indicators.clone();
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(270),
+                        move || {
+                            if gens.borrow()[i] == g {
+                                revs[i].set_visible(false);
+                                if revs.iter().all(|r| !r.is_visible()) {
+                                    ind_box.set_visible(false);
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+            *prev = states;
+        })
+    };
+
     // Glyph sizes from the QML cluster: Wi-Fi 23, Bluetooth 19,
     // volume 21 (all three sat at a too-small 17 before).
     let wifi = Image::from_icon_name("network-wireless-symbolic");
@@ -1716,6 +1881,7 @@ fn build_status_cluster() -> StatusCluster {
     .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
     .collect();
 
+    let refresh_indicators_main = refresh_indicators.clone();
     let refresh: Rc<dyn Fn()> = Rc::new(move || {
         // Wi-Fi: theme glyph by radio, connection and signal level,
         // dimmed while the radio is off, as in the QML cluster.
@@ -1790,9 +1956,14 @@ fn build_status_cluster() -> StatusCluster {
         if let Some(texture) = textures.get(vol_name) {
             volume.set_paintable(Some(texture));
         }
+        refresh_indicators_main();
     });
 
-    StatusCluster { widget, refresh }
+    StatusCluster {
+        widget,
+        refresh,
+        refresh_indicators,
+    }
 }
 
 

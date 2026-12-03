@@ -50,6 +50,32 @@ pub struct ControlCenter {
 }
 
 // ---------------------------------------------------------------------
+// Persistent-feature change hook: the bar's pill mirrors the
+// Control Center's persistent toggles (Caffeine, Mirror, Night
+// Light, Focus) and wants to know the moment their set changes,
+// while the panel is still open. refresh_widgets is the funnel
+// every toggle runs through, so the set is diffed there.
+// ---------------------------------------------------------------------
+
+thread_local! {
+    static PERSISTENT_HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static PERSISTENT_SENT: Cell<(bool, bool, bool, bool)> =
+        const { Cell::new((false, false, false, false)) };
+}
+
+pub(crate) fn set_persistent_hook(hook: Rc<dyn Fn()>) {
+    PERSISTENT_HOOK.with(|h| *h.borrow_mut() = Some(hook));
+}
+
+fn notify_persistent() {
+    PERSISTENT_HOOK.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------
 // Theme: Theme.qml's formulas over palette.json + preferences.json
 // ---------------------------------------------------------------------
 
@@ -1884,6 +1910,24 @@ fn refresh_widgets(ui: &Ui) {
     for (img, name) in &ui.power_imgs {
         if let Some(tex) = glyph(name, t.icon) {
             img.set_paintable(Some(&tex));
+        }
+    }
+
+    // The persistent set, diffed for the bar's pill: fire the
+    // hook the moment it changes so the pill reacts to the
+    // click itself, not to the panel closing later.
+    {
+        let now = {
+            let s = ui.sys.borrow();
+            (s.caffeine.is_some(), s.mirror, s.night, s.dnd)
+        };
+        let changed = PERSISTENT_SENT.with(|c| {
+            let was = c.get();
+            c.set(now);
+            was != now
+        });
+        if changed {
+            notify_persistent();
         }
     }
 }
