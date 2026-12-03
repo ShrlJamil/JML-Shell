@@ -195,17 +195,15 @@ levelbar.set-level block.filled {{ background-color: {active}; border-radius: 3p
 levelbar.set-level block.empty {{ background-color: transparent; border: none; }}
 .set-row-label {{ font-size: 13px; color: {muted}; }}
 .set-row-value {{ font-size: 13px; font-weight: 600; color: {text}; }}
-.set-wp-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 8px; }}
-.set-wp-card:hover {{ background-color: {raised}; }}
-.set-wp-active, .set-wp-active:hover {{ background-color: {surface}; box-shadow: inset 0 0 0 2px {active}; }}
+.set-wp-card {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
+.set-wp-card:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {hover}; }}
+.set-wp-active, .set-wp-active:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {active}; }}
 .set-wp-name {{ font-size: 11px; color: {muted}; }}
-.set-mode-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 0; }}
-.set-mode-card:hover {{ background-color: {raised}; }}
-.set-mode-active, .set-mode-active:hover {{ background-color: {active}; }}
-.set-mode-label {{ font-size: 13px; font-weight: 600; color: {text}; }}
-.set-mode-active .set-mode-label {{ color: {on_active}; }}
-.set-mode-icon {{ color: {icon}; }}
-.set-mode-active .set-mode-icon {{ color: {on_active}; }}
+.set-mode-emblem {{ background-color: {sunken}; border-radius: 999px; }}
+.set-seg {{ background-color: {sunken}; border-radius: 999px; padding: 4px; }}
+.set-seg-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 6px 16px; color: {text}; font-size: 13px; font-weight: 600; }}
+.set-seg-btn:hover {{ background-color: {hover}; }}
+.set-seg-active, .set-seg-active:hover {{ background-color: {active}; color: {on_active}; }}
 .set-swatch {{ border-radius: 8px; }}
 .set-pal-circle {{ background-image: none; border: none; box-shadow: none; border-radius: 999px; padding: 0; min-width: 30px; min-height: 30px; }}
 .set-pal-circle:hover {{ box-shadow: 0 0 0 2px {hover}; }}

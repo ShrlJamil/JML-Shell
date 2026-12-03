@@ -106,15 +106,11 @@ struct Ui {
     style_dropdown: DropDown,
 }
 
-/// How many strip cards fit a holder of this width. Below
-/// 340 px a single card gets the whole row rather than two
-/// squeezed ones.
+/// How many strip cards fit a holder of this width: one
+/// card slot is a 108 px image plus its spacing, and the
+/// usual window width lands on three across.
 fn page_size_for_width(width: i32) -> usize {
-    if width < 340 {
-        1
-    } else {
-        (width / 170).clamp(2, 4) as usize
-    }
+    ((width + 10) / 118).clamp(1, 5) as usize
 }
 
 fn build_strip(ui: &Rc<Ui>) {
@@ -147,8 +143,8 @@ fn build_strip(ui: &Rc<Ui>) {
         .take(page_size)
     {
         let pic = CoverPicture::new();
-        pic.set_fixed_width(148);
-        pic.set_size_request(-1, 84);
+        pic.set_fixed_width(108);
+        pic.set_size_request(-1, 62);
         pic.set_wallpaper(&thumb);
         let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
         clip.set_halign(gtk4::Align::Center);
@@ -462,21 +458,17 @@ fn pick_custom_color(ui: &Rc<Ui>, btn: &Button) {
     dialog.show();
 }
 
-fn mode_card(icon: &str, label: &str) -> Button {
+fn seg_button(icon: &str, label: &str) -> Button {
     let btn = Button::new();
-    btn.add_css_class("set-mode-card");
-    btn.set_size_request(150, 84);
-    let inner = GtkBox::new(Orientation::Vertical, 6);
-    inner.set_halign(gtk4::Align::Center);
-    inner.set_valign(gtk4::Align::Center);
+    btn.add_css_class("set-seg-btn");
+    let row = GtkBox::new(Orientation::Horizontal, 7);
+    row.set_halign(gtk4::Align::Center);
     let img = Image::from_icon_name(icon);
-    img.set_pixel_size(22);
-    img.add_css_class("set-mode-icon");
-    inner.append(&img);
+    img.set_pixel_size(14);
+    row.append(&img);
     let lab = Label::new(Some(label));
-    lab.add_css_class("set-mode-label");
-    inner.append(&lab);
-    btn.set_child(Some(&inner));
+    row.append(&lab);
+    btn.set_child(Some(&row));
     btn
 }
 
@@ -509,7 +501,6 @@ pub fn build() -> GtkBox {
     left.set_hexpand(true);
     split.append(&left);
 
-    left.append(&section_label("Wallpaper"));
     let wp_card = GtkBox::new(Orientation::Vertical, 0);
     wp_card.add_css_class("set-card");
     let wp_in = GtkBox::new(Orientation::Vertical, 10);
@@ -526,6 +517,7 @@ pub fn build() -> GtkBox {
     strip_row.append(&prev_btn);
     strip_row.append(&strip);
     strip_row.append(&next_btn);
+    wp_in.append(&section_label("Wallpaper"));
     wp_in.append(&strip_row);
     let browse_row = GtkBox::new(Orientation::Horizontal, 0);
     let browse_spacer = GtkBox::new(Orientation::Horizontal, 0);
@@ -538,7 +530,6 @@ pub fn build() -> GtkBox {
     wp_card.append(&wp_in);
     left.append(&wp_card);
 
-    left.append(&section_label("Dynamic Color"));
     let dyn_card = GtkBox::new(Orientation::Vertical, 0);
     dyn_card.add_css_class("set-card");
     let dyn_in = GtkBox::new(Orientation::Vertical, 10);
@@ -549,7 +540,7 @@ pub fn build() -> GtkBox {
     let dyn_row = GtkBox::new(Orientation::Horizontal, 10);
     let dyn_text = GtkBox::new(Orientation::Vertical, 2);
     let dyn_label = Label::new(Some("Dynamic Color"));
-    dyn_label.add_css_class("set-row-value");
+    dyn_label.add_css_class("set-section");
     dyn_label.set_halign(gtk4::Align::Start);
     dyn_text.append(&dyn_label);
     let dyn_sub = Label::new(Some("Build the theme from the wallpaper"));
@@ -586,32 +577,67 @@ pub fn build() -> GtkBox {
     dyn_card.append(&dyn_in);
     left.append(&dyn_card);
 
-    left.append(&section_label("Wallpaper Palette"));
     let palette_card = GtkBox::new(Orientation::Vertical, 0);
     palette_card.add_css_class("set-card");
+    let palette_in = GtkBox::new(Orientation::Vertical, 10);
+    palette_in.set_margin_start(14);
+    palette_in.set_margin_end(14);
+    palette_in.set_margin_top(12);
+    palette_in.set_margin_bottom(12);
+    palette_in.append(&section_label("Wallpaper Palette"));
     let palette_row = GtkBox::new(Orientation::Horizontal, 10);
-    palette_row.set_margin_start(14);
-    palette_row.set_margin_end(14);
-    palette_row.set_margin_top(12);
-    palette_row.set_margin_bottom(12);
-    palette_card.append(&palette_row);
+    palette_in.append(&palette_row);
+    palette_card.append(&palette_in);
     palette_card.set_sensitive(dynamic);
     left.append(&palette_card);
 
-    left.append(&section_label("Theme Mode"));
-    let modes = GtkBox::new(Orientation::Horizontal, 10);
-    let dark_card = mode_card("weather-clear-night", "Dark");
-    let light_card = mode_card("weather-clear", "Light");
-    dark_card.set_hexpand(true);
-    light_card.set_hexpand(true);
+    let theme_card = GtkBox::new(Orientation::Vertical, 0);
+    theme_card.add_css_class("set-card");
+    let mode_in = GtkBox::new(Orientation::Horizontal, 10);
+    mode_in.set_margin_start(14);
+    mode_in.set_margin_end(14);
+    mode_in.set_margin_top(12);
+    mode_in.set_margin_bottom(12);
+    let emblem = GtkBox::new(Orientation::Horizontal, 0);
+    emblem.add_css_class("set-mode-emblem");
+    emblem.set_size_request(32, 32);
+    emblem.set_valign(gtk4::Align::Center);
+    let emblem_img = Image::from_icon_name("weather-clear-night");
+    emblem_img.set_pixel_size(16);
+    emblem_img.add_css_class("set-nav-icon");
+    emblem_img.set_halign(gtk4::Align::Center);
+    emblem_img.set_valign(gtk4::Align::Center);
+    emblem.append(&emblem_img);
+    mode_in.append(&emblem);
+    let mode_title = section_label("Theme Mode");
+    mode_title.set_valign(gtk4::Align::Center);
+    mode_in.append(&mode_title);
+    let mode_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    mode_spacer.set_hexpand(true);
+    mode_in.append(&mode_spacer);
+    let seg = GtkBox::new(Orientation::Horizontal, 4);
+    seg.add_css_class("set-seg");
+    seg.set_valign(gtk4::Align::Center);
+    let dark_seg = seg_button("weather-clear-night", "Dark");
+    let light_seg = seg_button("weather-clear", "Light");
     if dark_now {
-        dark_card.add_css_class("set-mode-active");
+        dark_seg.add_css_class("set-seg-active");
     } else {
-        light_card.add_css_class("set-mode-active");
+        light_seg.add_css_class("set-seg-active");
     }
-    modes.append(&dark_card);
-    modes.append(&light_card);
-    left.append(&modes);
+    seg.append(&dark_seg);
+    seg.append(&light_seg);
+    mode_in.append(&seg);
+    theme_card.append(&mode_in);
+    left.append(&theme_card);
+
+    // The column is as tall as the preview beside it; the
+    // surplus belongs here, in empty page space, not
+    // stretched into the cards (a GtkBox shares leftover
+    // height between its children when none expands).
+    let left_spacer = GtkBox::new(Orientation::Vertical, 0);
+    left_spacer.set_vexpand(true);
+    left.append(&left_spacer);
 
     // ---------- right column: the preview ----------
     let right = GtkBox::new(Orientation::Vertical, 10);
@@ -693,7 +719,16 @@ pub fn build() -> GtkBox {
                     !st.items.is_empty() && st.page_size != size
                 };
                 if stale {
-                    ui.state.borrow_mut().page_size = size;
+                    {
+                        let mut st = ui.state.borrow_mut();
+                        // Keep the first visible wallpaper in
+                        // view across the size change: the page
+                        // number alone means a different slice
+                        // at a different page size.
+                        let anchor = st.page * st.page_size;
+                        st.page_size = size;
+                        st.page = anchor / size.max(1);
+                    }
                     build_strip(&ui);
                 }
             }
@@ -721,11 +756,11 @@ pub fn build() -> GtkBox {
         });
     }
     {
-        let light = light_card.clone();
-        dark_card.connect_clicked(move |me| {
+        let light = light_seg.clone();
+        dark_seg.connect_clicked(move |me| {
             crate::control_center::set_dark_mode(true);
-            me.add_css_class("set-mode-active");
-            light.remove_css_class("set-mode-active");
+            me.add_css_class("set-seg-active");
+            light.remove_css_class("set-seg-active");
             gtk4::glib::timeout_add_local_once(
                 std::time::Duration::from_millis(900),
                 crate::settings::reload_theme,
@@ -733,11 +768,11 @@ pub fn build() -> GtkBox {
         });
     }
     {
-        let dark = dark_card.clone();
-        light_card.connect_clicked(move |me| {
+        let dark = dark_seg.clone();
+        light_seg.connect_clicked(move |me| {
             crate::control_center::set_dark_mode(false);
-            me.add_css_class("set-mode-active");
-            dark.remove_css_class("set-mode-active");
+            me.add_css_class("set-seg-active");
+            dark.remove_css_class("set-seg-active");
             gtk4::glib::timeout_add_local_once(
                 std::time::Duration::from_millis(900),
                 crate::settings::reload_theme,
