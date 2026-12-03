@@ -26,6 +26,7 @@ use crate::theme::{load_theme, theme_css};
 
 mod about;
 mod appearance;
+mod contain_picture;
 
 const SETTINGS_APP_ID: &str = "dev.sahruljamil.JMLShell.Settings";
 

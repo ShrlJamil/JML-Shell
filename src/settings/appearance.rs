@@ -560,7 +560,7 @@ fn open_picker(ui: &Rc<Ui>, btn: &Button) {
     close_btn.set_child(Some(&close_img));
     header.append(&close_btn);
     panel.append(&header);
-    let pic = gtk4::Picture::new();
+    let pic = crate::settings::contain_picture::ContainPicture::new(16.0);
     pic.set_hexpand(true);
     pic.set_vexpand(true);
     pic.set_margin_start(16);
@@ -673,7 +673,7 @@ fn open_picker(ui: &Rc<Ui>, btn: &Button) {
                     decoded.height,
                     decoded.rowstride,
                 );
-                pic_d.set_pixbuf(Some(&pixbuf));
+                pic_d.set_pixbuf(&pixbuf);
                 *state_d.pixbuf.borrow_mut() = Some(pixbuf);
             }
         });
