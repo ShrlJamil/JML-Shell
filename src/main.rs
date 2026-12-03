@@ -66,6 +66,8 @@ popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .clock-time { font-size: 12.5px; font-weight: 600; color: #f2f2f2; }
+.ws-name { font-size: 11px; font-weight: 700; color: #f2f2f2; }
+.win-title-sm { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
@@ -373,10 +375,20 @@ fn build_bar(app: &Application) {
     system_zone.append(&cc_button);
     system_zone.append(&clock_box);
 
+    // Left end: the two-row widget the user specced, workspace
+    // over window title. The start button leaves the left end
+    // and joins the apps in the centre, Windows 11 style.
+    let left_widget = build_left_widget();
+
+    let center_zone = GtkBox::new(Orientation::Horizontal, 4);
+    center_zone.set_valign(gtk4::Align::Center);
+    center_zone.append(&menu_box);
+    center_zone.append(&tasks);
+
     let bar = CenterBox::new();
     bar.set_orientation(Orientation::Horizontal);
-    bar.set_start_widget(Some(&menu_box));
-    bar.set_center_widget(Some(&tasks));
+    bar.set_start_widget(Some(&left_widget.widget));
+    bar.set_center_widget(Some(&center_zone));
     bar.set_end_widget(Some(&system_zone));
     bar.set_margin_start(12);
     bar.set_margin_end(12);
@@ -392,16 +404,25 @@ fn build_bar(app: &Application) {
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks);
+    update_left(&state, &left_widget);
     let (tx, rx) = async_channel::unbounded::<HyprEvent>();
     std::thread::spawn(move || hypr::event_listener(tx));
     let state_events = state.clone();
+    let left_events = left_widget.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(event) = rx.recv().await {
             match event {
-                HyprEvent::WindowsChanged => refresh(&state_events, &tasks),
+                HyprEvent::WindowsChanged => {
+                    refresh(&state_events, &tasks);
+                    update_left(&state_events, &left_events);
+                }
                 HyprEvent::ActiveChanged(address) => {
                     state_events.borrow_mut().active_address = address;
                     refresh(&state_events, &tasks);
+                    update_left(&state_events, &left_events);
+                }
+                HyprEvent::WorkspaceChanged => {
+                    update_left(&state_events, &left_events);
                 }
             }
         }
@@ -1528,14 +1549,62 @@ pub(crate) fn cmd_run(program: &str, args: &[&str]) {
     let _ = Command::new(program).args(args).output();
 }
 
+/// The bar's left-end widget: two stacked labels, the active
+/// workspace over the active window's title.
+#[derive(Clone)]
+struct LeftWidget {
+    widget: GtkBox,
+    workspace: Label,
+    title: Label,
+}
+
+fn build_left_widget() -> LeftWidget {
+    let widget = GtkBox::new(Orientation::Vertical, 0);
+    widget.set_valign(gtk4::Align::Center);
+    let workspace = Label::new(Some("Workspace 1"));
+    workspace.add_css_class("ws-name");
+    workspace.set_halign(gtk4::Align::Start);
+    let title = Label::new(Some("Desktop"));
+    title.add_css_class("win-title-sm");
+    title.set_halign(gtk4::Align::Start);
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    title.set_max_width_chars(30);
+    widget.append(&workspace);
+    widget.append(&title);
+    LeftWidget {
+        widget,
+        workspace,
+        title,
+    }
+}
+
+/// Refresh the left widget's two lines from live state: the
+/// workspace id is queried fresh (switches are rare), the
+/// title comes from the tracked active window, with "Desktop"
+/// when nothing is focused.
+fn update_left(state: &Rc<RefCell<State>>, left: &LeftWidget) {
+    left.workspace
+        .set_text(&format!("Workspace {}", hypr::active_workspace()));
+    let st = state.borrow();
+    let title = st
+        .clients
+        .iter()
+        .find(|c| c.address == st.active_address)
+        .map(|c| c.title.clone())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Desktop".to_string());
+    left.title.set_text(&title);
+}
+
 fn update_clock_pair(time: &Label, date: &Label) {
     let now = glib::DateTime::now_local().expect("local time");
     time.set_text(&now.format("%H:%M").expect("format clock"));
-    // Day and month names are mapped by hand: glib formats in
-    // the process locale, which is not guaranteed Indonesian.
-    const DAYS: [&str; 7] = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+    // Day and month names are mapped by hand in English (the
+    // shell's UI language for now): glib formats in the process
+    // locale, which is not guaranteed to match either.
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     // glib counts Monday as 1 through Sunday as 7; the table
     // starts at Sunday.

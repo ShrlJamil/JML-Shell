@@ -37,6 +37,8 @@ pub enum HyprEvent {
     WindowsChanged,
     /// A different window became active (address, e.g. "0x55cc...").
     ActiveChanged(String),
+    /// The active workspace (or the monitor carrying it) changed.
+    WorkspaceChanged,
 }
 
 fn hypr_dir() -> Option<PathBuf> {
@@ -136,6 +138,11 @@ pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {
                         || line.starts_with("windowtitle>>")
                     {
                         HyprEvent::WindowsChanged
+                    } else if line.starts_with("workspacev2>>")
+                        || line.starts_with("workspace>>")
+                        || line.starts_with("focusedmon>>")
+                    {
+                        HyprEvent::WorkspaceChanged
                     } else {
                         continue;
                     };
@@ -147,6 +154,16 @@ pub fn event_listener(tx: async_channel::Sender<HyprEvent>) {
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
+}
+
+/// The active workspace's id, for the bar's left-end widget.
+/// Queried on demand: workspace switches are rare, and the
+/// event stream says when to ask again.
+pub fn active_workspace() -> i32 {
+    request("j/activeworkspace")
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("id").and_then(|id| id.as_i64()).map(|id| id as i32))
+        .unwrap_or(1)
 }
 
 /// The currently focused window's address, for seeding the shell's
