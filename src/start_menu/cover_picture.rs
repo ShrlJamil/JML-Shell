@@ -1,0 +1,77 @@
+    use gtk4::gdk;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    #[derive(Default)]
+    pub struct CoverPictureInner {
+        pub texture: RefCell<Option<gdk::Texture>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CoverPictureInner {
+        const NAME: &'static str = "JmlCoverPicture";
+        type Type = CoverPicture;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for CoverPictureInner {}
+
+    impl WidgetImpl for CoverPictureInner {
+        fn measure(
+            &self,
+            orientation: gtk4::Orientation,
+            _for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            match orientation {
+                gtk4::Orientation::Horizontal => (292, 292, -1, -1),
+                _ => (0, 0, -1, -1),
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let obj = self.obj();
+            let (w, h) = (obj.width() as f32, obj.height() as f32);
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let Some(tex) = self.texture.borrow().clone() else {
+                return;
+            };
+            let (tw, th) = (tex.width() as f32, tex.height() as f32);
+            if tw <= 0.0 || th <= 0.0 {
+                return;
+            }
+            let scale = (w / tw).max(h / th);
+            let (dw, dh) = (tw * scale, th * scale);
+            let bounds = gtk4::graphene::Rect::new(0.0, 0.0, w, h);
+            snapshot.push_clip(&bounds);
+            snapshot.append_texture(
+                &tex,
+                &gtk4::graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
+            );
+            snapshot.pop();
+        }
+    }
+
+    glib::wrapper! {
+        pub struct CoverPicture(ObjectSubclass<CoverPictureInner>)
+            @extends gtk4::Widget,
+            @implements gtk4::Buildable, gtk4::ConstraintTarget;
+    }
+
+    impl CoverPicture {
+        pub fn new() -> Self {
+            glib::Object::new()
+        }
+
+        pub fn set_wallpaper(&self, path: &Path) {
+            let Ok(pixbuf) = gtk4::gdk_pixbuf::Pixbuf::from_file(path) else {
+                return;
+            };
+            *self.imp().texture.borrow_mut() = Some(gdk::Texture::for_pixbuf(&pixbuf));
+            self.queue_draw();
+        }
+    }

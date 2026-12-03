@@ -48,7 +48,7 @@ struct Ui {
     greet_date: Label,
     greet_clock: Label,
     wp_picture: cover_picture::CoverPicture,
-    wp_panel: crate::cc::rounded_clip::RoundedClipWidget,
+    wp_panel: crate::control_center::rounded_clip::RoundedClipWidget,
 }
 
 fn clear(box_: &GtkBox) {
@@ -73,7 +73,7 @@ fn launch(ui: &Rc<Ui>, entry: &AppEntry) {
 /// in the palette accent, the way the Quickshell launcher's
 /// rich() paints them.
 fn highlight_markup(name: &str, positions: &[usize]) -> String {
-    let accent = crate::cc::accent_hex();
+    let accent = crate::theme::accent_hex();
     let pos: HashSet<usize> = positions.iter().copied().collect();
     let mut out = String::new();
     for (i, c) in name.chars().enumerate() {
@@ -517,85 +517,7 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
 /// of the screen in both axes. This widget claims a fixed
 /// 292 px width and no height of its own (the row stretches
 /// it), and paints the texture cover-fit under a clip.
-pub(crate) mod cover_picture {
-    use gtk4::gdk;
-    use gtk4::glib;
-    use gtk4::prelude::*;
-    use gtk4::subclass::prelude::*;
-    use std::cell::RefCell;
-    use std::path::Path;
-
-    #[derive(Default)]
-    pub struct CoverPictureInner {
-        pub texture: RefCell<Option<gdk::Texture>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for CoverPictureInner {
-        const NAME: &'static str = "JmlCoverPicture";
-        type Type = CoverPicture;
-        type ParentType = gtk4::Widget;
-    }
-
-    impl ObjectImpl for CoverPictureInner {}
-
-    impl WidgetImpl for CoverPictureInner {
-        fn measure(
-            &self,
-            orientation: gtk4::Orientation,
-            _for_size: i32,
-        ) -> (i32, i32, i32, i32) {
-            match orientation {
-                gtk4::Orientation::Horizontal => (292, 292, -1, -1),
-                _ => (0, 0, -1, -1),
-            }
-        }
-
-        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-            let obj = self.obj();
-            let (w, h) = (obj.width() as f32, obj.height() as f32);
-            if w <= 0.0 || h <= 0.0 {
-                return;
-            }
-            let Some(tex) = self.texture.borrow().clone() else {
-                return;
-            };
-            let (tw, th) = (tex.width() as f32, tex.height() as f32);
-            if tw <= 0.0 || th <= 0.0 {
-                return;
-            }
-            let scale = (w / tw).max(h / th);
-            let (dw, dh) = (tw * scale, th * scale);
-            let bounds = gtk4::graphene::Rect::new(0.0, 0.0, w, h);
-            snapshot.push_clip(&bounds);
-            snapshot.append_texture(
-                &tex,
-                &gtk4::graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
-            );
-            snapshot.pop();
-        }
-    }
-
-    glib::wrapper! {
-        pub struct CoverPicture(ObjectSubclass<CoverPictureInner>)
-            @extends gtk4::Widget,
-            @implements gtk4::Buildable, gtk4::ConstraintTarget;
-    }
-
-    impl CoverPicture {
-        pub fn new() -> Self {
-            glib::Object::new()
-        }
-
-        pub fn set_wallpaper(&self, path: &Path) {
-            let Ok(pixbuf) = gtk4::gdk_pixbuf::Pixbuf::from_file(path) else {
-                return;
-            };
-            *self.imp().texture.borrow_mut() = Some(gdk::Texture::for_pixbuf(&pixbuf));
-            self.queue_draw();
-        }
-    }
-}
+pub(crate) mod cover_picture;
 
 pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartMenu {
     let window = ApplicationWindow::builder()
@@ -782,7 +704,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     overlay.add_overlay(&shade);
     overlay.add_overlay(&greet_box);
     overlay.set_size_request(292, -1);
-    let wp_panel = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&overlay, 20.0);
+    let wp_panel = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&overlay, 20.0);
     wp_panel.set_margin_top(16);
     wp_panel.set_margin_bottom(16);
     wp_panel.set_margin_end(16);
@@ -800,7 +722,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     panel.append(&rail);
     panel.append(&body);
 
-    let clip = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 32.0);
+    let clip = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 32.0);
     clip.set_margin_bottom(10);
     clip.set_halign(gtk4::Align::Center);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);

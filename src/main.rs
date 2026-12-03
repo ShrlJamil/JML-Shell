@@ -29,11 +29,12 @@
 // open, close, move, or change focus, and only then is state
 // refreshed. Timers exist for the clock and the status glyphs only.
 
-mod cc;
+mod control_center;
 mod hypr;
 mod ipc;
-mod menu;
+mod start_menu;
 mod search;
+mod theme;
 mod tray;
 mod wallpaper;
 
@@ -147,7 +148,7 @@ fn main() {
                 }
             },
             None => {
-                match menu::wallpaper_path() {
+                match start_menu::wallpaper_path() {
                     Some(path) => println!("{}", path.display()),
                     None => println!("none"),
                 }
@@ -219,7 +220,7 @@ fn build_bar(app: &Application) {
     }
 
     // ---------- Control Center panel ----------
-    let cc = cc::build_control_center(app);
+    let cc = control_center::build_control_center(app);
 
     // ---------- Wallpaper engine ----------
     // One background-layer surface per monitor, restored to
@@ -260,7 +261,7 @@ fn build_bar(app: &Application) {
     // mirror image, anchored above this button at the bar's left
     // end; the button toggles it and carries the same open-state
     // highlight as the Control Center pill.
-    let start_menu = menu::build_start_menu(app, &state);
+    let start_menu = start_menu::build_start_menu(app, &state);
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
     menu_button.add_css_class("flat-btn");
@@ -1469,7 +1470,7 @@ fn asset_texture(name: &str) -> Option<gdk::Texture> {
 /// that ask for attention (battery charging or critically low,
 /// the QML colour for both).
 fn asset_texture_accent(name: &str) -> Option<gdk::Texture> {
-    let hex = crate::cc::accent_hex();
+    let hex = crate::theme::accent_hex();
     let channel = |i: usize| {
         hex.get(i..i + 2)
             .and_then(|s| u8::from_str_radix(s, 16).ok())
@@ -2088,7 +2089,7 @@ fn build_status_cluster() -> StatusCluster {
     };
     // Real-time: the Control Center applies its flips the
     // moment they happen, states included, no probing.
-    crate::cc::set_persistent_hook(apply_indicators);
+    crate::control_center::set_persistent_hook(apply_indicators);
 
     bluetooth.set_margin_start(6);
     volume.set_margin_start(6);
