@@ -367,8 +367,9 @@ fn theme_css(t: &Theme) -> String {
 
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
-.sm-panel {{ background-color: {panel_bg}; border-radius: 32px; color: {text}; font-family: '{font}'; }}
-.sm-rail {{ background-color: {surface}; }}
+.sm-panel {{ background-color: transparent; border-radius: 32px; color: {text}; font-family: '{font}'; }}
+.sm-body {{ background-color: {panel_bg}; }}
+.sm-rail {{ background-color: {surface_a90}; }}
 .sm-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
 .sm-nav:hover {{ background-color: {hover}; }}
 .sm-nav-active, .sm-nav-active:hover {{ background-color: {raised}; }}
@@ -396,6 +397,10 @@ fn theme_css(t: &Theme) -> String {
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
 ",
         panel_bg = t.panel_bg.css(),
+        surface_a90 = format!(
+            "rgba({},{},{},0.90)",
+            t.panel_surface.0, t.panel_surface.1, t.panel_surface.2
+        ),
         surface = t.panel_surface.css(),
         raised = t.panel_raised.css(),
         sunken = t.sunken.css(),

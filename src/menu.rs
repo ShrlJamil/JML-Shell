@@ -776,6 +776,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     wp_panel.set_margin_end(16);
 
     let body = GtkBox::new(Orientation::Horizontal, 0);
+    body.add_css_class("sm-body");
     body.set_hexpand(true);
     body.append(&center);
     body.append(&wp_panel);
@@ -783,7 +784,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     // ---------- panel ----------
     let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("sm-panel");
-    panel.set_size_request(1024, 648);
+    panel.set_size_request(1024, 613);
     panel.append(&rail);
     panel.append(&body);
 
