@@ -1468,6 +1468,11 @@ fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Textur
 fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
     const RENDER: i32 = 96;
     const BOX: i32 = 40;
+    // The painted content fits in FIT, not the whole canvas:
+    // the built-in glyphs (Wi-Fi, Bluetooth, volume) leave air
+    // around themselves in their own canvases, and a glyph
+    // fitted edge to edge reads visibly larger than they do.
+    const FIT: i32 = 32;
     let pixbuf = asset_pixbuf(name, RENDER)?;
     let (w, h) = (pixbuf.width(), pixbuf.height());
     let channels = pixbuf.n_channels() as usize;
@@ -1489,7 +1494,7 @@ fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
     }
     let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
     let cropped = pixbuf.new_subpixbuf(x0, y0, bw, bh);
-    let scale = (BOX as f64 / bw as f64).min(BOX as f64 / bh as f64);
+    let scale = (FIT as f64 / bw as f64).min(FIT as f64 / bh as f64);
     let sw = ((bw as f64 * scale).round() as i32).max(1);
     let sh = ((bh as f64 * scale).round() as i32).max(1);
     let scaled = cropped.scale_simple(sw, sh, gtk4::gdk_pixbuf::InterpType::Bilinear)?;
@@ -1772,22 +1777,28 @@ fn build_status_cluster() -> StatusCluster {
     // animation instead of jumping. Textures are content-
     // fitted, so the four glyphs read at one uniform size
     // despite their sets padding their canvases differently.
-    let mut ind_slots: Vec<gtk4::Revealer> = Vec::new();
+    let mut ind_slots: Vec<(gtk4::Revealer, Image)> = Vec::new();
     for name in ["coffee", "display-mode", "moon", "bell-off"] {
         let img = Image::new();
         img.set_pixel_size(20);
+        // The glyph itself stays invisible until the pill has
+        // finished growing into its new width; only then does
+        // refresh_indicators fade it in.
+        img.set_opacity(0.0);
         if let Some(tex) = asset_texture_fitted(name) {
             img.set_paintable(Some(&tex));
         }
         let rev = gtk4::Revealer::new();
         rev.set_transition_type(gtk4::RevealerTransitionType::SlideLeft);
-        rev.set_transition_duration(250);
+        rev.set_transition_duration(150);
         rev.set_child(Some(&img));
         rev.set_reveal_child(false);
         rev.set_visible(false);
         indicators.append(&rev);
-        ind_slots.push(rev);
+        ind_slots.push((rev, img));
     }
+    let ind_revs: Vec<gtk4::Revealer> =
+        ind_slots.iter().map(|(r, _)| r.clone()).collect();
     let ind_prev = Rc::new(RefCell::new([false; 4]));
     let ind_gens = Rc::new(RefCell::new([0u32; 4]));
     let refresh_indicators: Rc<dyn Fn()> = {
@@ -1819,27 +1830,42 @@ fn build_status_cluster() -> StatusCluster {
                 .unwrap_or(false);
             let states = [caffeine, mirror, night, focus];
             let mut prev = ind_prev.borrow_mut();
-            for (i, rev) in ind_slots.iter().enumerate() {
+            for (i, (rev, img)) in ind_slots.iter().enumerate() {
                 if states[i] == prev[i] {
                     continue;
                 }
                 ind_gens.borrow_mut()[i] += 1;
+                let g = ind_gens.borrow()[i];
                 if states[i] {
                     indicators.set_visible(true);
                     rev.set_visible(true);
                     rev.set_reveal_child(true);
+                    // The glyph fades in only once the growth
+                    // has finished (150 ms slide + a breath),
+                    // never together with it. Generation-
+                    // guarded like every timer here: a newer
+                    // transition cancels this one.
+                    let gens = ind_gens.clone();
+                    let img2 = img.clone();
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(165),
+                        move || {
+                            if gens.borrow()[i] == g {
+                                img2.set_opacity(1.0);
+                            }
+                        },
+                    );
                 } else {
+                    img.set_opacity(0.0);
                     rev.set_reveal_child(false);
                     // Hide the slot once it has slid away,
                     // unless a newer transition superseded
-                    // this one (same generation guard as the
-                    // OSD: never remove a glib source).
-                    let g = ind_gens.borrow()[i];
-                    let revs = ind_slots.clone();
+                    // this one.
                     let gens = ind_gens.clone();
+                    let revs = ind_revs.clone();
                     let ind_box = indicators.clone();
                     glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(270),
+                        std::time::Duration::from_millis(170),
                         move || {
                             if gens.borrow()[i] == g {
                                 revs[i].set_visible(false);
