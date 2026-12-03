@@ -215,6 +215,14 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-browse {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; }}
 .set-browse:hover {{ background-color: {surface}; }}
 .set-dropdown > button {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 7px 10px; font-size: 13px; }}
+.set-dropdown popover {{ background-color: transparent; }}
+.set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }}
+.set-dropdown popover > arrow {{ background-color: {raised}; border: none; }}
+.set-dropdown popover scrolledwindow {{ background-color: transparent; }}
+.set-dropdown popover listview {{ background-color: transparent; color: {text}; }}
+.set-dropdown popover listview > row {{ border-radius: 8px; padding: 6px 8px; color: {text}; }}
+.set-dropdown popover listview > row:hover {{ background-color: {hover}; }}
+.set-dropdown popover listview > row:selected {{ background-color: {active}; color: {on_active}; }}
 .set-preview-title {{ font-size: 13px; font-weight: 600; color: {text}; }}
 .set-empty-icon {{ color: {muted}; }}
 ",

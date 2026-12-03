@@ -101,6 +101,7 @@ struct Ui {
     next_btn: Button,
     preview_pic: CoverPicture,
     preview_title: Label,
+    preview_path: Label,
     palette_row: GtkBox,
     palette_card: GtkBox,
     style_dropdown: DropDown,
@@ -252,6 +253,22 @@ fn refresh_palette(ui: &Rc<Ui>) {
 fn refresh_preview(ui: &Rc<Ui>, path: &Path, thumb: &Path) {
     ui.preview_pic.set_wallpaper(thumb);
     ui.preview_title.set_text(&pretty_title(path));
+    ui.preview_path.set_text(&folder_caption(path));
+}
+
+/// The folder a wallpaper lives in, with the home
+/// directory shortened to a tilde.
+fn folder_caption(path: &Path) -> String {
+    let Some(dir) = path.parent() else {
+        return String::new();
+    };
+    let dir = dir.to_string_lossy();
+    let home = gtk4::glib::home_dir();
+    let home = home.to_string_lossy();
+    match dir.strip_prefix(home.as_ref()) {
+        Some(rest) if !rest.is_empty() => format!("~{rest}"),
+        _ => dir.into_owned(),
+    }
 }
 
 /// Make a wallpaper the active one: the engine switches
@@ -543,10 +560,6 @@ pub fn build() -> GtkBox {
     dyn_label.add_css_class("set-section");
     dyn_label.set_halign(gtk4::Align::Start);
     dyn_text.append(&dyn_label);
-    let dyn_sub = Label::new(Some("Build the theme from the wallpaper"));
-    dyn_sub.add_css_class("set-card-sub");
-    dyn_sub.set_halign(gtk4::Align::Start);
-    dyn_text.append(&dyn_sub);
     dyn_row.append(&dyn_text);
     let dyn_spacer = GtkBox::new(Orientation::Horizontal, 0);
     dyn_spacer.set_hexpand(true);
@@ -558,7 +571,7 @@ pub fn build() -> GtkBox {
     dyn_in.append(&dyn_row);
     let style_row = GtkBox::new(Orientation::Horizontal, 10);
     let style_label = Label::new(Some("Color Style"));
-    style_label.add_css_class("set-row-label");
+    style_label.add_css_class("set-row-value");
     style_label.set_valign(gtk4::Align::Center);
     style_row.append(&style_label);
     let style_spacer = GtkBox::new(Orientation::Horizontal, 0);
@@ -664,6 +677,18 @@ pub fn build() -> GtkBox {
     preview_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     preview_title.set_max_width_chars(30);
     right.append(&preview_title);
+    let path_row = GtkBox::new(Orientation::Horizontal, 6);
+    path_row.set_halign(gtk4::Align::Center);
+    let folder_img = Image::from_icon_name("folder");
+    folder_img.set_pixel_size(14);
+    folder_img.add_css_class("set-nav-icon");
+    path_row.append(&folder_img);
+    let preview_path = Label::new(Some(""));
+    preview_path.add_css_class("set-card-sub");
+    preview_path.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    preview_path.set_max_width_chars(32);
+    path_row.append(&preview_path);
+    right.append(&path_row);
     split.append(&right);
 
     // ---------- shared state + wiring ----------
@@ -682,6 +707,7 @@ pub fn build() -> GtkBox {
         next_btn: next_btn.clone(),
         preview_pic,
         preview_title,
+        preview_path,
         palette_row,
         palette_card: palette_card.clone(),
         style_dropdown: style_dropdown.clone(),
@@ -689,6 +715,7 @@ pub fn build() -> GtkBox {
 
     if let Some(active) = &active {
         ui.preview_title.set_text(&pretty_title(active));
+        ui.preview_path.set_text(&folder_caption(active));
     }
 
     {
