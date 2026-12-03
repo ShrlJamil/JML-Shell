@@ -71,9 +71,12 @@ window.cc-window { background: transparent; }
 .clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .batt-pct { font-size: 13.5px; font-weight: 600; color: #f2f4f5; }
 .batt-pct.low { color: #F68E66; }
-.flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 10px; }
+.flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
+.side-chip { background: rgba(255,255,255,0.07); border-radius: 10px; }
+.batt-box { padding: 4px 10px; }
+.clock-box { padding: 4px 10px; }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
 .flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
 .cluster-btn { padding: 5px 10px; }
@@ -294,6 +297,7 @@ fn build_bar(app: &Application) {
     let cc_button = Button::new();
     cc_button.add_css_class("flat-btn");
     cc_button.add_css_class("cluster-btn");
+    cc_button.add_css_class("side-chip");
     cc_button.set_child(Some(&cluster.widget));
     cc_button.set_tooltip_text(Some("Control Center"));
     let cc_window = cc.window.clone();
@@ -347,6 +351,8 @@ fn build_bar(app: &Application) {
     // two lines at the far right, after the Control Center
     // pill.
     let clock_box = GtkBox::new(Orientation::Vertical, 0);
+    clock_box.add_css_class("side-chip");
+    clock_box.add_css_class("clock-box");
     clock_box.set_valign(gtk4::Align::Center);
     let clock_time = Label::new(None);
     clock_time.add_css_class("clock-time");
@@ -1545,6 +1551,8 @@ fn read_battery() -> Option<(i32, String)> {
 /// widget's click popover is not ported.
 fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
     let widget = GtkBox::new(Orientation::Horizontal, 3);
+    widget.add_css_class("side-chip");
+    widget.add_css_class("batt-box");
     widget.set_valign(gtk4::Align::Center);
     let image = Image::new();
     image.set_pixel_size(28);
@@ -1630,6 +1638,7 @@ fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
 fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
     let button = Button::new();
     button.add_css_class("flat-btn");
+    button.add_css_class("side-chip");
     button.set_tooltip_text(Some("Toggle microphone mute"));
     let image = Image::new();
     image.set_pixel_size(18);
