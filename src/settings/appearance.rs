@@ -607,6 +607,10 @@ pub fn build() -> GtkBox {
     emblem_img.add_css_class("set-nav-icon");
     emblem_img.set_halign(gtk4::Align::Center);
     emblem_img.set_valign(gtk4::Align::Center);
+    // The image must fill the emblem box, or the box
+    // packs it at its natural 16 px on the left and the
+    // glyph hugs the emblem's edge instead of centring.
+    emblem_img.set_hexpand(true);
     emblem.append(&emblem_img);
     mode_in.append(&emblem);
     let mode_title = section_label("Theme Mode");
