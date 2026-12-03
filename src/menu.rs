@@ -465,9 +465,10 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     panel.append(&card);
 
     let clip = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 28.0);
-    clip.set_margin_start(12);
     clip.set_margin_bottom(10);
-    clip.set_halign(gtk4::Align::Start);
+    // Centred over the bar's middle, where the start button
+    // now lives; it used to hug the left end with it.
+    clip.set_halign(gtk4::Align::Center);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
     backdrop_spacer.set_vexpand(true);
