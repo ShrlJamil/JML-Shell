@@ -45,7 +45,7 @@ pub fn serve(tx: async_channel::Sender<String>) {
         for connection in listener.incoming() {
             let Ok(mut stream) = connection else { continue };
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let mut buf = [0u8; 128];
+            let mut buf = [0u8; 4096];
             let Ok(n) = stream.read(&mut buf) else { continue };
             let command = String::from_utf8_lossy(&buf[..n]).trim().to_string();
             if !command.is_empty() {

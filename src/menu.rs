@@ -359,11 +359,23 @@ fn open_path(path: PathBuf) {
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
-/// The active wallpaper path, from the Quickshell wallpaper
-/// service's state file (the by-shell dir whose state was
-/// written most recently wins). None when no state exists or
-/// the file is gone, in which case the picture panel hides.
-fn wallpaper_path() -> Option<PathBuf> {
+/// The active wallpaper path. The shell's own engine records
+/// it in state.json and that record wins; the Quickshell
+/// wallpaper service's state file (the by-shell dir whose
+/// state was written most recently) is only the first-run
+/// seed. None when no state exists or the file is gone, in
+/// which case the picture panel hides.
+pub(crate) fn wallpaper_path() -> Option<PathBuf> {
+    if let Ok(text) = std::fs::read_to_string(crate::state_json_path()) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(raw) = value.get("wallpaper").and_then(|w| w.as_str()) {
+                let p = PathBuf::from(raw);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
     let dir = glib::home_dir().join(".local/state/quickshell/by-shell");
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?

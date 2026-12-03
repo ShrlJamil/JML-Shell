@@ -35,6 +35,7 @@ mod ipc;
 mod menu;
 mod search;
 mod tray;
+mod wallpaper;
 
 use gtk4::gdk;
 use gtk4::gio;
@@ -132,6 +133,28 @@ fn main() {
             }
         }
     }
+    // IPC client mode: `jml-shell --wallpaper <path>` asks the
+    // running shell's own wallpaper engine to show the image.
+    // With no path it prints the current wallpaper instead,
+    // read from the same state the start menu trusts.
+    if let Some(pos) = argv.iter().position(|a| a == "--wallpaper") {
+        match argv.get(pos + 1).filter(|s| !s.starts_with("--")) {
+            Some(path) => match ipc::send_command(&format!("wallpaper {path}")) {
+                Ok(()) => return,
+                Err(e) => {
+                    eprintln!("jml-shell: cannot reach the running shell: {e}");
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                match menu::wallpaper_path() {
+                    Some(path) => println!("{}", path.display()),
+                    None => println!("none"),
+                }
+                return;
+            }
+        }
+    }
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_bar);
     app.run();
@@ -197,6 +220,12 @@ fn build_bar(app: &Application) {
 
     // ---------- Control Center panel ----------
     let cc = cc::build_control_center(app);
+
+    // ---------- Wallpaper engine ----------
+    // One background-layer surface per monitor, restored to
+    // the saved image before anything else draws.
+    let wallpaper_engine = wallpaper::WallpaperEngine::init(app);
+    wallpaper_engine.restore();
 
     // ---------- Bottom bar ----------
     let window = ApplicationWindow::builder()
@@ -626,12 +655,15 @@ fn build_bar(app: &Application) {
     let (ipc_tx, ipc_rx) = async_channel::unbounded::<String>();
     ipc::serve(ipc_tx);
     let toggle_ipc = toggle_start_menu.clone();
+    let wallpaper_ipc = wallpaper_engine.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(command) = ipc_rx.recv().await {
             if command == "toggle-start-menu" {
                 toggle_ipc();
             } else if let Some(kind) = command.strip_prefix("osd ") {
                 osd_show(kind);
+            } else if let Some(path) = command.strip_prefix("wallpaper ") {
+                wallpaper_ipc.set(path);
             }
         }
     });
@@ -639,7 +671,7 @@ fn build_bar(app: &Application) {
 
 // ---------- Launch counts ----------
 
-fn state_json_path() -> std::path::PathBuf {
+pub(crate) fn state_json_path() -> std::path::PathBuf {
     glib::user_config_dir().join("jml-shell").join("state.json")
 }
 
