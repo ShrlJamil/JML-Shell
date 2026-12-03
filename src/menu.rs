@@ -16,7 +16,8 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Image, Label, Orientation,
+    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Grid, Image, Label,
+    Orientation,
     Overlay, RecentManager, ScrolledWindow, Stack, StackTransitionType,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -707,7 +708,15 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     qa_title.set_halign(gtk4::Align::Start);
     qa_title.set_margin_top(18);
     home.append(&qa_title);
-    let qa_grid = GtkBox::new(Orientation::Vertical, 8);
+    // A homogeneous grid, not stacked rows of buttons: in a
+    // box each row splits its width by its own contents'
+    // natural sizes, so the seam between the two columns
+    // wandered from row to row. Homogeneous columns force
+    // one straight seam.
+    let qa_grid = Grid::new();
+    qa_grid.set_column_spacing(8);
+    qa_grid.set_row_spacing(8);
+    qa_grid.set_column_homogeneous(true);
     qa_grid.set_margin_top(10);
     home.append(&qa_grid);
 
@@ -851,12 +860,14 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
                 special_dir(glib::UserDirectory::Videos, "Videos"),
             ),
         ];
-        for pair in places.chunks(2) {
-            let line = GtkBox::new(Orientation::Horizontal, 8);
-            for (icon, label, path) in pair {
-                line.append(&qa_row(&ui, icon, label, path.clone()));
-            }
-            qa_grid.append(&line);
+        for (i, (icon, label, path)) in places.iter().enumerate() {
+            qa_grid.attach(
+                &qa_row(&ui, icon, label, path.clone()),
+                (i % 2) as i32,
+                (i / 2) as i32,
+                1,
+                1,
+            );
         }
     }
 
