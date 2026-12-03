@@ -367,16 +367,33 @@ fn theme_css(t: &Theme) -> String {
 
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
-.sm-panel {{ background-color: {panel_bg}; border-radius: 28px; color: {text}; font-family: '{font}'; }}
-.sm-card {{ background-color: {sunken}; border-radius: 20px; }}
+.sm-panel {{ background-color: {panel_bg}; border-radius: 32px; color: {text}; font-family: '{font}'; }}
+.sm-rail {{ background-color: {surface}; }}
+.sm-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
+.sm-nav:hover {{ background-color: {hover}; }}
+.sm-nav-active, .sm-nav-active:hover {{ background-color: {raised}; }}
+.sm-nav-label {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
 .sm-row {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
 .sm-row:hover {{ background-color: {surface}; }}
 .sm-row-label {{ font-size: 13px; color: {text}; }}
-.sm-search {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; min-height: 38px; padding: 0 12px; font-size: 13px; }}
+.sm-recent-name {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
+.sm-recent-sub {{ font-size: 11.5px; color: {muted}; }}
+.sm-h {{ font-size: 13px; font-weight: 700; color: {text}; }}
+.sm-clear {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 2px 4px; }}
+.sm-clear:hover {{ background-color: {hover}; }}
+.sm-clear-label {{ font-size: 12px; color: {muted}; }}
+.sm-searchpill {{ background-color: {surface}; border-radius: 999px; }}
+.sm-search {{ background-image: none; background-color: transparent; color: {text}; border: none; box-shadow: none; min-height: 46px; padding: 0 16px 0 0; font-size: 14px; }}
+.sm-search:focus, .sm-search:focus-within {{ outline: none; box-shadow: none; }}
+.sm-qarow {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 0; }}
+.sm-qarow:hover {{ background-color: {raised}; }}
 .sm-avatar {{ background-color: {active}; border-radius: 999px; }}
 .sm-avatar-label {{ font-size: 13px; font-weight: 700; color: {on_active}; }}
 .sm-username {{ font-size: 13.5px; font-weight: 700; color: {text}; }}
-.sm-allapps-label {{ font-size: 13px; font-weight: 600; color: {text}; }}
+.sm-greet {{ font-size: 17px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 8px rgba(0,0,0,0.45); }}
+.sm-greetdate {{ font-size: 12.5px; color: rgba(255,255,255,0.88); text-shadow: 0 1px 6px rgba(0,0,0,0.45); }}
+.sm-greetclock {{ font-size: 42px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 10px rgba(0,0,0,0.45); }}
+.sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
 ",
         panel_bg = t.panel_bg.css(),
         surface = t.panel_surface.css(),

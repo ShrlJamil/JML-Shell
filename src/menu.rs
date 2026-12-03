@@ -1,23 +1,23 @@
-// The start menu: a Windows 7-shaped panel in the shell's own
-// family styling, the Control Center's mirror image at the bar's
-// left end. Left column: the most-used apps as plain rows, an
-// All apps expander that swaps the column for the full
-// alphabetical list, and the search box at the bottom. Right
-// column: a raised card with the user's head and place links
-// (Home, Documents, and friends). No pinned grid, and no power
-// or lock actions; those live in the Control Center.
-//
-// The frequent list is ordered by what the shell itself knows:
-// running apps first, then the launch counts the shell records
-// in state.json, then alphabetical. It personalises as apps are
-// launched through the taskbar, the task menus, and this menu.
+// The start menu: a wide three-zone panel in the shell's own
+// family styling. A lighter rail rides attached to the left
+// of the main body — the logo, the section nav, and the
+// account chip at the bottom — separated from the body by
+// its own background colour, never a hairline. Only the
+// Search section is wired; Files, Apps, Settings and About
+// are placeholders. The body carries the search pill over
+// either the home page (Recent files from GtkRecentManager,
+// then Quick Access places) or the fuzzy app results while
+// typing, and an inset picture panel at its right edge
+// showing the active wallpaper with a greeting, the date and
+// a big clock. No power or lock actions; those live in the
+// Control Center.
 
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, Entry, Image, Label, Orientation,
-    ScrolledWindow, Stack, StackTransitionType,
+    Overlay, RecentManager, ScrolledWindow, Stack, StackTransitionType,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
@@ -26,12 +26,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use crate::{group_key, note_launch, note_search_launch, task_icon, AppEntry, State};
+use crate::{note_launch, note_search_launch, task_icon, AppEntry, State};
 
 pub struct StartMenu {
     pub window: ApplicationWindow,
-    /// Rebuild the frequent list, reset to the main page, clear
-    /// the search, and focus the search entry. Called on open.
+    /// Rebuild the home page, reset the search, refresh the
+    /// wallpaper panel, and focus the search entry. On open.
     pub refresh: Rc<dyn Fn()>,
 }
 
@@ -39,14 +39,15 @@ struct Ui {
     window: ApplicationWindow,
     state: Rc<RefCell<State>>,
     stack: Stack,
-    frequent: GtkBox,
+    recent: GtkBox,
     results: GtkBox,
     results_now: RefCell<Vec<Rc<AppEntry>>>,
-    toggle: Button,
-    toggle_label: Label,
-    toggle_icon: Image,
     search: Entry,
-    page: RefCell<&'static str>,
+    greet: Label,
+    greet_date: Label,
+    greet_clock: Label,
+    wp_picture: cover_picture::CoverPicture,
+    wp_panel: crate::cc::rounded_clip::RoundedClipWidget,
 }
 
 fn clear(box_: &GtkBox) {
@@ -144,44 +145,8 @@ fn shown_apps(state: &Rc<RefCell<State>>) -> Vec<Rc<AppEntry>> {
         .collect()
 }
 
-fn frequent_apps(state: &Rc<RefCell<State>>) -> Vec<Rc<AppEntry>> {
-    let mut apps = shown_apps(state);
-    let (running, counts) = {
-        let st = state.borrow();
-        (
-            st.clients
-                .iter()
-                .map(|c| group_key(&st.db, &c.class))
-                .collect::<HashSet<String>>(),
-            st.launch_counts.clone(),
-        )
-    };
-    apps.sort_by(|a, b| {
-        let ra = running.contains(&a.id);
-        let rb = running.contains(&b.id);
-        rb.cmp(&ra)
-            .then_with(|| {
-                counts
-                    .get(&b.id)
-                    .copied()
-                    .unwrap_or(0)
-                    .cmp(&counts.get(&a.id).copied().unwrap_or(0))
-            })
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    apps.truncate(7);
-    apps
-}
-
 fn special_dir(dir: glib::UserDirectory, fallback: &str) -> PathBuf {
     glib::user_special_dir(dir).unwrap_or_else(|| glib::home_dir().join(fallback))
-}
-
-fn rebuild_frequent(ui: &Rc<Ui>) {
-    clear(&ui.frequent);
-    for entry in frequent_apps(&ui.state) {
-        ui.frequent.append(&app_row(ui, &entry));
-    }
 }
 
 fn rebuild_results(ui: &Rc<Ui>, query: &str) {
@@ -199,27 +164,96 @@ fn rebuild_results(ui: &Rc<Ui>, query: &str) {
     *ui.results_now.borrow_mut() = hits.iter().map(|h| h.entry.clone()).collect();
 }
 
-fn show_page(ui: &Rc<Ui>, page: &'static str) {
-    let current = *ui.page.borrow();
-    if current != page {
-        ui.stack.set_transition_type(if page == "main" {
-            StackTransitionType::SlideRight
-        } else {
-            StackTransitionType::SlideLeft
-        });
-        ui.stack.set_visible_child_name(page);
-        *ui.page.borrow_mut() = page;
-    }
-    // The bottom button flips between All apps and Back, and is
-    // hidden while search results are showing.
-    ui.toggle.set_visible(page != "results");
-    if page == "all" {
-        ui.toggle_label.set_text("Back");
-        ui.toggle_icon
-            .set_icon_name(Some("go-previous-symbolic"));
+/// "2h ago" style relative time for a unix timestamp, the
+/// mock's Recent subtitles.
+fn rel_time(then: i64) -> String {
+    let diff = (crate::unix_now() - then).max(0);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
     } else {
-        ui.toggle_label.set_text("All apps");
-        ui.toggle_icon.set_icon_name(Some("go-next-symbolic"));
+        format!("{}d ago", diff / 86400)
+    }
+}
+
+fn rebuild_recent(ui: &Rc<Ui>) {
+    clear(&ui.recent);
+    let mgr = RecentManager::default();
+    let mut items: Vec<gtk4::RecentInfo> = mgr
+        .items()
+        .into_iter()
+        .filter(|i| i.exists() && i.uri().starts_with("file://"))
+        .collect();
+    items.sort_by(|a, b| b.visited().to_unix().cmp(&a.visited().to_unix()));
+    items.truncate(5);
+    if items.is_empty() {
+        let empty = Label::new(Some("No recent files"));
+        empty.add_css_class("sm-recent-sub");
+        empty.set_halign(gtk4::Align::Start);
+        empty.set_margin_start(10);
+        empty.set_margin_top(8);
+        ui.recent.append(&empty);
+        return;
+    }
+    for info in &items {
+        let btn = Button::new();
+        btn.add_css_class("sm-row");
+        btn.set_focusable(false);
+        btn.set_size_request(-1, 50);
+        let row = GtkBox::new(Orientation::Horizontal, 12);
+        row.set_margin_start(10);
+        row.set_margin_end(10);
+        let icon = info
+            .gicon()
+            .or_else(|| Some(gio::content_type_get_icon(&info.mime_type())));
+        let img = match icon {
+            Some(icon) => Image::from_gicon(&icon),
+            None => Image::from_icon_name("text-x-generic-symbolic"),
+        };
+        img.set_pixel_size(28);
+        img.set_valign(gtk4::Align::Center);
+        row.append(&img);
+        let texts = GtkBox::new(Orientation::Vertical, 1);
+        texts.set_valign(gtk4::Align::Center);
+        let name = Label::new(Some(&info.display_name()));
+        name.add_css_class("sm-recent-name");
+        name.set_halign(gtk4::Align::Start);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        texts.append(&name);
+        let file = gio::File::for_uri(&info.uri());
+        let folder = file
+            .parent()
+            .and_then(|p| p.basename())
+            .map(|b| b.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let when = rel_time(info.visited().to_unix());
+        let sub_text = if folder.is_empty() {
+            when.clone()
+        } else if when.is_empty() {
+            folder.clone()
+        } else {
+            format!("{folder} • {when}")
+        };
+        let sub = Label::new(Some(&sub_text));
+        sub.add_css_class("sm-recent-sub");
+        sub.set_halign(gtk4::Align::Start);
+        sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        texts.append(&sub);
+        row.append(&texts);
+        btn.set_child(Some(&row));
+        let window = ui.window.clone();
+        let uri = info.uri().to_string();
+        btn.connect_clicked(move |_| {
+            let _ = gio::AppInfo::launch_default_for_uri(
+                &uri,
+                Option::<&gio::AppLaunchContext>::None,
+            );
+            window.set_visible(false);
+        });
+        ui.recent.append(&btn);
     }
 }
 
@@ -320,26 +354,234 @@ fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
     .upcast())
 }
 
-fn place_row(ui: &Rc<Ui>, label: &str, action: Rc<dyn Fn()>) -> Button {
+fn open_path(path: PathBuf) {
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+/// The active wallpaper path, from the Quickshell wallpaper
+/// service's state file (the by-shell dir whose state was
+/// written most recently wins). None when no state exists or
+/// the file is gone, in which case the picture panel hides.
+fn wallpaper_path() -> Option<PathBuf> {
+    let dir = glib::home_dir().join(".local/state/quickshell/by-shell");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("wallpaper-state.json"))
+        .filter(|p| p.is_file())
+        .collect();
+    candidates.sort_by_key(|p| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    for path in candidates.iter().rev() {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let Some(active) = value.get("activePath").and_then(|a| a.as_str()) {
+            let p = PathBuf::from(active);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Greeting, date and clock on the picture panel, in the
+/// bar clock's English. Called on open and on a slow timer
+/// while the menu is up.
+fn update_greeting(ui: &Rc<Ui>) {
+    let now = glib::DateTime::now_local().expect("local time");
+    let greeting = match now.hour() {
+        5..=10 => "Good morning!",
+        11..=16 => "Good afternoon!",
+        17..=21 => "Good evening!",
+        _ => "Good night!",
+    };
+    ui.greet.set_text(greeting);
+    const WD: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MO: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let wd = WD[((now.day_of_week() + 6) % 7) as usize];
+    let mo = MO[(now.month() - 1) as usize];
+    ui.greet_date.set_text(&format!(
+        "{wd}, {mo} {}, {}",
+        now.day_of_month(),
+        now.year()
+    ));
+    ui.greet_clock
+        .set_text(&format!("{:02}:{:02}", now.hour(), now.minute()));
+}
+
+/// Refresh the picture panel: a new wallpaper may have been
+/// applied while the menu was closed.
+fn update_wallpaper(ui: &Rc<Ui>) {
+    match wallpaper_path() {
+        Some(path) => {
+            ui.wp_picture.set_wallpaper(&path);
+            ui.wp_panel.set_visible(true);
+        }
+        None => {
+            ui.wp_panel.set_visible(false);
+        }
+    }
+}
+
+/// One rail nav row. Only Search is real; the rest are
+/// placeholders that take no action yet.
+fn nav_row(icon: &str, label: &str, active: bool) -> Button {
     let btn = Button::new();
-    btn.add_css_class("sm-row");
+    btn.add_css_class("sm-nav");
+    if active {
+        btn.add_css_class("sm-nav-active");
+    }
     btn.set_focusable(false);
-    btn.set_size_request(-1, 37);
+    btn.set_size_request(-1, 40);
+    let row = GtkBox::new(Orientation::Horizontal, 12);
+    row.set_margin_start(12);
+    row.set_margin_end(12);
+    let img = Image::from_icon_name(icon);
+    img.set_pixel_size(20);
+    if !active {
+        img.add_css_class("qs-ic-muted");
+    }
+    row.append(&img);
+    let l = Label::new(Some(label));
+    l.add_css_class("sm-nav-label");
+    l.set_halign(gtk4::Align::Start);
+    row.append(&l);
+    btn.set_child(Some(&row));
+    btn
+}
+
+/// One Quick Access card: place icon and name, arrow at the
+/// right, opening the folder in the file manager.
+fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("sm-qarow");
+    btn.set_focusable(false);
+    btn.set_size_request(-1, 46);
+    btn.set_hexpand(true);
+    let row = GtkBox::new(Orientation::Horizontal, 12);
+    row.set_margin_start(14);
+    row.set_margin_end(14);
+    let img = Image::from_icon_name(icon);
+    img.set_pixel_size(20);
+    img.set_valign(gtk4::Align::Center);
+    row.append(&img);
     let l = Label::new(Some(label));
     l.add_css_class("sm-row-label");
     l.set_halign(gtk4::Align::Start);
-    l.set_margin_start(10);
-    btn.set_child(Some(&l));
+    l.set_valign(gtk4::Align::Center);
+    row.append(&l);
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    row.append(&spacer);
+    let arrow = Image::from_icon_name("go-next-symbolic");
+    arrow.set_pixel_size(15);
+    arrow.add_css_class("qs-ic-muted");
+    arrow.set_valign(gtk4::Align::Center);
+    row.append(&arrow);
+    btn.set_child(Some(&row));
     let window = ui.window.clone();
     btn.connect_clicked(move |_| {
-        action();
+        open_path(path.clone());
         window.set_visible(false);
     });
     btn
 }
 
-fn open_path(path: PathBuf) {
-    let _ = Command::new("xdg-open").arg(path).spawn();
+/// The wallpaper panel's picture, drawn cover-fit by hand.
+/// A GtkPicture reports the image's own size as its natural
+/// size even with can_shrink set, and the panel's box layout
+/// honours that, so a 4K wallpaper blew the card up to most
+/// of the screen in both axes. This widget claims a fixed
+/// 292 px width and no height of its own (the row stretches
+/// it), and paints the texture cover-fit under a clip.
+pub(crate) mod cover_picture {
+    use gtk4::gdk;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    #[derive(Default)]
+    pub struct CoverPictureInner {
+        pub texture: RefCell<Option<gdk::Texture>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CoverPictureInner {
+        const NAME: &'static str = "JmlCoverPicture";
+        type Type = CoverPicture;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for CoverPictureInner {}
+
+    impl WidgetImpl for CoverPictureInner {
+        fn measure(
+            &self,
+            orientation: gtk4::Orientation,
+            _for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            match orientation {
+                gtk4::Orientation::Horizontal => (292, 292, -1, -1),
+                _ => (0, 0, -1, -1),
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let obj = self.obj();
+            let (w, h) = (obj.width() as f32, obj.height() as f32);
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let Some(tex) = self.texture.borrow().clone() else {
+                return;
+            };
+            let (tw, th) = (tex.width() as f32, tex.height() as f32);
+            if tw <= 0.0 || th <= 0.0 {
+                return;
+            }
+            let scale = (w / tw).max(h / th);
+            let (dw, dh) = (tw * scale, th * scale);
+            let bounds = gtk4::graphene::Rect::new(0.0, 0.0, w, h);
+            snapshot.push_clip(&bounds);
+            snapshot.append_texture(
+                &tex,
+                &gtk4::graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
+            );
+            snapshot.pop();
+        }
+    }
+
+    glib::wrapper! {
+        pub struct CoverPicture(ObjectSubclass<CoverPictureInner>)
+            @extends gtk4::Widget,
+            @implements gtk4::Buildable, gtk4::ConstraintTarget;
+    }
+
+    impl CoverPicture {
+        pub fn new() -> Self {
+            glib::Object::new()
+        }
+
+        pub fn set_wallpaper(&self, path: &Path) {
+            let Ok(pixbuf) = gtk4::gdk_pixbuf::Pixbuf::from_file(path) else {
+                return;
+            };
+            *self.imp().texture.borrow_mut() = Some(gdk::Texture::for_pixbuf(&pixbuf));
+            self.queue_draw();
+        }
+    }
 }
 
 pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartMenu {
@@ -353,121 +595,191 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     window.set_namespace(Some("jml-shell-start-menu"));
     window.set_layer(Layer::Top);
     // The window covers the whole output so a click anywhere
-    // outside the card closes the menu (the card keeps its
-    // bottom-left place inside it).
+    // outside the card closes the menu.
     window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Bottom, true);
     window.set_anchor(Edge::Right, true);
     window.set_anchor(Edge::Top, true);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 
-    // ---------- left column ----------
-    let stack = Stack::new();
-    stack.set_transition_duration(200);
-    stack.set_vexpand(true);
+    // ---------- rail ----------
+    let rail = GtkBox::new(Orientation::Vertical, 0);
+    rail.add_css_class("sm-rail");
+    rail.set_size_request(200, -1);
+    let rail_in = GtkBox::new(Orientation::Vertical, 0);
+    rail_in.set_margin_start(16);
+    rail_in.set_margin_end(16);
+    rail_in.set_margin_top(24);
+    rail_in.set_margin_bottom(18);
+    rail_in.set_vexpand(true);
+    rail.append(&rail_in);
 
-    let frequent = GtkBox::new(Orientation::Vertical, 0);
-    stack.add_named(&frequent, Some("main"));
+    if let Some(tex) = crate::start_icon_texture() {
+        let logo = Image::from_paintable(Some(&tex));
+        logo.set_pixel_size(36);
+        logo.set_halign(gtk4::Align::Start);
+        logo.set_margin_start(6);
+        rail_in.append(&logo);
+    }
+    let nav = GtkBox::new(Orientation::Vertical, 4);
+    nav.set_margin_top(30);
+    nav.append(&nav_row("system-search-symbolic", "Search", true));
+    nav.append(&nav_row("folder-symbolic", "Files", false));
+    nav.append(&nav_row("view-app-grid-symbolic", "Apps", false));
+    nav.append(&nav_row("preferences-system-symbolic", "Settings", false));
+    nav.append(&nav_row("help-about-symbolic", "About", false));
+    rail_in.append(&nav);
+    let rail_spacer = GtkBox::new(Orientation::Vertical, 0);
+    rail_spacer.set_vexpand(true);
+    rail_in.append(&rail_spacer);
 
-    let all_box = GtkBox::new(Orientation::Vertical, 0);
-    let all_scroll = ScrolledWindow::new();
-    all_scroll.add_css_class("qs-scroll");
-    all_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-    all_scroll.set_child(Some(&all_box));
-    stack.add_named(&all_scroll, Some("all"));
+    // The account chip: picture or initials, the name, and the
+    // online dot, like the mock's rail foot.
+    let chip = GtkBox::new(Orientation::Horizontal, 9);
+    chip.set_margin_start(6);
+    let (real_name, initials, face) = user_identity();
+    if let Some(texture) = face.and_then(|p| round_face_texture(&p, 68)) {
+        let avatar = Image::from_paintable(Some(&texture));
+        avatar.set_pixel_size(30);
+        avatar.set_valign(gtk4::Align::Center);
+        chip.append(&avatar);
+    } else {
+        let avatar = Label::new(Some(&initials));
+        avatar.add_css_class("sm-avatar");
+        avatar.add_css_class("sm-avatar-label");
+        avatar.set_size_request(30, 30);
+        avatar.set_valign(gtk4::Align::Center);
+        chip.append(&avatar);
+    }
+    let username = Label::new(Some(&real_name));
+    username.add_css_class("sm-username");
+    username.set_valign(gtk4::Align::Center);
+    chip.append(&username);
+    rail_in.append(&chip);
 
+    // ---------- body: search + pages ----------
+    let search = Entry::new();
+    search.add_css_class("sm-search");
+    search.set_placeholder_text(Some("Search anything..."));
+    search.set_hexpand(true);
+    let search_icon = Image::from_icon_name("system-search-symbolic");
+    search_icon.set_pixel_size(18);
+    search_icon.add_css_class("qs-ic-muted");
+    search_icon.set_margin_start(16);
+    search_icon.set_margin_end(10);
+    let pill = GtkBox::new(Orientation::Horizontal, 0);
+    pill.add_css_class("sm-searchpill");
+    pill.set_size_request(-1, 46);
+    pill.append(&search_icon);
+    pill.append(&search);
+
+    // Home page: Recent, then Quick Access.
+    let home = GtkBox::new(Orientation::Vertical, 0);
+    let recent_head = GtkBox::new(Orientation::Horizontal, 0);
+    recent_head.set_margin_top(20);
+    let recent_title = Label::new(Some("Recent"));
+    recent_title.add_css_class("sm-h");
+    recent_head.append(&recent_title);
+    let head_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    head_spacer.set_hexpand(true);
+    recent_head.append(&head_spacer);
+    let clear_btn = Button::new();
+    clear_btn.add_css_class("sm-clear");
+    clear_btn.set_focusable(false);
+    let clear_row = GtkBox::new(Orientation::Horizontal, 6);
+    let clear_label = Label::new(Some("Clear all"));
+    clear_label.add_css_class("sm-clear-label");
+    clear_row.append(&clear_label);
+    let trash = Image::from_icon_name("user-trash-symbolic");
+    trash.set_pixel_size(13);
+    trash.add_css_class("qs-ic-muted");
+    clear_row.append(&trash);
+    clear_btn.set_child(Some(&clear_row));
+    recent_head.append(&clear_btn);
+    home.append(&recent_head);
+
+    let recent = GtkBox::new(Orientation::Vertical, 3);
+    recent.set_margin_top(8);
+    home.append(&recent);
+
+    let qa_title = Label::new(Some("Quick Access"));
+    qa_title.add_css_class("sm-h");
+    qa_title.set_halign(gtk4::Align::Start);
+    qa_title.set_margin_top(18);
+    home.append(&qa_title);
+    let qa_grid = GtkBox::new(Orientation::Vertical, 8);
+    qa_grid.set_margin_top(10);
+    home.append(&qa_grid);
+
+    // Results page: the fuzzy app search.
     let results = GtkBox::new(Orientation::Vertical, 0);
     let results_scroll = ScrolledWindow::new();
     results_scroll.add_css_class("qs-scroll");
     results_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     results_scroll.set_child(Some(&results));
+
+    let stack = Stack::new();
+    stack.set_transition_type(StackTransitionType::Crossfade);
+    stack.set_transition_duration(120);
+    stack.set_vexpand(true);
+    stack.set_margin_top(2);
+    stack.add_named(&home, Some("home"));
     stack.add_named(&results_scroll, Some("results"));
 
-    let toggle = Button::new();
-    toggle.add_css_class("sm-row");
-    toggle.set_focusable(false);
-    toggle.set_size_request(-1, 40);
-    let toggle_row = GtkBox::new(Orientation::Horizontal, 10);
-    toggle_row.set_margin_start(10);
-    toggle_row.set_margin_end(10);
-    let grid_img = Image::from_icon_name("view-app-grid-symbolic");
-    grid_img.set_pixel_size(18);
-    grid_img.add_css_class("qs-ic-muted");
-    toggle_row.append(&grid_img);
-    let toggle_label = Label::new(Some("All apps"));
-    toggle_label.add_css_class("sm-allapps-label");
-    toggle_row.append(&toggle_label);
-    let toggle_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    toggle_spacer.set_hexpand(true);
-    toggle_row.append(&toggle_spacer);
-    let toggle_icon = Image::from_icon_name("go-next-symbolic");
-    toggle_icon.set_pixel_size(16);
-    toggle_icon.add_css_class("qs-ic-muted");
-    toggle_row.append(&toggle_icon);
-    toggle.set_child(Some(&toggle_row));
+    let center = GtkBox::new(Orientation::Vertical, 0);
+    center.set_hexpand(true);
+    center.set_margin_start(26);
+    center.set_margin_end(22);
+    center.set_margin_top(22);
+    center.set_margin_bottom(22);
+    center.append(&pill);
+    center.append(&stack);
 
-    let search = Entry::new();
-    search.add_css_class("sm-search");
-    search.set_placeholder_text(Some("Search apps"));
-    search.set_margin_top(10);
+    // ---------- body: picture panel ----------
+    let wp_picture = cover_picture::CoverPicture::new();
+    let shade = GtkBox::new(Orientation::Vertical, 0);
+    shade.add_css_class("sm-shade");
+    let greet_box = GtkBox::new(Orientation::Vertical, 2);
+    greet_box.set_valign(gtk4::Align::End);
+    greet_box.set_margin_start(18);
+    greet_box.set_margin_end(18);
+    greet_box.set_margin_bottom(18);
+    let greet = Label::new(None);
+    greet.add_css_class("sm-greet");
+    greet.set_halign(gtk4::Align::Start);
+    greet_box.append(&greet);
+    let greet_date = Label::new(None);
+    greet_date.add_css_class("sm-greetdate");
+    greet_date.set_halign(gtk4::Align::Start);
+    greet_box.append(&greet_date);
+    let greet_clock = Label::new(None);
+    greet_clock.add_css_class("sm-greetclock");
+    greet_clock.set_halign(gtk4::Align::Start);
+    greet_box.append(&greet_clock);
+    let overlay = Overlay::new();
+    overlay.set_child(Some(&wp_picture));
+    overlay.add_overlay(&shade);
+    overlay.add_overlay(&greet_box);
+    overlay.set_size_request(292, -1);
+    let wp_panel = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&overlay, 20.0);
+    wp_panel.set_margin_top(16);
+    wp_panel.set_margin_bottom(16);
+    wp_panel.set_margin_end(16);
 
-    let leftcol = GtkBox::new(Orientation::Vertical, 0);
-    leftcol.set_hexpand(true);
-    leftcol.set_margin_start(16);
-    leftcol.set_margin_top(16);
-    leftcol.set_margin_bottom(16);
-    leftcol.append(&stack);
-    leftcol.append(&toggle);
-    leftcol.append(&search);
-
-    // ---------- right card ----------
-    let card = GtkBox::new(Orientation::Vertical, 0);
-    card.add_css_class("sm-card");
-    card.set_size_request(204, -1);
-    card.set_margin_end(16);
-    card.set_margin_top(16);
-    card.set_margin_bottom(16);
-    card.set_margin_start(14);
-
-    let userhead = GtkBox::new(Orientation::Horizontal, 10);
-    userhead.set_margin_start(10);
-    userhead.set_margin_end(10);
-    userhead.set_margin_top(12);
-    userhead.set_margin_bottom(10);
-    let (real_name, initials, face) = user_identity();
-    if let Some(texture) = face.and_then(|p| round_face_texture(&p, 68)) {
-        let avatar = Image::from_paintable(Some(&texture));
-        avatar.set_pixel_size(34);
-        avatar.set_valign(gtk4::Align::Center);
-        userhead.append(&avatar);
-    } else {
-        // The avatar is a single label carrying both classes: a
-        // box wrapper would inherit the label's expand flags and
-        // stretch.
-        let avatar = Label::new(Some(&initials));
-        avatar.add_css_class("sm-avatar");
-        avatar.add_css_class("sm-avatar-label");
-        avatar.set_size_request(34, 34);
-        avatar.set_valign(gtk4::Align::Center);
-        userhead.append(&avatar);
-    }
-    let username = Label::new(Some(&real_name));
-    username.add_css_class("sm-username");
-    username.set_valign(gtk4::Align::Center);
-    userhead.append(&username);
-    card.append(&userhead);
+    let body = GtkBox::new(Orientation::Horizontal, 0);
+    body.set_hexpand(true);
+    body.append(&center);
+    body.append(&wp_panel);
 
     // ---------- panel ----------
     let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("sm-panel");
-    panel.set_size_request(540, 520);
-    panel.append(&leftcol);
-    panel.append(&card);
+    panel.set_size_request(1024, 648);
+    panel.append(&rail);
+    panel.append(&body);
 
-    let clip = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 28.0);
+    let clip = crate::cc::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 32.0);
     clip.set_margin_bottom(10);
-    // Centred over the bar's middle, where the start button
-    // now lives; it used to hug the left end with it.
     clip.set_halign(gtk4::Align::Center);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
@@ -498,74 +810,62 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         window: window.clone(),
         state: state.clone(),
         stack,
-        frequent,
+        recent,
         results,
         results_now: RefCell::new(Vec::new()),
-        toggle: toggle.clone(),
-        toggle_label,
-        toggle_icon,
         search: search.clone(),
-        page: RefCell::new("main"),
+        greet,
+        greet_date,
+        greet_clock,
+        wp_picture,
+        wp_panel,
     });
 
-    // The full alphabetical list is built once; the app set does
-    // not change while the shell runs.
+    // Quick Access rows, two to a line: the XDG user dirs.
     {
-        let mut apps = shown_apps(state);
-        apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        for entry in &apps {
-            all_box.append(&app_row(&ui, entry));
+        let places: Vec<(&str, &str, PathBuf)> = vec![
+            ("user-home-symbolic", "Home", glib::home_dir()),
+            (
+                "folder-documents-symbolic",
+                "Documents",
+                special_dir(glib::UserDirectory::Documents, "Documents"),
+            ),
+            (
+                "folder-download-symbolic",
+                "Downloads",
+                special_dir(glib::UserDirectory::Downloads, "Downloads"),
+            ),
+            (
+                "folder-pictures-symbolic",
+                "Pictures",
+                special_dir(glib::UserDirectory::Pictures, "Pictures"),
+            ),
+            (
+                "folder-music-symbolic",
+                "Music",
+                special_dir(glib::UserDirectory::Music, "Music"),
+            ),
+            (
+                "folder-videos-symbolic",
+                "Videos",
+                special_dir(glib::UserDirectory::Videos, "Videos"),
+            ),
+        ];
+        for pair in places.chunks(2) {
+            let line = GtkBox::new(Orientation::Horizontal, 8);
+            for (icon, label, path) in pair {
+                line.append(&qa_row(&ui, icon, label, path.clone()));
+            }
+            qa_grid.append(&line);
         }
     }
-
-    // Places: the XDG user dirs, opened in the file manager.
-    let places: Vec<(&str, Rc<dyn Fn()>)> = vec![
-        ("Home", Rc::new(move || open_path(glib::home_dir())) as Rc<dyn Fn()>),
-        (
-            "Documents",
-            Rc::new(move || open_path(special_dir(glib::UserDirectory::Documents, "Documents"))),
-        ),
-        (
-            "Downloads",
-            Rc::new(move || open_path(special_dir(glib::UserDirectory::Downloads, "Downloads"))),
-        ),
-        (
-            "Pictures",
-            Rc::new(move || open_path(special_dir(glib::UserDirectory::Pictures, "Pictures"))),
-        ),
-        (
-            "Music",
-            Rc::new(move || open_path(special_dir(glib::UserDirectory::Music, "Music"))),
-        ),
-        (
-            "Videos",
-            Rc::new(move || open_path(special_dir(glib::UserDirectory::Videos, "Videos"))),
-        ),
-        (
-            "Settings",
-            Rc::new(move || {
-                let _ = Command::new("gnome-control-center").spawn();
-            }) as Rc<dyn Fn()>,
-        ),
-    ];
-    for (label, action) in places {
-        card.append(&place_row(&ui, label, action));
-    }
-    // Absorb the card's leftover height at the bottom, so the
-    // user head and the place rows keep their natural sizes.
-    let card_spacer = GtkBox::new(Orientation::Vertical, 0);
-    card_spacer.set_vexpand(true);
-    card.append(&card_spacer);
 
     // ---------- behaviour ----------
     {
         let ui2 = ui.clone();
-        toggle.connect_clicked(move |_| {
-            if *ui2.page.borrow() == "all" {
-                show_page(&ui2, "main");
-            } else {
-                show_page(&ui2, "all");
-            }
+        clear_btn.connect_clicked(move |_| {
+            let _ = RecentManager::default().purge_items();
+            rebuild_recent(&ui2);
         });
     }
     {
@@ -573,12 +873,10 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         search.connect_changed(move |entry| {
             let text = entry.text().to_string();
             if text.trim().is_empty() {
-                if *ui2.page.borrow() == "results" {
-                    show_page(&ui2, "main");
-                }
+                ui2.stack.set_visible_child_name("home");
             } else {
                 rebuild_results(&ui2, &text);
-                show_page(&ui2, "results");
+                ui2.stack.set_visible_child_name("results");
             }
         });
     }
@@ -596,7 +894,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
-                if *ui2.page.borrow() == "results" {
+                if !ui2.search.text().is_empty() {
                     ui2.search.set_text("");
                 } else {
                     ui2.window.set_visible(false);
@@ -607,12 +905,25 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         });
         window.add_controller(keys);
     }
+    {
+        // The greeting clock stays honest while the menu sits
+        // open across a minute change.
+        let ui2 = ui.clone();
+        glib::timeout_add_seconds_local(20, move || {
+            if ui2.window.is_visible() {
+                update_greeting(&ui2);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     let refresh_ui = ui.clone();
     let refresh = Rc::new(move || {
-        rebuild_frequent(&refresh_ui);
+        rebuild_recent(&refresh_ui);
         refresh_ui.search.set_text("");
-        show_page(&refresh_ui, "main");
+        refresh_ui.stack.set_visible_child_name("home");
+        update_greeting(&refresh_ui);
+        update_wallpaper(&refresh_ui);
         let entry = refresh_ui.search.clone();
         glib::idle_add_local_once(move || {
             entry.grab_focus();

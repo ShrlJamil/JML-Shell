@@ -169,7 +169,7 @@ pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
 /// The start button's icon: the user's own JMLSHELL mark
 /// (white tiles, accent star), rendered from the shipped SVG
 /// at 4x so it stays crisp at button size.
-fn start_icon_texture() -> Option<gdk::Texture> {
+pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
     let bytes: &[u8] = include_bytes!("../assets/start-icon.svg");
     let stream =
         gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_static(bytes));
