@@ -69,7 +69,7 @@ window.cc-window { background: transparent; }
 .ws-name { font-size: 11px; font-weight: 700; color: #f2f2f2; }
 .win-title-sm { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
-.batt-pct { font-size: 13.5px; font-weight: 800; color: #f2f4f5; }
+.batt-pct { font-size: 13.5px; font-weight: 600; color: #f2f4f5; }
 .batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
