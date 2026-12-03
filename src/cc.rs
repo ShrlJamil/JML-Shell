@@ -2372,6 +2372,229 @@ fn notif_remove(store: &NotifStore, id: u32) -> bool {
     list.len() != before
 }
 
+// ---------- Notification banners ----------
+
+/// The transient banner stack: cards in a small layer window
+/// above the bar's right end, announcing notifications as they
+/// arrive. Banners are a view on the store, not the store
+/// itself: a banner timing out hides only its card, while
+/// dismissing from a banner closes the notification for real.
+/// Focus (DND) mode suppresses banners entirely; the
+/// notifications still land in the panel's history.
+struct Banners {
+    window: ApplicationWindow,
+    list: GtkBox,
+    cards: RefCell<std::collections::HashMap<u32, gtk4::Widget>>,
+    order: RefCell<Vec<u32>>,
+    store: NotifStore,
+    conn: NotifConn,
+    changed: Rc<dyn Fn()>,
+}
+
+impl Banners {
+    fn announce(self: &Rc<Self>, n: &Notif, timeout_ms: u64) {
+        if load_dnd() {
+            return;
+        }
+        self.hide(n.id);
+        let card = self.build_card(n);
+        self.list.append(&card);
+        self.cards
+            .borrow_mut()
+            .insert(n.id, card.upcast::<gtk4::Widget>());
+        self.order.borrow_mut().push(n.id);
+        while self.order.borrow().len() > 4 {
+            let oldest = self.order.borrow()[0];
+            self.hide(oldest);
+        }
+        self.window.set_visible(true);
+        let me = self.clone();
+        let id = n.id;
+        glib::timeout_add_local_once(
+            std::time::Duration::from_millis(timeout_ms),
+            move || me.hide(id),
+        );
+    }
+
+    fn hide(&self, id: u32) {
+        if let Some(w) = self.cards.borrow_mut().remove(&id) {
+            self.list.remove(&w);
+        }
+        self.order.borrow_mut().retain(|x| *x != id);
+        if self.cards.borrow().is_empty() {
+            self.window.set_visible(false);
+        }
+    }
+
+    fn hide_all(&self) {
+        for id in self.order.borrow().clone() {
+            self.hide(id);
+        }
+    }
+
+    fn dismiss(&self, id: u32) {
+        if notif_remove(&self.store, id) {
+            emit_notif_closed(&self.conn, id, 2);
+        }
+        self.hide(id);
+        (self.changed)();
+    }
+
+    fn build_card(self: &Rc<Self>, n: &Notif) -> GtkBox {
+        let theme = gtk4::IconTheme::for_display(
+            &gtk4::gdk::Display::default().expect("display available"),
+        );
+        let card = GtkBox::new(Orientation::Horizontal, 0);
+        card.add_css_class("qs-notif");
+        let disc = gtk4::CenterBox::new();
+        disc.add_css_class("qs-circle");
+        disc.set_size_request(40, 40);
+        disc.set_margin_start(12);
+        disc.set_margin_top(12);
+        disc.set_margin_bottom(12);
+        disc.set_valign(gtk4::Align::Start);
+        let icon_widget: gtk4::Widget = if n.app_icon.starts_with('/')
+            || n.app_icon.starts_with("file://")
+        {
+            let path = n.app_icon.strip_prefix("file://").unwrap_or(&n.app_icon);
+            let img = Image::from_file(path);
+            img.set_pixel_size(20);
+            img.upcast()
+        } else if !n.app_icon.is_empty() && theme.has_icon(&n.app_icon) {
+            let img = Image::from_icon_name(&n.app_icon);
+            img.set_pixel_size(20);
+            img.upcast()
+        } else {
+            let letter = n
+                .app_name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            let label = Label::new(Some(&letter));
+            label.add_css_class("qs-ctitle");
+            label.upcast()
+        };
+        disc.set_center_widget(Some(&icon_widget));
+        card.append(&disc);
+
+        let middle = GtkBox::new(Orientation::Vertical, 0);
+        middle.set_hexpand(true);
+        middle.set_margin_start(10);
+        middle.set_margin_top(10);
+        middle.set_margin_bottom(10);
+        let app_label = Label::new(Some(&n.app_name));
+        app_label.add_css_class("qs-csub");
+        app_label.set_halign(gtk4::Align::Start);
+        app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        middle.append(&app_label);
+        let summary = Label::new(Some(&n.summary));
+        summary.add_css_class("qs-ctitle");
+        summary.set_halign(gtk4::Align::Start);
+        summary.set_wrap(true);
+        summary.set_lines(2);
+        summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        middle.append(&summary);
+        if !n.body.is_empty() {
+            let body = Label::new(Some(&n.body));
+            body.add_css_class("qs-hsub");
+            body.set_halign(gtk4::Align::Start);
+            body.set_wrap(true);
+            body.set_lines(2);
+            body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            middle.append(&body);
+        }
+        let named: Vec<(String, String)> = n
+            .actions
+            .iter()
+            .filter(|(key, _)| key != "default")
+            .cloned()
+            .collect();
+        if !named.is_empty() {
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.set_margin_top(6);
+            for (key, label) in named {
+                let btn = Button::with_label(&label);
+                btn.add_css_class("qs-smallbtn");
+                btn.set_focusable(false);
+                let me = self.clone();
+                let conn = self.conn.clone();
+                let id = n.id;
+                btn.connect_clicked(move |_| {
+                    emit_action_invoked(&conn, id, &key);
+                    me.dismiss(id);
+                });
+                row.append(&btn);
+            }
+            middle.append(&row);
+        }
+        if n.actions.iter().any(|(key, _)| key == "default") {
+            let me = self.clone();
+            let conn = self.conn.clone();
+            let id = n.id;
+            clickable(&middle, move || {
+                emit_action_invoked(&conn, id, "default");
+                me.dismiss(id);
+            });
+        }
+        card.append(&middle);
+
+        let close_btn = Button::new();
+        close_btn.add_css_class("qs-menubtn");
+        close_btn.set_size_request(28, 28);
+        close_btn.set_margin_top(8);
+        close_btn.set_margin_end(8);
+        close_btn.set_valign(gtk4::Align::Start);
+        close_btn.set_focusable(false);
+        let x_label = Label::new(Some("\u{00d7}"));
+        x_label.add_css_class("qs-x");
+        close_btn.set_child(Some(&x_label));
+        let me = self.clone();
+        let id = n.id;
+        close_btn.connect_clicked(move |_| me.dismiss(id));
+        card.append(&close_btn);
+        card
+    }
+}
+
+fn build_banners(
+    app: &Application,
+    store: &NotifStore,
+    conn: &NotifConn,
+    changed: &Rc<dyn Fn()>,
+) -> Rc<Banners> {
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("JML Shell \u{2014} Notifications")
+        .build();
+    window.add_css_class("cc-window");
+    window.init_layer_shell();
+    crate::pin_to_primary(&window);
+    window.set_namespace(Some("jml-shell-banners"));
+    window.set_layer(Layer::Overlay);
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Bottom, true);
+    window.set_anchor(Edge::Top, false);
+    window.set_anchor(Edge::Left, false);
+    window.set_margin(Edge::Right, 12);
+    window.set_margin(Edge::Bottom, 10);
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+    let list = GtkBox::new(Orientation::Vertical, 8);
+    list.set_size_request(368, -1);
+    window.set_child(Some(&list));
+    window.set_visible(false);
+    Rc::new(Banners {
+        window,
+        list,
+        cards: RefCell::new(std::collections::HashMap::new()),
+        order: RefCell::new(Vec::new()),
+        store: store.clone(),
+        conn: conn.clone(),
+        changed: changed.clone(),
+    })
+}
+
 fn rel_time(at: std::time::SystemTime) -> String {
     let secs = at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
     if secs < 60 {
@@ -2389,7 +2612,13 @@ fn rel_time(at: std::time::SystemTime) -> String {
 /// is shared with the panel (close buttons emit signals on it).
 /// Fills `conn_out` once the name is ours; a no-op if another
 /// daemon already holds the name.
-fn start_notification_server(store: NotifStore, changed: Rc<dyn Fn()>, conn_out: NotifConn) {
+fn start_notification_server(
+    store: NotifStore,
+    changed: Rc<dyn Fn()>,
+    conn_out: NotifConn,
+    on_notify: Rc<dyn Fn(u32, u64)>,
+    on_closed: Rc<dyn Fn(u32)>,
+) {
     use gtk4::gio;
     use gtk4::glib;
     let connection = match gio::bus_get_sync(
@@ -2523,15 +2752,25 @@ fn start_notification_server(store: NotifStore, changed: Rc<dyn Fn()>, conn_out:
                         }
                     }
                     changed();
+                    on_notify(
+                        id,
+                        if expire_timeout > 0 {
+                            expire_timeout as u64
+                        } else {
+                            5000
+                        },
+                    );
                     if expire_timeout > 0 {
                         let store_t = store.clone();
                         let changed_t = changed.clone();
                         let conn_t = conn_slot.clone();
+                        let on_closed_t = on_closed.clone();
                         glib::timeout_add_local_once(
                             std::time::Duration::from_millis(expire_timeout as u64),
                             move || {
                                 if notif_remove(&store_t, id) {
                                     emit_notif_closed(&conn_t, id, 1);
+                                    on_closed_t(id);
                                     changed_t();
                                 }
                             },
@@ -2549,6 +2788,7 @@ fn start_notification_server(store: NotifStore, changed: Rc<dyn Fn()>, conn_out:
                     };
                     if notif_remove(&store, id) {
                         emit_notif_closed(&conn_slot, id, 3);
+                        on_closed(id);
                         changed();
                         invocation.return_value(None);
                     } else {
@@ -2833,6 +3073,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             }
         })
     };
+    let banners = build_banners(app, &notif_store, &notif_conn, &notif_changed);
     let render_notifs: Rc<dyn Fn()> = {
         let list = notif_list.clone();
         let count = notif_count.clone();
@@ -2841,6 +3082,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let store = notif_store.clone();
         let conn = notif_conn.clone();
         let changed = notif_changed.clone();
+        let banners = banners.clone();
         Rc::new(move || {
             while let Some(child) = list.first_child() {
                 list.remove(&child);
@@ -2949,6 +3191,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                         let store_c = store.clone();
                         let conn_c = conn.clone();
                         let changed_c = changed.clone();
+                        let banners_c = banners.clone();
                         let id = n.id;
                         let key_c = key.clone();
                         btn.connect_clicked(move |_| {
@@ -2956,6 +3199,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                             if notif_remove(&store_c, id) {
                                 emit_notif_closed(&conn_c, id, 2);
                             }
+                            banners_c.hide(id);
                             changed_c();
                         });
                         row.append(&btn);
@@ -2966,12 +3210,14 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     let store_c = store.clone();
                     let conn_c = conn.clone();
                     let changed_c = changed.clone();
+                    let banners_c = banners.clone();
                     let id = n.id;
                     clickable(&texts, move || {
                         emit_action_invoked(&conn_c, id, "default");
                         if notif_remove(&store_c, id) {
                             emit_notif_closed(&conn_c, id, 2);
                         }
+                        banners_c.hide(id);
                         changed_c();
                     });
                 }
@@ -2995,11 +3241,13 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     let store_c = store.clone();
                     let conn_c = conn.clone();
                     let changed_c = changed.clone();
+                    let banners_c = banners.clone();
                     let id = n.id;
                     close_btn.connect_clicked(move |_| {
                         if notif_remove(&store_c, id) {
                             emit_notif_closed(&conn_c, id, 2);
                         }
+                        banners_c.hide(id);
                         changed_c();
                     });
                 }
@@ -3012,12 +3260,14 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let store_c = notif_store.clone();
         let conn_c = notif_conn.clone();
         let changed_c = notif_changed.clone();
+        let banners_c = banners.clone();
         clear_btn.connect_clicked(move |_| {
             let ids: Vec<u32> = store_c.borrow().iter().map(|n| n.id).collect();
             store_c.borrow_mut().clear();
             for id in ids {
                 emit_notif_closed(&conn_c, id, 2);
             }
+            banners_c.hide_all();
             changed_c();
         });
     }
@@ -3025,6 +3275,20 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         notif_store.clone(),
         notif_changed.clone(),
         notif_conn.clone(),
+        {
+            let banners = banners.clone();
+            let store = notif_store.clone();
+            Rc::new(move |id: u32, timeout_ms: u64| {
+                let found = store.borrow().iter().find(|n| n.id == id).cloned();
+                if let Some(n) = found {
+                    banners.announce(&n, timeout_ms);
+                }
+            })
+        },
+        {
+            let banners = banners.clone();
+            Rc::new(move |id: u32| banners.hide(id))
+        },
     );
     notif_changed();
 
