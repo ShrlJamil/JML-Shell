@@ -53,7 +53,7 @@ use std::rc::Rc;
 
 const APP_ID: &str = "dev.sahruljamil.JMLShell";
 const BAR_HEIGHT: i32 = 48;
-const ICON_SIZE: i32 = 30;
+const ICON_SIZE: i32 = 32;
 /// The shell's light foreground; app icons and the bundled glyphs are
 /// both tinted with it so the bar reads as one colour family.
 const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
@@ -70,7 +70,7 @@ window.cc-window { background: transparent; }
 .win-title-sm { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
-.flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
+.flat-btn.start-btn { padding: 6px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
 .flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
@@ -241,7 +241,7 @@ fn build_bar(app: &Application) {
     } else {
         menu_icon.set_icon_name(Some("view-app-grid-symbolic"));
     }
-    menu_icon.set_pixel_size(24);
+    menu_icon.set_pixel_size(28);
     menu_button.set_child(Some(&menu_icon));
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
@@ -1218,7 +1218,7 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox) {
         }
         dot.set_halign(gtk4::Align::Center);
 
-        let content = GtkBox::new(Orientation::Vertical, 2);
+        let content = GtkBox::new(Orientation::Vertical, 0);
         content.append(&image);
         content.append(&dot);
 
