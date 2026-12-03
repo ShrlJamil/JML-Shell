@@ -602,6 +602,11 @@ pub fn build() -> GtkBox {
     emblem.add_css_class("set-mode-emblem");
     emblem.set_size_request(32, 32);
     emblem.set_valign(gtk4::Align::Center);
+    // Pinned non-expanding: a child's expand flag would
+    // otherwise propagate up and stretch the emblem
+    // into a wide pill.
+    emblem.set_hexpand(false);
+    emblem.set_vexpand(false);
     let emblem_img = Image::from_icon_name("weather-clear-night");
     emblem_img.set_pixel_size(16);
     emblem_img.add_css_class("set-nav-icon");
@@ -611,6 +616,7 @@ pub fn build() -> GtkBox {
     // packs it at its natural 16 px on the left and the
     // glyph hugs the emblem's edge instead of centring.
     emblem_img.set_hexpand(true);
+    emblem_img.set_vexpand(true);
     emblem.append(&emblem_img);
     mode_in.append(&emblem);
     let mode_title = section_label("Theme Mode");
