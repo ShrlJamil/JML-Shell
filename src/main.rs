@@ -1063,11 +1063,6 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
         button.add_css_class("task-button");
         button.set_child(Some(&content));
         button.set_focusable(false);
-        if !running {
-            button.set_opacity(0.55);
-        } else if !is_active {
-            button.set_opacity(0.85);
-        }
         let tooltip = match (entry.as_ref(), windows.first()) {
             (_, Some(window)) => window.title.clone(),
             (Some(app), None) => app.name.clone(),
