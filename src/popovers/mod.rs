@@ -38,7 +38,8 @@ struct BatteryUi {
     time_value: Label,
     power_value: Label,
     health_value: Label,
-    cycles_value: Label,
+    maxcap_value: Label,
+    design_value: Label,
 }
 
 struct ClockUi {
@@ -158,7 +159,6 @@ struct BatteryInfo {
     energy_full: f64,
     energy_full_design: f64,
     power_now: f64,
-    cycles: Option<i32>,
 }
 
 fn read_battery_info() -> Option<BatteryInfo> {
@@ -180,10 +180,6 @@ fn read_battery_info() -> Option<BatteryInfo> {
         energy_full: num("energy_full").unwrap_or(0.0) / 1e6,
         energy_full_design: num("energy_full_design").unwrap_or(0.0) / 1e6,
         power_now: num("power_now").unwrap_or(0.0) / 1e6,
-        // Firmware reports -1 for an unknown count.
-        cycles: read("cycle_count")
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .filter(|c| *c >= 0),
     })
 }
 
@@ -238,8 +234,10 @@ fn build_battery(card: &GtkBox) -> Rc<BatteryUi> {
     inner.append(&power_row);
     let (health_row, _, health_value) = detail_row("Battery health");
     inner.append(&health_row);
-    let (cycles_row, _, cycles_value) = detail_row("Cycle count");
-    inner.append(&cycles_row);
+    let (maxcap_row, _, maxcap_value) = detail_row("Max capacity");
+    inner.append(&maxcap_row);
+    let (design_row, _, design_value) = detail_row("Design capacity");
+    inner.append(&design_row);
     card.append(&inner);
     Rc::new(BatteryUi {
         pct,
@@ -249,7 +247,8 @@ fn build_battery(card: &GtkBox) -> Rc<BatteryUi> {
         time_value,
         power_value,
         health_value,
-        cycles_value,
+        maxcap_value,
+        design_value,
     })
 }
 
@@ -292,11 +291,18 @@ fn refresh_battery(ui: &BatteryUi) {
         "—".to_string()
     };
     ui.health_value.set_text(&health_text);
-    let cycles_text = info
-        .cycles
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "—".to_string());
-    ui.cycles_value.set_text(&cycles_text);
+    let maxcap_text = if info.energy_full > 0.0 {
+        format!("{:.1} Wh", info.energy_full)
+    } else {
+        "—".to_string()
+    };
+    ui.maxcap_value.set_text(&maxcap_text);
+    let design_text = if info.energy_full_design > 0.0 {
+        format!("{:.1} Wh", info.energy_full_design)
+    } else {
+        "—".to_string()
+    };
+    ui.design_value.set_text(&design_text);
 }
 
 pub fn toggle_battery(app: &Application) {

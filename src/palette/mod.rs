@@ -238,6 +238,7 @@ pub(crate) fn current_theme() -> Theme {
 }
 
 fn notify_theme_changed() {
+    crate::refresh_bar_theme();
     crate::control_center::refresh_theme();
     crate::settings::reload_theme();
 }

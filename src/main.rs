@@ -64,50 +64,40 @@ const ICON_SIZE: i32 = 30;
 const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
-window.bar-window { background-color: #1d1f23; }
 popover.task-menu { background: transparent; box-shadow: none; }
-popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
+popover.task-menu > contents { border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
-.clock-time { font-size: 12.5px; font-weight: 600; color: #f2f2f2; }
-.ws-name { font-size: 11px; font-weight: 700; color: #f2f2f2; }
-.win-title-sm { font-size: 10.5px; color: rgba(242,242,242,0.65); }
-.clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
-.batt-pct { font-size: 13.5px; font-weight: 600; color: #f2f4f5; }
+.clock-time { font-size: 12.5px; font-weight: 600; }
+.ws-name { font-size: 11px; font-weight: 700; }
+.win-title-sm { font-size: 10.5px; }
+.clock-date { font-size: 10.5px; }
+.batt-pct { font-size: 13.5px; font-weight: 600; }
 .batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
-.flat-btn:hover { background: rgba(255,255,255,0.12); }
 .side-chip { background: transparent; border-radius: 10px; }
 .clock-btn { padding: 2px 10px; }
-.flat-btn:active { background: rgba(255,255,255,0.18); }
-.flat-btn.cc-open { background: rgba(110,150,210,0.40); }
-.flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
 .cluster-btn { padding: 5px 10px; }
 .task-button { background: transparent; border: none; box-shadow: none; outline: none; padding: 3px 7px 1px 7px; border-radius: 10px; }
-.task-button:hover { background: rgba(255,255,255,0.10); }
 .dot { border-radius: 999px; background: transparent; }
-.dot-run { background: rgba(255,255,255,0.40); }
-.dot-focus { background: #f2f2f2; }
 .cc-panel { background-color: #26282c; border-radius: 18px; padding: 16px; }
 .cc-title { font-size: 15px; font-weight: bold; }
 .cc-tile { background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 12px; padding: 10px 6px; }
 .cc-tile:checked { background: rgba(110,150,210,0.45); }
 .cc-tile-label { font-size: 12px; }
 .cc-slider-label { font-size: 12px; }
-.osd-card { background-color: #1d1f23; border-radius: 14px; padding: 12px 16px; }
-.tray-card { background-color: #1d1f23; border-radius: 16px; padding: 8px; }
+.osd-card { border-radius: 14px; padding: 12px 16px; }
+.tray-card { border-radius: 16px; padding: 8px; }
 .tray-icon-btn { padding: 0; border-radius: 10px; }
-.tray-icon-btn:hover { background-color: rgba(255,255,255,0.08); }
 .tray-menu-row { padding: 6px 10px; border-radius: 8px; }
-.tray-menu-row:hover { background-color: rgba(255,255,255,0.08); }
-.tray-menu-row label { color: #f2f2f2; font-size: 13px; }
-.tray-menu-sep { background-color: rgba(255,255,255,0.12); min-height: 1px; margin: 4px 6px; }
-.osd-label { color: #f2f2f2; font-size: 12px; }
+.tray-menu-row label { font-size: 13px; }
+.tray-menu-sep { min-height: 1px; margin: 4px 6px; }
+.osd-label { font-size: 12px; }
 levelbar.osd-level trough { min-height: 6px; border-radius: 3px; }
-levelbar.osd-level block.filled { background-color: #f2f2f2; border-radius: 3px; border: none; }
-levelbar.osd-level block.empty { background-color: rgba(255,255,255,0.18); border-radius: 3px; border: none; }
+levelbar.osd-level block.filled { border-radius: 3px; border: none; }
+levelbar.osd-level block.empty { border-radius: 3px; border: none; }
 ";
 
 fn main() {
@@ -233,9 +223,85 @@ pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
+thread_local! {
+    static BAR_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
+}
+
+/// The bar family's colours, generated from the current
+/// theme so the bar follows the wallpaper like the
+/// panels do: the bar itself wears the panels' own
+/// background colour (the Control Center's and the
+/// start menu's), its floating cards the same, the
+/// task menu one step up, and every foreground and
+/// hover overlay derives from the theme's text colour
+/// (near-white in dark mode, near-black in light) with
+/// the accent for the open Control Center pill.
+/// Reloaded by refresh_bar_theme whenever the palette
+/// regenerates.
+fn bar_css(t: &crate::theme::Theme) -> String {
+    let rgba = |c: crate::theme::Rgb, a: f32| format!("rgba({},{},{},{a})", c.0, c.1, c.2);
+    format!(
+        "
+window.bar-window {{ background-color: {bar_bg}; }}
+popover.task-menu > contents {{ background-color: {bar_surface}; }}
+.osd-card {{ background-color: {bar_bg}; }}
+.tray-card {{ background-color: {bar_bg}; }}
+.clock-time {{ color: {text}; }}
+.ws-name {{ color: {text}; }}
+.batt-pct {{ color: {text}; }}
+.win-title-sm {{ color: {muted}; }}
+.clock-date {{ color: {muted}; }}
+.tray-menu-row label {{ color: {text}; }}
+.osd-label {{ color: {text}; }}
+.flat-btn:hover {{ background: {hover}; }}
+.flat-btn:active {{ background: {pressed}; }}
+.task-button:hover {{ background: {task_hover}; }}
+.tray-icon-btn:hover {{ background-color: {soft}; }}
+.tray-menu-row:hover {{ background-color: {soft}; }}
+.tray-menu-sep {{ background-color: {sep}; }}
+.dot-run {{ background: {run}; }}
+.dot-focus {{ background: {text}; }}
+.flat-btn.cc-open {{ background: {open}; }}
+.flat-btn.cc-open:hover {{ background: {open_hover}; }}
+levelbar.osd-level block.filled {{ background-color: {text}; }}
+levelbar.osd-level block.empty {{ background-color: {empty}; }}
+",
+        bar_bg = t.panel_bg.css(),
+        bar_surface = t.panel_surface.css(),
+        text = t.text.css(),
+        muted = t.text_muted.css(),
+        hover = rgba(t.text, 0.12),
+        pressed = rgba(t.text, 0.18),
+        task_hover = rgba(t.text, 0.10),
+        soft = rgba(t.text, 0.08),
+        sep = rgba(t.text, 0.12),
+        run = rgba(t.text, 0.40),
+        open = rgba(t.active, 0.40),
+        open_hover = rgba(t.active, 0.50),
+        empty = rgba(t.text, 0.18),
+    )
+}
+
+/// Repaint the bar family with the theme the palette
+/// generator just produced; the palette module calls
+/// this on every regeneration.
+pub(crate) fn refresh_bar_theme() {
+    BAR_PROVIDER.with(|slot| {
+        if let Some(provider) = slot.borrow().as_ref() {
+            let css = format!("{}\n{}", bar_css(&crate::theme::load_theme()), SHELL_CSS);
+            provider.load_from_data(&css);
+        }
+    });
+}
+
 fn build_bar(app: &Application) {
     let provider = CssProvider::new();
-    provider.load_from_data(SHELL_CSS);
+    provider.load_from_data(&format!(
+        "{}\n{}",
+        bar_css(&crate::theme::load_theme()),
+        SHELL_CSS
+    ));
+    BAR_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider.clone()));
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
