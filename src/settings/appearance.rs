@@ -40,11 +40,80 @@ fn thumb_path(src: &Path) -> PathBuf {
     cache.join(format!("{stem}-{stamp}.png"))
 }
 
-fn build_wallpaper_grid(holder: &GtkBox) {
+/// The wallpaper grid's shared state: the loaded items
+/// and the column count the current width calls for.
+struct GridState {
+    items: Vec<(String, PathBuf, PathBuf)>,
+    cols: i32,
+}
+
+/// How many wallpaper columns fit a holder of this width.
+/// Cards keep a sane minimum and stretch to fill their
+/// column, so the grid fills the body at any window width
+/// instead of stranding the content.
+fn grid_cols_for_width(width: i32) -> i32 {
+    (width / 186).clamp(2, 5)
+}
+
+fn build_grid(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
     while let Some(child) = holder.first_child() {
         holder.remove(&child);
     }
+    let (items, cols) = {
+        let st = state.borrow();
+        (st.items.clone(), st.cols)
+    };
+    if items.is_empty() {
+        let empty = Label::new(Some("No wallpapers in ~/Pictures/Wallpapers"));
+        empty.add_css_class("set-row-label");
+        empty.set_halign(gtk4::Align::Start);
+        holder.append(&empty);
+        return;
+    }
     let active = crate::start_menu::wallpaper_path();
+    let grid = Grid::new();
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(10);
+    grid.set_row_spacing(10);
+    let buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
+    for (i, (name, path, thumb)) in items.into_iter().enumerate() {
+        let pic = CoverPicture::new();
+        pic.set_fixed_width(160);
+        pic.set_size_request(-1, 92);
+        pic.set_hexpand(true);
+        pic.set_wallpaper(&thumb);
+        let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
+        clip.set_hexpand(true);
+        let inner = GtkBox::new(Orientation::Vertical, 6);
+        inner.append(&clip);
+        let name_label = Label::new(Some(&name));
+        name_label.add_css_class("set-wp-name");
+        name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        inner.append(&name_label);
+        let btn = Button::new();
+        btn.add_css_class("set-wp-card");
+        if active.as_deref() == Some(path.as_path()) {
+            btn.add_css_class("set-wp-active");
+        }
+        btn.set_child(Some(&inner));
+        {
+            let buttons = buttons.clone();
+            let path = path.clone();
+            btn.connect_clicked(move |me| {
+                crate::wallpaper::set_active(&path.to_string_lossy());
+                for other in buttons.borrow().iter() {
+                    other.remove_css_class("set-wp-active");
+                }
+                me.add_css_class("set-wp-active");
+            });
+        }
+        buttons.borrow_mut().push(btn.clone());
+        grid.attach(&btn, (i as i32) % cols, (i as i32) / cols, 1, 1);
+    }
+    holder.append(&grid);
+}
+
+fn load_wallpapers(holder: &GtkBox, state: &Rc<RefCell<GridState>>) {
     let (tx, rx) = async_channel::unbounded::<Vec<(String, PathBuf, PathBuf)>>();
     gtk4::gio::spawn_blocking(move || {
         let dir = gtk4::glib::home_dir()
@@ -86,59 +155,20 @@ fn build_wallpaper_grid(holder: &GtkBox) {
     });
 
     let holder = holder.clone();
+    let state = state.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
         let Ok(items) = rx.recv().await else {
             return;
         };
-        while let Some(child) = holder.first_child() {
-            holder.remove(&child);
-        }
-        if items.is_empty() {
-            let empty = Label::new(Some("No wallpapers in ~/Pictures/Wallpapers"));
-            empty.add_css_class("set-row-label");
-            empty.set_halign(gtk4::Align::Start);
-            holder.append(&empty);
-            return;
-        }
-        let grid = Grid::new();
-        grid.set_column_homogeneous(true);
-        grid.set_column_spacing(10);
-        grid.set_row_spacing(10);
-        let buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
-        for (i, (name, path, thumb)) in items.into_iter().enumerate() {
-            let pic = CoverPicture::new();
-            pic.set_fixed_width(168);
-            pic.set_size_request(168, 96);
-            pic.set_wallpaper(&thumb);
-            let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
-            let inner = GtkBox::new(Orientation::Vertical, 6);
-            inner.append(&clip);
-            let name_label = Label::new(Some(&name));
-            name_label.add_css_class("set-wp-name");
-            name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            name_label.set_max_width_chars(24);
-            inner.append(&name_label);
-            let btn = Button::new();
-            btn.add_css_class("set-wp-card");
-            if active.as_deref() == Some(path.as_path()) {
-                btn.add_css_class("set-wp-active");
+        {
+            let mut st = state.borrow_mut();
+            st.items = items;
+            let w = holder.width();
+            if w > 100 {
+                st.cols = grid_cols_for_width(w);
             }
-            btn.set_child(Some(&inner));
-            {
-                let buttons = buttons.clone();
-                let path = path.clone();
-                btn.connect_clicked(move |me| {
-                    crate::wallpaper::set_active(&path.to_string_lossy());
-                    for other in buttons.borrow().iter() {
-                        other.remove_css_class("set-wp-active");
-                    }
-                    me.add_css_class("set-wp-active");
-                });
-            }
-            buttons.borrow_mut().push(btn.clone());
-            grid.attach(&btn, (i % 4) as i32, (i / 4) as i32, 1, 1);
         }
-        holder.append(&grid);
+        build_grid(&holder, &state);
     });
 }
 
@@ -163,10 +193,10 @@ fn mode_card(icon: &str, label: &str, dark: bool) -> Button {
 
 pub fn build() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 14);
-    page.set_margin_start(22);
-    page.set_margin_end(22);
-    page.set_margin_top(10);
-    page.set_margin_bottom(22);
+    page.set_margin_start(20);
+    page.set_margin_end(28);
+    page.set_margin_top(14);
+    page.set_margin_bottom(26);
 
     page.append(&section_label("Wallpaper"));
     let holder = GtkBox::new(Orientation::Vertical, 0);
@@ -175,13 +205,37 @@ pub fn build() -> GtkBox {
     loading.set_halign(gtk4::Align::Start);
     holder.append(&loading);
     page.append(&holder);
-    build_wallpaper_grid(&holder);
+    let grid_state = Rc::new(RefCell::new(GridState {
+        items: Vec::new(),
+        cols: 3,
+    }));
+    holder.add_tick_callback({
+        let state = grid_state.clone();
+        move |widget, _| {
+            let w = widget.width();
+            if w > 100 {
+                let cols = grid_cols_for_width(w);
+                let stale = {
+                    let st = state.borrow();
+                    !st.items.is_empty() && st.cols != cols
+                };
+                if stale {
+                    state.borrow_mut().cols = cols;
+                    build_grid(widget, &state);
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+    load_wallpapers(&holder, &grid_state);
 
     page.append(&section_label("Mode"));
     let dark_now = crate::theme::load_theme().dark;
     let modes = GtkBox::new(Orientation::Horizontal, 10);
     let dark_card = mode_card("weather-clear-night", "Dark", true);
     let light_card = mode_card("weather-clear", "Light", false);
+    dark_card.set_hexpand(true);
+    light_card.set_hexpand(true);
     if dark_now {
         dark_card.add_css_class("set-mode-active");
     } else {

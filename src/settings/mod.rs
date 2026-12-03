@@ -48,10 +48,10 @@ struct Page {
 }
 
 const PAGES: &[Page] = &[
+    Page { id: "quick-settings", icon: "preferences-system", title: "Quick Settings" },
     Page { id: "appearance", icon: "preferences-desktop-theme", title: "Appearance" },
     Page { id: "display", icon: "video-display", title: "Display" },
     Page { id: "bar", icon: "preferences-system-windows", title: "Bar" },
-    Page { id: "quick-settings", icon: "preferences-system", title: "Quick Settings" },
     Page { id: "media", icon: "multimedia-volume-control", title: "Media" },
     Page { id: "icons", icon: "preferences-desktop-icons", title: "Icons" },
     Page { id: "clock-date", icon: "preferences-system-time", title: "Clock & Date" },
@@ -142,12 +142,12 @@ fn build_window(app: &Application) -> Window {
     let window = Window::builder()
         .application(app)
         .title("JML-Shell Settings")
-        .default_width(1120)
-        .default_height(660)
+        .default_width(1000)
+        .default_height(650)
         .decorated(false)
         .build();
     window.add_css_class("set-window");
-    window.set_size_request(940, 560);
+    window.set_size_request(840, 540);
 
     let provider = CssProvider::new();
     provider.load_from_data(&theme_css(&load_theme()));
@@ -164,8 +164,8 @@ fn build_window(app: &Application) -> Window {
     let header = GtkBox::new(Orientation::Horizontal, 0);
     header.set_margin_start(22);
     header.set_margin_end(14);
-    header.set_margin_top(16);
-    header.set_margin_bottom(8);
+    header.set_margin_top(18);
+    header.set_margin_bottom(12);
     let title = Label::new(Some("Appearance"));
     title.add_css_class("set-title");
     title.set_halign(gtk4::Align::Start);

@@ -145,6 +145,7 @@ fn card(
     let value_label = Label::new(Some(&value));
     value_label.add_css_class("set-card-value");
     value_label.set_halign(gtk4::Align::Start);
+    value_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     inner.append(&value_label);
     let sub_label = Label::new(Some(&sub));
     sub_label.add_css_class("set-card-sub");
@@ -167,8 +168,8 @@ fn row(label: &str, value: String) -> GtkBox {
     let r = GtkBox::new(Orientation::Horizontal, 0);
     r.set_margin_start(14);
     r.set_margin_end(14);
-    r.set_margin_top(7);
-    r.set_margin_bottom(7);
+    r.set_margin_top(8);
+    r.set_margin_bottom(8);
     let lab = Label::new(Some(label));
     lab.add_css_class("set-row-label");
     lab.set_size_request(190, -1);
@@ -186,10 +187,10 @@ fn row(label: &str, value: String) -> GtkBox {
 
 pub fn build() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
-    page.set_margin_start(22);
-    page.set_margin_end(22);
-    page.set_margin_top(10);
-    page.set_margin_bottom(22);
+    page.set_margin_start(20);
+    page.set_margin_end(28);
+    page.set_margin_top(14);
+    page.set_margin_bottom(26);
 
     let grid = Grid::new();
     grid.set_column_homogeneous(true);
@@ -266,6 +267,8 @@ pub fn build() -> GtkBox {
 
     let list = GtkBox::new(Orientation::Vertical, 0);
     list.add_css_class("set-card");
+    list.set_margin_top(4);
+    list.set_margin_bottom(4);
     list.append(&row("OS / Distro", os_pretty_name()));
     list.append(&row(
         "Kernel Version",
