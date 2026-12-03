@@ -141,7 +141,7 @@ fn build_strip(ui: &Rc<Ui>) {
     }
     ui.prev_btn.set_sensitive(page > 0);
     ui.next_btn.set_sensitive(page + 1 < pages);
-    for (name, path, thumb) in items
+    for (_, path, thumb) in items
         .into_iter()
         .skip(page * page_size)
         .take(page_size)
@@ -152,19 +152,14 @@ fn build_strip(ui: &Rc<Ui>) {
         pic.set_wallpaper(&thumb);
         let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
         clip.set_halign(gtk4::Align::Center);
-        let inner = GtkBox::new(Orientation::Vertical, 6);
-        inner.append(&clip);
-        let name_label = Label::new(Some(&name));
-        name_label.add_css_class("set-wp-name");
-        name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        inner.append(&name_label);
+        clip.set_valign(gtk4::Align::Center);
         let btn = Button::new();
         btn.add_css_class("set-wp-card");
         btn.set_hexpand(true);
         if active.as_deref() == Some(path.as_path()) {
             btn.add_css_class("set-wp-active");
         }
-        btn.set_child(Some(&inner));
+        btn.set_child(Some(&clip));
         {
             let ui = ui.clone();
             btn.connect_clicked(move |_| select_wallpaper(&ui, &path));
@@ -514,16 +509,14 @@ pub fn build() -> GtkBox {
     left.set_hexpand(true);
     split.append(&left);
 
-    let wp_header = GtkBox::new(Orientation::Horizontal, 10);
-    wp_header.append(&section_label("Wallpaper"));
-    let wp_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    wp_spacer.set_hexpand(true);
-    wp_header.append(&wp_spacer);
-    let browse_btn = Button::with_label("Browse");
-    browse_btn.add_css_class("set-browse");
-    wp_header.append(&browse_btn);
-    left.append(&wp_header);
-
+    left.append(&section_label("Wallpaper"));
+    let wp_card = GtkBox::new(Orientation::Vertical, 0);
+    wp_card.add_css_class("set-card");
+    let wp_in = GtkBox::new(Orientation::Vertical, 10);
+    wp_in.set_margin_start(14);
+    wp_in.set_margin_end(14);
+    wp_in.set_margin_top(12);
+    wp_in.set_margin_bottom(12);
     let strip_row = GtkBox::new(Orientation::Horizontal, 8);
     let prev_btn = arrow_button("go-previous-symbolic");
     let next_btn = arrow_button("go-next-symbolic");
@@ -533,7 +526,17 @@ pub fn build() -> GtkBox {
     strip_row.append(&prev_btn);
     strip_row.append(&strip);
     strip_row.append(&next_btn);
-    left.append(&strip_row);
+    wp_in.append(&strip_row);
+    let browse_row = GtkBox::new(Orientation::Horizontal, 0);
+    let browse_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    browse_spacer.set_hexpand(true);
+    browse_row.append(&browse_spacer);
+    let browse_btn = Button::with_label("Browse");
+    browse_btn.add_css_class("set-browse");
+    browse_row.append(&browse_btn);
+    wp_in.append(&browse_row);
+    wp_card.append(&wp_in);
+    left.append(&wp_card);
 
     left.append(&section_label("Dynamic Color"));
     let dyn_card = GtkBox::new(Orientation::Vertical, 0);
