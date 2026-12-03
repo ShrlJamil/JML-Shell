@@ -380,7 +380,7 @@ fn build_bar(app: &Application) {
     // The tray chevron sits left of the Control Center pill;
     // it hides itself while no StatusNotifier item is
     // registered.
-    let tray = tray::build_tray(app);
+    let tray = tray::build_tray(app, &window);
 
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);

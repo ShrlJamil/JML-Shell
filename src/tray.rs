@@ -71,6 +71,27 @@ struct Shared {
     window: ApplicationWindow,
     menu_window: ApplicationWindow,
     menu_box: Box,
+    flyout_card: Box,
+    menu_card: Box,
+    bar_window: ApplicationWindow,
+}
+
+/// Sit the flyout and the menu directly above the chevron
+/// button: their right edge takes the button's right edge
+/// instead of the screen's. The button's bounds are read
+/// against the bar window at open time, when the bar is laid
+/// out and the button is visible.
+fn align_cards(shared: &Shared) {
+    let Some(bounds) = shared.button.compute_bounds(&shared.bar_window) else {
+        return;
+    };
+    let win_w = shared.bar_window.width();
+    if win_w <= 0 {
+        return;
+    }
+    let right = ((win_w as f32 - (bounds.x() + bounds.width())).round() as i32).max(0);
+    shared.flyout_card.set_margin_end(right);
+    shared.menu_card.set_margin_end(right);
 }
 
 fn item_title(proxy: &gio::DBusProxy, service: &str) -> String {
@@ -277,6 +298,7 @@ fn menu_rows(
 }
 
 fn open_item_menu(shared: &Rc<Shared>, service: &str, menu_path: &str) {
+    align_cards(shared);
     let Ok(proxy) = gio::DBusProxy::new_sync(
         &shared.conn,
         gio::DBusProxyFlags::NONE,
@@ -618,7 +640,7 @@ fn start_watcher(shared: &Rc<Shared>) {
     );
 }
 
-pub fn build_tray(app: &Application) -> Tray {
+pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     let button = Button::new();
     button.add_css_class("flat-btn");
     button.add_css_class("cluster-btn");
@@ -629,6 +651,7 @@ pub fn build_tray(app: &Application) -> Tray {
     button.set_visible(false);
 
     let (window, card, _) = popup_window(app, "jml-shell-tray");
+    let flyout_card = card.clone();
     let flow = gtk4::FlowBox::new();
     flow.set_max_children_per_line(4);
     flow.set_min_children_per_line(1);
@@ -640,6 +663,7 @@ pub fn build_tray(app: &Application) -> Tray {
     let (menu_window, menu_card, _) = popup_window(app, "jml-shell-tray-menu");
     let menu_box = Box::new(Orientation::Vertical, 2);
     menu_card.append(&menu_box);
+    let menu_card = menu_card.clone();
 
     let conn = gio::bus_get_sync(gio::BusType::Session, Option::<&gio::Cancellable>::None)
         .expect("session bus available");
@@ -651,10 +675,17 @@ pub fn build_tray(app: &Application) -> Tray {
         window: window.clone(),
         menu_window: menu_window.clone(),
         menu_box,
+        flyout_card,
+        menu_card,
+        bar_window: bar_window.clone(),
     });
     {
         let win = window.clone();
+        let shared_t = shared.clone();
         button.connect_clicked(move |_| {
+            if !win.is_visible() {
+                align_cards(&shared_t);
+            }
             win.set_visible(!win.is_visible());
         });
     }
