@@ -204,6 +204,10 @@ levelbar.set-level block.empty {{ background-color: transparent; border: none; }
 .set-seg-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 6px 16px; color: {text}; font-size: 13px; font-weight: 600; }}
 .set-seg-btn:hover {{ background-color: {hover}; }}
 .set-seg-active, .set-seg-active:hover {{ background-color: {active}; color: {on_active}; }}
+switch {{ background-color: {sunken}; border: none; box-shadow: none; }}
+switch:checked {{ background-color: {active}; }}
+switch slider {{ background-color: {muted}; border: none; box-shadow: none; }}
+switch:checked slider {{ background-color: {on_active}; }}
 .set-swatch {{ border-radius: 8px; }}
 .set-pal-circle {{ background-image: none; border: none; box-shadow: none; border-radius: 999px; padding: 0; min-width: 30px; min-height: 30px; }}
 .set-pal-circle:hover {{ box-shadow: 0 0 0 2px {hover}; }}
