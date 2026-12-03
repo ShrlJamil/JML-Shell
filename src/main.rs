@@ -69,6 +69,8 @@ window.cc-window { background: transparent; }
 .ws-name { font-size: 11px; font-weight: 700; color: #f2f2f2; }
 .win-title-sm { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
+.batt-pct { font-size: 13.5px; font-weight: 800; color: #f2f4f5; }
+.batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
@@ -372,6 +374,27 @@ fn build_bar(app: &Application) {
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&tray.button);
+    // Microphone, then battery, then the Control Center pill:
+    // the QML bar's order (mic just left of the battery), with
+    // the battery immediately left of the pill as asked.
+    let (mic_button, mic_refresh) = build_mic_button();
+    mic_refresh();
+    system_zone.append(&mic_button);
+    let (battery_widget, battery_refresh) = build_battery_widget();
+    battery_refresh();
+    system_zone.append(&battery_widget);
+    {
+        let refresh = mic_refresh.clone();
+        glib::timeout_add_seconds_local(5, move || {
+            refresh();
+            glib::ControlFlow::Continue
+        });
+        let refresh = battery_refresh.clone();
+        glib::timeout_add_seconds_local(30, move || {
+            refresh();
+            glib::ControlFlow::Continue
+        });
+    }
     system_zone.append(&cc_button);
     system_zone.append(&clock_box);
 
@@ -1362,6 +1385,28 @@ fn icon_texture(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Textur
 
 /// One tinted glyph texture from the bundled Quickshell assets.
 fn asset_texture(name: &str) -> Option<gdk::Texture> {
+    asset_texture_tinted(name, TINT)
+}
+
+/// The same glyph tinted with the palette accent, for states
+/// that ask for attention (battery charging or critically low,
+/// the QML colour for both).
+fn asset_texture_accent(name: &str) -> Option<gdk::Texture> {
+    let hex = crate::cc::accent_hex();
+    let channel = |i: usize| {
+        hex.get(i..i + 2)
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+            .unwrap_or(246) as f32
+    };
+    let tint = if hex.len() == 7 && hex.starts_with('#') {
+        (channel(1), channel(3), channel(5))
+    } else {
+        (246.0, 142.0, 102.0)
+    };
+    asset_texture_tinted(name, tint)
+}
+
+fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Texture> {
     let bytes: &[u8] = match name {
         "bluetooth-off" => include_bytes!("../assets/bluetooth-off-svgrepo-com.svg"),
         "bluetooth-on" => include_bytes!("../assets/bluetooth-on-svgrepo-com.svg"),
@@ -1371,6 +1416,20 @@ fn asset_texture(name: &str) -> Option<gdk::Texture> {
         "volume-low" => include_bytes!("../assets/volume-low-svgrepo-com.svg"),
         "volume-medium" => include_bytes!("../assets/volume-medium-svgrepo-com.svg"),
         "volume-high" => include_bytes!("../assets/volume-high-svgrepo-com.svg"),
+        "battery-0" => include_bytes!("../assets/battery-0-svgrepo-com.svg"),
+        "battery-1" => include_bytes!("../assets/battery-1-svgrepo-com.svg"),
+        "battery-2" => include_bytes!("../assets/battery-2-svgrepo-com.svg"),
+        "battery-3" => include_bytes!("../assets/battery-3-svgrepo-com.svg"),
+        "battery-4" => include_bytes!("../assets/battery-4-svgrepo-com.svg"),
+        "battery-5" => include_bytes!("../assets/battery-5-svgrepo-com.svg"),
+        "battery-6" => include_bytes!("../assets/battery-6-svgrepo-com.svg"),
+        "battery-7" => include_bytes!("../assets/battery-7-svgrepo-com.svg"),
+        "battery-8" => include_bytes!("../assets/battery-8-svgrepo-com.svg"),
+        "battery-9" => include_bytes!("../assets/battery-9-svgrepo-com.svg"),
+        "battery-full" => include_bytes!("../assets/battery-full-svgrepo-com.svg"),
+        "battery-charge" => include_bytes!("../assets/battery-charge-svgrepo-com.svg"),
+        "mic-on" => include_bytes!("../assets/mic-on.svg"),
+        "mic-off" => include_bytes!("../assets/mic-off.svg"),
         _ => return None,
     };
     let stream = gtk4::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(bytes));
@@ -1395,7 +1454,7 @@ fn asset_texture(name: &str) -> Option<gdk::Texture> {
     let rowstride = pixbuf.rowstride() as usize;
     // Safety: the pixbuf outlives the slice, which is only read.
     let src = unsafe { pixbuf.pixels() };
-    let (tr, tg, tb) = TINT;
+    let (tr, tg, tb) = tint;
     let mut out = vec![0u8; rowstride * height as usize];
     for y in 0..height as usize {
         for x in 0..width as usize {
@@ -1426,6 +1485,153 @@ struct StatusCluster {
 /// The Control Center trigger: Wi-Fi, Bluetooth and volume glyphs in
 /// a row inside one pill button (the Quickshell bar's status cluster),
 /// each following live system state.
+/// The first battery under /sys/class/power_supply, as
+/// (percent, status): the widget's whole data source.
+fn read_battery() -> Option<(i32, String)> {
+    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("BAT") {
+            let percent: i32 = std::fs::read_to_string(entry.path().join("capacity"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            let status = std::fs::read_to_string(entry.path().join("status"))
+                .unwrap_or_default();
+            return Some((percent, status.trim().to_string()));
+        }
+    }
+    None
+}
+
+/// The bar's battery widget, a port of the QML BatteryWidget:
+/// the Microsoft Fluent glyph ladder from the bundled assets
+/// (battery-0 .. battery-9 in 10% floor steps, battery-full
+/// at 100, the charge glyph while charging), accent-tinted
+/// while charging or critically low (discharging at 15% or
+/// under), with the percentage beside the glyph. The QML
+/// widget's click popover is not ported.
+fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
+    let widget = GtkBox::new(Orientation::Horizontal, 3);
+    widget.set_valign(gtk4::Align::Center);
+    let image = Image::new();
+    image.set_pixel_size(28);
+    let label = Label::new(None);
+    label.add_css_class("batt-pct");
+    widget.append(&image);
+    widget.append(&label);
+
+    const NAMES: [&str; 12] = [
+        "battery-0",
+        "battery-1",
+        "battery-2",
+        "battery-3",
+        "battery-4",
+        "battery-5",
+        "battery-6",
+        "battery-7",
+        "battery-8",
+        "battery-9",
+        "battery-full",
+        "battery-charge",
+    ];
+    let white: std::collections::HashMap<&'static str, gdk::Texture> = NAMES
+        .iter()
+        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+        .collect();
+    let accent: std::collections::HashMap<&'static str, gdk::Texture> = NAMES
+        .iter()
+        .filter_map(|n| asset_texture_accent(n).map(|t| (*n, t)))
+        .collect();
+
+    let refresh: Rc<dyn Fn()> = {
+        let widget = widget.clone();
+        Rc::new(move || {
+            let Some((percent, status)) = read_battery() else {
+                widget.set_visible(false);
+                return;
+            };
+            widget.set_visible(true);
+            let charging = status == "Charging";
+            let low = status == "Discharging" && percent <= 15;
+            let name: &str = if charging {
+                "battery-charge"
+            } else if percent >= 100 {
+                "battery-full"
+            } else {
+                match (percent.clamp(0, 99)) / 10 {
+                    0 => "battery-0",
+                    1 => "battery-1",
+                    2 => "battery-2",
+                    3 => "battery-3",
+                    4 => "battery-4",
+                    5 => "battery-5",
+                    6 => "battery-6",
+                    7 => "battery-7",
+                    8 => "battery-8",
+                    _ => "battery-9",
+                }
+            };
+            let texture = if charging || low {
+                accent.get(name).or_else(|| white.get(name))
+            } else {
+                white.get(name)
+            };
+            if let Some(texture) = texture {
+                image.set_paintable(Some(texture));
+            }
+            label.set_text(&format!("{percent}%"));
+            if low {
+                label.add_css_class("low");
+            } else {
+                label.remove_css_class("low");
+            }
+        })
+    };
+    (widget, refresh)
+}
+
+/// The bar's microphone indicator, a port of the QML one: the
+/// bundled mic glyph (on / off by the default source's mute),
+/// and a click toggles that mute through wpctl, the same call
+/// the Control Center's audio code makes.
+fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
+    let button = Button::new();
+    button.add_css_class("flat-btn");
+    button.set_tooltip_text(Some("Toggle microphone mute"));
+    let image = Image::new();
+    image.set_pixel_size(18);
+    button.set_child(Some(&image));
+    let textures: std::collections::HashMap<&'static str, gdk::Texture> = ["mic-on", "mic-off"]
+        .iter()
+        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+        .collect();
+    let refresh: Rc<dyn Fn()> = Rc::new(move || {
+        let muted = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+            .map(|out| out.contains("MUTED"))
+            .unwrap_or(false);
+        let name = if muted { "mic-off" } else { "mic-on" };
+        if let Some(texture) = textures.get(name) {
+            image.set_paintable(Some(texture));
+        }
+    });
+    {
+        let refresh = refresh.clone();
+        button.connect_clicked(move |_| {
+            let _ = std::process::Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            let refresh = refresh.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                refresh()
+            });
+        });
+    }
+    (button, refresh)
+}
+
 fn build_status_cluster() -> StatusCluster {
     let widget = GtkBox::new(Orientation::Horizontal, 6);
     widget.set_valign(gtk4::Align::Center);
