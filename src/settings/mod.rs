@@ -94,6 +94,35 @@ pub(crate) fn reload_theme() {
     });
 }
 
+/// A modal child of the Settings window, for flows
+/// that take over for a moment (the wallpaper
+/// eyedropper): same application, so the same window
+/// class and Hyprland rule size it like its parent,
+/// and the shared theme provider so it matches.
+pub(crate) fn modal_window(parent: &Window, title: &str) -> Window {
+    let app = SETTINGS_APP.with(|slot| slot.borrow().clone());
+    let mut builder = Window::builder()
+        .title(title)
+        .default_width(parent.width())
+        .default_height(parent.height())
+        .decorated(false)
+        .modal(true)
+        .transient_for(parent);
+    if let Some(app) = app.as_ref() {
+        builder = builder.application(app);
+    }
+    let window = builder.build();
+    window.add_css_class("set-window");
+    SETTINGS_PROVIDER.with(|slot| {
+        if let Some(provider) = slot.borrow().as_ref() {
+            window
+                .style_context()
+                .add_provider(provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    });
+    window
+}
+
 fn scrolled(child: &impl IsA<gtk4::Widget>) -> ScrolledWindow {
     let sw = ScrolledWindow::new();
     sw.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
@@ -239,7 +268,9 @@ fn build_window(app: &Application) -> Window {
 
     for page in PAGES {
         match page.id {
-            "appearance" => stack.add_named(&appearance::build(), Some(page.id)),
+            "appearance" => {
+                stack.add_named(&scrolled(&appearance::build()), Some(page.id))
+            }
             "about" => stack.add_named(&scrolled(&about::build()), Some(page.id)),
             _ => stack.add_named(&placeholder(page), Some(page.id)),
         };
