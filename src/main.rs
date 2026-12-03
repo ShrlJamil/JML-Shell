@@ -44,7 +44,7 @@ use gtk4::{
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use hypr::{Client, HyprEvent};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::Command;
 use std::rc::Rc;
@@ -450,7 +450,13 @@ fn build_bar(app: &Application) {
         card.append(&label);
         window.set_child(Some(&card));
         window.set_visible(false);
-        let hide_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        // The hide timer is generation-guarded, never cancelled:
+        // removing an already-fired glib source panics in this
+        // glib version, and a panic inside the IPC consumer
+        // would silently kill it. Each show bumps the
+        // generation; a timer hides the pill only when its
+        // generation is still the latest.
+        let hide_gen: Rc<Cell<u32>> = Rc::new(Cell::new(0));
         Rc::new(move |kind: &str| {
             let is_volume = kind.starts_with("volume");
             match kind {
@@ -510,15 +516,18 @@ fn build_bar(app: &Application) {
             }
             level.set_value(fraction.clamp(0.0, 1.0));
             window.set_visible(true);
-            if let Some(src) = hide_source.borrow_mut().take() {
-                src.remove();
-            }
+            let generation = hide_gen.get() + 1;
+            hide_gen.set(generation);
+            let gen_check = hide_gen.clone();
             let win = window.clone();
-            let source = glib::timeout_add_local_once(
+            glib::timeout_add_local_once(
                 std::time::Duration::from_millis(1500),
-                move || win.set_visible(false),
+                move || {
+                    if gen_check.get() == generation {
+                        win.set_visible(false);
+                    }
+                },
             );
-            *hide_source.borrow_mut() = Some(source);
         })
     };
 
