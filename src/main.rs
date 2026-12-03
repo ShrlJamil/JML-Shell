@@ -476,8 +476,8 @@ fn build_bar(app: &Application) {
         window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
         let card = GtkBox::new(Orientation::Horizontal, 10);
         card.add_css_class("osd-card");
-        let icon = Image::from_icon_name("audio-volume-high-symbolic");
-        icon.set_pixel_size(20);
+        let icon = Image::new();
+        icon.set_pixel_size(24);
         card.append(&icon);
         let level = gtk4::LevelBar::new();
         level.add_css_class("osd-level");
@@ -501,6 +501,20 @@ fn build_bar(app: &Application) {
         // generation; a timer hides the pill only when its
         // generation is still the latest.
         let hide_gen: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        // The QML OSD's glyphs: the bundled volume and brightness
+        // asset sets, swapped by level band, not theme icons.
+        let osd_textures: std::collections::HashMap<&'static str, gdk::Texture> = [
+            "volume-off",
+            "volume-low",
+            "volume-medium",
+            "volume-high",
+            "brightness-low",
+            "brightness-medium",
+            "brightness-high",
+        ]
+        .iter()
+        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+        .collect();
         Rc::new(move |kind: &str| {
             let is_volume = kind.starts_with("volume");
             match kind {
@@ -538,25 +552,40 @@ fn build_bar(app: &Application) {
                     .unwrap_or(0.0);
                 (pct / 100.0, false)
             };
+            let pct = (fraction * 100.0).round() as i32;
             if is_volume {
-                icon.set_icon_name(Some(if muted {
-                    "audio-volume-muted-symbolic"
-                } else if fraction < 0.34 {
-                    "audio-volume-low-symbolic"
-                } else if fraction < 0.67 {
-                    "audio-volume-medium-symbolic"
+                // The QML OSD's bands: thirds, with the off
+                // glyph carrying mute and zero.
+                let name = if muted || pct == 0 {
+                    "volume-off"
+                } else if pct <= 33 {
+                    "volume-low"
+                } else if pct <= 66 {
+                    "volume-medium"
                 } else {
-                    "audio-volume-high-symbolic"
-                }));
+                    "volume-high"
+                };
+                if let Some(texture) = osd_textures.get(name) {
+                    icon.set_paintable(Some(texture));
+                }
                 let text = if muted {
                     "Muted".to_string()
                 } else {
-                    format!("{}%", (fraction * 100.0).round() as i32)
+                    format!("{pct}%")
                 };
                 label.set_text(&text);
             } else {
-                icon.set_icon_name(Some("display-brightness-symbolic"));
-                label.set_text(&format!("{}%", (fraction * 100.0).round() as i32));
+                let name = if pct <= 33 {
+                    "brightness-low"
+                } else if pct <= 66 {
+                    "brightness-medium"
+                } else {
+                    "brightness-high"
+                };
+                if let Some(texture) = osd_textures.get(name) {
+                    icon.set_paintable(Some(texture));
+                }
+                label.set_text(&format!("{pct}%"));
             }
             level.set_value(fraction.clamp(0.0, 1.0));
             window.set_visible(true);
@@ -1416,6 +1445,9 @@ fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Textur
         "volume-low" => include_bytes!("../assets/volume-low-svgrepo-com.svg"),
         "volume-medium" => include_bytes!("../assets/volume-medium-svgrepo-com.svg"),
         "volume-high" => include_bytes!("../assets/volume-high-svgrepo-com.svg"),
+        "brightness-low" => include_bytes!("../assets/brightness-low-svgrepo-com.svg"),
+        "brightness-medium" => include_bytes!("../assets/brightness-medium-svgrepo-com.svg"),
+        "brightness-high" => include_bytes!("../assets/brightness-high-svgrepo-com.svg"),
         "battery-0" => include_bytes!("../assets/battery-0-svgrepo-com.svg"),
         "battery-1" => include_bytes!("../assets/battery-1-svgrepo-com.svg"),
         "battery-2" => include_bytes!("../assets/battery-2-svgrepo-com.svg"),
