@@ -82,6 +82,11 @@ window.cc-window { background: transparent; }
 .cc-tile:checked { background: rgba(110,150,210,0.45); }
 .cc-tile-label { font-size: 12px; }
 .cc-slider-label { font-size: 12px; }
+.osd-card { background-color: #1d1f23; border-radius: 14px; padding: 12px 16px; }
+.osd-label { color: #f2f2f2; font-size: 12px; }
+levelbar.osd-level trough { min-height: 6px; border-radius: 3px; }
+levelbar.osd-level block.filled { background-color: #f2f2f2; border-radius: 3px; border: none; }
+levelbar.osd-level block.empty { background-color: rgba(255,255,255,0.18); border-radius: 3px; border: none; }
 ";
 
 fn main() {
@@ -90,6 +95,20 @@ fn main() {
     // can drive the menu without starting a second shell.
     if std::env::args().any(|a| a == "--toggle-start-menu") {
         match ipc::send_command("toggle-start-menu") {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // IPC client mode: `jml-shell --osd volume-up` and friends,
+    // bound to the volume and brightness keys; the running shell
+    // performs the change and shows the on-screen display.
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(pos) = argv.iter().position(|a| a == "--osd") {
+        let kind = argv.get(pos + 1).map(|s| s.as_str()).unwrap_or("");
+        match ipc::send_command(&format!("osd {kind}")) {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("jml-shell: cannot reach the running shell: {e}");
@@ -388,6 +407,121 @@ fn build_bar(app: &Application) {
         }
     });
 
+    // The on-screen display for the volume and brightness keys:
+    // a pill at the bottom centre, icon plus level bar plus
+    // percentage, gone again after a second and a half. The
+    // keys are bound to this binary's --osd client mode, which
+    // lands here as an IPC command; the shell performs the
+    // change itself (the same wpctl and brightnessctl calls the
+    // Control Center makes) and then shows the result.
+    let osd_show: Rc<dyn Fn(&str)> = {
+        let window = ApplicationWindow::builder()
+            .application(app)
+            .title("JML Shell \u{2014} OSD")
+            .build();
+        window.add_css_class("cc-window");
+        window.init_layer_shell();
+        pin_to_primary(&window);
+        window.set_namespace(Some("jml-shell-osd"));
+        window.set_layer(Layer::Overlay);
+        window.set_anchor(Edge::Bottom, true);
+        window.set_anchor(Edge::Top, false);
+        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Right, false);
+        window.set_margin(Edge::Bottom, 14);
+        window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+        let card = GtkBox::new(Orientation::Horizontal, 10);
+        card.add_css_class("osd-card");
+        let icon = Image::from_icon_name("audio-volume-high-symbolic");
+        icon.set_pixel_size(20);
+        card.append(&icon);
+        let level = gtk4::LevelBar::new();
+        level.add_css_class("osd-level");
+        level.set_min_value(0.0);
+        level.set_max_value(1.0);
+        level.set_value(0.0);
+        level.set_size_request(160, -1);
+        level.set_valign(gtk4::Align::Center);
+        card.append(&level);
+        let label = Label::new(Some(""));
+        label.add_css_class("osd-label");
+        label.set_width_chars(4);
+        label.set_xalign(1.0);
+        card.append(&label);
+        window.set_child(Some(&card));
+        window.set_visible(false);
+        let hide_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        Rc::new(move |kind: &str| {
+            let is_volume = kind.starts_with("volume");
+            match kind {
+                "volume-up" => cmd_run(
+                    "wpctl",
+                    &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"],
+                ),
+                "volume-down" => cmd_run(
+                    "wpctl",
+                    &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"],
+                ),
+                "volume-mute" => {
+                    cmd_run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                }
+                "brightness-up" => cmd_run("brightnessctl", &["set", "5%+"]),
+                "brightness-down" => cmd_run("brightnessctl", &["set", "5%-"]),
+                _ => return,
+            }
+            let (fraction, muted) = if is_volume {
+                let out = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                    .unwrap_or_default();
+                let vol = out
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                (vol, out.contains("MUTED"))
+            } else {
+                let pct = cmd_out("brightnessctl", &["-m"])
+                    .and_then(|out| {
+                        out.split(',')
+                            .nth(3)
+                            .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
+                    })
+                    .unwrap_or(0.0);
+                (pct / 100.0, false)
+            };
+            if is_volume {
+                icon.set_icon_name(Some(if muted {
+                    "audio-volume-muted-symbolic"
+                } else if fraction < 0.34 {
+                    "audio-volume-low-symbolic"
+                } else if fraction < 0.67 {
+                    "audio-volume-medium-symbolic"
+                } else {
+                    "audio-volume-high-symbolic"
+                }));
+                let text = if muted {
+                    "Muted".to_string()
+                } else {
+                    format!("{}%", (fraction * 100.0).round() as i32)
+                };
+                label.set_text(&text);
+            } else {
+                icon.set_icon_name(Some("display-brightness-symbolic"));
+                label.set_text(&format!("{}%", (fraction * 100.0).round() as i32));
+            }
+            level.set_value(fraction.clamp(0.0, 1.0));
+            window.set_visible(true);
+            if let Some(src) = hide_source.borrow_mut().take() {
+                src.remove();
+            }
+            let win = window.clone();
+            let source = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(1500),
+                move || win.set_visible(false),
+            );
+            *hide_source.borrow_mut() = Some(source);
+        })
+    };
+
     // IPC commands from keybinds and scripts (see src/ipc.rs):
     // the SUPER tap bind re-invokes this binary with
     // --toggle-start-menu, which lands here.
@@ -398,6 +532,8 @@ fn build_bar(app: &Application) {
         while let Ok(command) = ipc_rx.recv().await {
             if command == "toggle-start-menu" {
                 toggle_ipc();
+            } else if let Some(kind) = command.strip_prefix("osd ") {
+                osd_show(kind);
             }
         }
     });
