@@ -33,6 +33,7 @@ mod hypr;
 mod ipc;
 mod menu;
 mod search;
+mod tray;
 
 use gtk4::gdk;
 use gtk4::gio;
@@ -83,6 +84,13 @@ window.cc-window { background: transparent; }
 .cc-tile-label { font-size: 12px; }
 .cc-slider-label { font-size: 12px; }
 .osd-card { background-color: #1d1f23; border-radius: 14px; padding: 12px 16px; }
+.tray-card { background-color: #1d1f23; border-radius: 16px; padding: 8px; }
+.tray-icon-btn { padding: 0; border-radius: 10px; }
+.tray-icon-btn:hover { background-color: rgba(255,255,255,0.08); }
+.tray-menu-row { padding: 6px 10px; border-radius: 8px; }
+.tray-menu-row:hover { background-color: rgba(255,255,255,0.08); }
+.tray-menu-row label { color: #f2f2f2; font-size: 13px; }
+.tray-menu-sep { background-color: rgba(255,255,255,0.12); min-height: 1px; margin: 4px 6px; }
 .osd-label { color: #f2f2f2; font-size: 12px; }
 levelbar.osd-level trough { min-height: 6px; border-radius: 3px; }
 levelbar.osd-level block.filled { background-color: #f2f2f2; border-radius: 3px; border: none; }
@@ -369,8 +377,14 @@ fn build_bar(app: &Application) {
         glib::ControlFlow::Continue
     });
 
+    // The tray chevron sits left of the Control Center pill;
+    // it hides itself while no StatusNotifier item is
+    // registered.
+    let tray = tray::build_tray(app);
+
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);
+    system_zone.append(&tray.button);
     system_zone.append(&cc_button);
 
     let bar = CenterBox::new();
