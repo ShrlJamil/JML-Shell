@@ -292,10 +292,6 @@ fn build_bar(app: &Application) {
     // opens the panel above the bar on its Control Center page;
     // the notifications page is a swipe away inside the panel.
     let cluster = build_status_cluster();
-    // Real-time pill indicators: the Control Center calls
-    // this the moment a persistent toggle flips, so the
-    // glyph lands in the pill with the click itself.
-    cc::set_persistent_hook(cluster.refresh_indicators.clone());
     (cluster.refresh)();
 
     let cc_button = Button::new();
@@ -1602,6 +1598,181 @@ struct StatusCluster {
     refresh_indicators: Rc<dyn Fn()>,
 }
 
+/// One pill indicator's animation state: where its slot
+/// width is, where it is heading, and whether a tick
+/// callback is already driving it.
+struct IndAnim {
+    slot: grow_slot::GrowSlotWidget,
+    img: Image,
+    full: i32,
+    pos: Cell<f32>,
+    goal: Cell<f32>,
+    ticking: Cell<bool>,
+}
+
+/// Advance one indicator's slot by fixed steps, one per
+/// frame tick (~9 ticks for the full width, about 150 ms at
+/// 60 Hz). Because the step is per tick rather than per
+/// elapsed time, a frame the main thread delivers late can
+/// only stretch the animation by that frame; it can never
+/// make the width jump two steps at once, which is what made
+/// the time-based revealer growth feel catchy.
+fn drive_indicator(
+    anim: &Rc<IndAnim>,
+    indicators: &GtkBox,
+    all: &[Rc<IndAnim>],
+    wifi_gap: &Image,
+) {
+    if anim.ticking.get() {
+        return;
+    }
+    anim.ticking.set(true);
+    let anim = anim.clone();
+    let indicators = indicators.clone();
+    let all: Vec<Rc<IndAnim>> = all.to_vec();
+    let wifi_gap = wifi_gap.clone();
+    let slot = anim.slot.clone();
+    slot.add_tick_callback(move |_, _| {
+        let step = (anim.full as f32 / 9.0).max(1.0);
+        let pos = anim.pos.get();
+        let goal = anim.goal.get();
+        let next = if (goal - pos).abs() <= step {
+            goal
+        } else if goal > pos {
+            pos + step
+        } else {
+            pos - step
+        };
+        anim.pos.set(next);
+        anim.slot.set_grow_width(next.round() as i32);
+        // The gap between the indicators and the Wi-Fi glyph
+        // rides on the glyph's margin, driven here in the
+        // same fixed steps (it follows the most-grown slot),
+        // so it never lands as a discrete jump at either end.
+        let frac = all
+            .iter()
+            .map(|a| {
+                if a.full > 0 {
+                    a.pos.get() / a.full as f32
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0f32, f32::max);
+        wifi_gap.set_margin_start((6.0 * frac).round() as i32);
+        if next == goal {
+            anim.ticking.set(false);
+            if goal > 0.0 {
+                // Fully grown: only now may the glyph appear.
+                anim.img.set_opacity(1.0);
+            } else {
+                anim.slot.set_visible(false);
+                if all.iter().all(|a| !a.slot.is_visible()) {
+                    indicators.set_visible(false);
+                }
+            }
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// A widget that claims an adjustable width in layout while
+/// its child keeps its natural size, clipped to the claimed
+/// width. This is the grow animation's moving part: layout
+/// sees the animated width, the child slides in under the
+/// clip, and nothing else about the child changes.
+pub(crate) mod grow_slot {
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    pub struct GrowSlot {
+        pub child: RefCell<Option<gtk4::Widget>>,
+        pub width: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for GrowSlot {
+        const NAME: &'static str = "JmlGrowSlot";
+        type Type = GrowSlotWidget;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for GrowSlot {
+        fn dispose(&self) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for GrowSlot {
+        fn measure(
+            &self,
+            orientation: gtk4::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            if orientation == gtk4::Orientation::Horizontal {
+                let w = self.width.get();
+                (w, w, -1, -1)
+            } else {
+                match self.child.borrow().as_ref() {
+                    Some(child) => child.measure(orientation, for_size),
+                    None => (0, 0, -1, -1),
+                }
+            }
+        }
+
+        fn size_allocate(&self, _width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                // The child keeps its natural width even when
+                // the slot claims less; snapshot() clips it.
+                let natural = child.measure(gtk4::Orientation::Horizontal, height).1;
+                child.allocate(natural.max(0), height, baseline, None);
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let obj = self.obj();
+            let rect = gtk4::graphene::Rect::new(
+                0.0,
+                0.0,
+                obj.width() as f32,
+                obj.height() as f32,
+            );
+            snapshot.push_clip(&rect);
+            if let Some(child) = self.child.borrow().as_ref() {
+                obj.snapshot_child(child, snapshot);
+            }
+            snapshot.pop();
+        }
+    }
+
+    glib::wrapper! {
+        pub struct GrowSlotWidget(ObjectSubclass<GrowSlot>)
+            @extends gtk4::Widget,
+            @implements gtk4::Buildable, gtk4::ConstraintTarget;
+    }
+
+    impl GrowSlotWidget {
+        pub fn new(child: &impl glib::object::IsA<gtk4::Widget>) -> Self {
+            let obj: Self = glib::Object::new();
+            let widget = child.as_ref().clone();
+            widget.set_parent(&obj);
+            *obj.imp().child.borrow_mut() = Some(widget.upcast::<gtk4::Widget>());
+            obj
+        }
+
+        pub fn set_grow_width(&self, w: i32) {
+            self.imp().width.set(w);
+            self.queue_resize();
+        }
+    }
+}
+
 /// The Control Center trigger: Wi-Fi, Bluetooth and volume glyphs in
 /// a row inside one pill button (the Quickshell bar's status cluster),
 /// each following live system state.
@@ -1761,8 +1932,22 @@ fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
 }
 
 fn build_status_cluster() -> StatusCluster {
-    let widget = GtkBox::new(Orientation::Horizontal, 6);
+    // Spacing 0 with the gaps carried as margins on the status
+    // glyphs instead: when the indicators box hides at the end
+    // of a shrink, a box spacing would vanish with it in one
+    // frame and snap the pill's tail; a margin on a glyph that
+    // stays costs nothing when the box goes.
+    let widget = GtkBox::new(Orientation::Horizontal, 0);
     widget.set_valign(gtk4::Align::Center);
+
+    // Glyph sizes from the QML cluster: Wi-Fi 23, Bluetooth 19,
+    // volume 21 (all three sat at a too-small 17 before).
+    let wifi = Image::from_icon_name("network-wireless-symbolic");
+    wifi.set_pixel_size(23);
+    let bluetooth = Image::new();
+    bluetooth.set_pixel_size(19);
+    let volume = Image::new();
+    volume.set_pixel_size(21);
 
     // Persistent-feature indicators: glyphs for the Control
     // Center toggles that stay on (Caffeine, Mirror, Night
@@ -1772,42 +1957,80 @@ fn build_status_cluster() -> StatusCluster {
     indicators.set_valign(gtk4::Align::Center);
     indicators.set_visible(false);
     widget.append(&indicators);
-    // One revealer per persistent feature, in the grid's
-    // order; the pill grows and shrinks through their slide
-    // animation instead of jumping. Textures are content-
-    // fitted, so the four glyphs read at one uniform size
-    // despite their sets padding their canvases differently.
-    let mut ind_slots: Vec<(gtk4::Revealer, Image)> = Vec::new();
+    // One grow slot per persistent feature, in the grid's
+    // order. The slot is a custom clip widget whose claimed
+    // width the grow animation drives directly; GtkRevealer's
+    // own animation is time-based, so a busy frame makes it
+    // skip ahead and the growth lands in uneven lurches. Here
+    // every frame tick advances the width by one fixed step,
+    // so a late frame only makes the animation a frame
+    // longer, never jumpier. Textures are content-fitted, so
+    // the four glyphs read at one uniform size despite their
+    // sets padding their canvases differently.
+    let mut ind_slots: Vec<Rc<IndAnim>> = Vec::new();
     for name in ["coffee", "display-mode", "moon", "bell-off"] {
         let img = Image::new();
         img.set_pixel_size(20);
         // The glyph itself stays invisible until the pill has
-        // finished growing into its new width; only then does
-        // refresh_indicators fade it in.
+        // finished growing into its new width; the animation
+        // driver fades it in at the end.
         img.set_opacity(0.0);
         if let Some(tex) = asset_texture_fitted(name) {
             img.set_paintable(Some(&tex));
         }
-        let rev = gtk4::Revealer::new();
-        rev.set_transition_type(gtk4::RevealerTransitionType::SlideLeft);
-        rev.set_transition_duration(150);
-        rev.set_child(Some(&img));
-        rev.set_reveal_child(false);
-        rev.set_visible(false);
-        indicators.append(&rev);
-        ind_slots.push((rev, img));
+        let full = img.measure(gtk4::Orientation::Horizontal, -1).1;
+        let slot = grow_slot::GrowSlotWidget::new(&img);
+        slot.set_visible(false);
+        indicators.append(&slot);
+        ind_slots.push(Rc::new(IndAnim {
+            slot,
+            img,
+            full,
+            pos: Cell::new(0.0),
+            goal: Cell::new(0.0),
+            ticking: Cell::new(false),
+        }));
     }
-    let ind_revs: Vec<gtk4::Revealer> =
-        ind_slots.iter().map(|(r, _)| r.clone()).collect();
     let ind_prev = Rc::new(RefCell::new([false; 4]));
-    let ind_gens = Rc::new(RefCell::new([0u32; 4]));
-    let refresh_indicators: Rc<dyn Fn()> = {
+    // Applying a state set is pure UI work (slots and tick
+    // callbacks); probing the system for it spawns processes.
+    // The two are kept apart so the Control Center's real-time
+    // hook, which already knows the states, can apply them
+    // without a single spawn stalling the grow animation.
+    let apply_indicators: Rc<dyn Fn([bool; 4])> = {
         let indicators = indicators.clone();
+        let slots = ind_slots.clone();
+        let wifi_gap = wifi.clone();
+        Rc::new(move |states| {
+            let mut prev = ind_prev.borrow_mut();
+            for (i, anim) in slots.iter().enumerate() {
+                if states[i] == prev[i] {
+                    continue;
+                }
+                if states[i] {
+                    indicators.set_visible(true);
+                    anim.slot.set_visible(true);
+                    anim.goal.set(anim.full as f32);
+                } else {
+                    anim.img.set_opacity(0.0);
+                    anim.goal.set(0.0);
+                }
+                drive_indicator(anim, &indicators, &slots, &wifi_gap);
+            }
+            *prev = states;
+        })
+    };
+
+    // The probing refresh, for the paths with no better
+    // informant (startup, panel close, the slow poll): it
+    // derives the states from the same sources the Control
+    // Center reads — the inhibit process for Caffeine, the
+    // monitors' mirrorOf for Mirror, the hyprsunset process
+    // for Night Light, the shared state file for Focus — and
+    // feeds them to apply_indicators.
+    let refresh_indicators: Rc<dyn Fn()> = {
+        let apply = apply_indicators.clone();
         Rc::new(move || {
-            // The same state sources the Control Center reads:
-            // the inhibit process for Caffeine, the monitors'
-            // mirrorOf for Mirror, the hyprsunset process for
-            // Night Light, the shared state file for Focus.
             let caffeine = cmd_out("pgrep", &["-f", "Caffeine active"]).is_some();
             let mirror = cmd_out("hyprctl", &["monitors", "all", "-j"])
                 .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok())
@@ -1828,67 +2051,15 @@ fn build_status_cluster() -> StatusCluster {
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
                 .and_then(|v| v["dnd"].as_bool())
                 .unwrap_or(false);
-            let states = [caffeine, mirror, night, focus];
-            let mut prev = ind_prev.borrow_mut();
-            for (i, (rev, img)) in ind_slots.iter().enumerate() {
-                if states[i] == prev[i] {
-                    continue;
-                }
-                ind_gens.borrow_mut()[i] += 1;
-                let g = ind_gens.borrow()[i];
-                if states[i] {
-                    indicators.set_visible(true);
-                    rev.set_visible(true);
-                    rev.set_reveal_child(true);
-                    // The glyph fades in only once the growth
-                    // has finished (150 ms slide + a breath),
-                    // never together with it. Generation-
-                    // guarded like every timer here: a newer
-                    // transition cancels this one.
-                    let gens = ind_gens.clone();
-                    let img2 = img.clone();
-                    glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(165),
-                        move || {
-                            if gens.borrow()[i] == g {
-                                img2.set_opacity(1.0);
-                            }
-                        },
-                    );
-                } else {
-                    img.set_opacity(0.0);
-                    rev.set_reveal_child(false);
-                    // Hide the slot once it has slid away,
-                    // unless a newer transition superseded
-                    // this one.
-                    let gens = ind_gens.clone();
-                    let revs = ind_revs.clone();
-                    let ind_box = indicators.clone();
-                    glib::timeout_add_local_once(
-                        std::time::Duration::from_millis(170),
-                        move || {
-                            if gens.borrow()[i] == g {
-                                revs[i].set_visible(false);
-                                if revs.iter().all(|r| !r.is_visible()) {
-                                    ind_box.set_visible(false);
-                                }
-                            }
-                        },
-                    );
-                }
-            }
-            *prev = states;
+            apply([caffeine, mirror, night, focus]);
         })
     };
+    // Real-time: the Control Center applies its flips the
+    // moment they happen, states included, no probing.
+    crate::cc::set_persistent_hook(apply_indicators);
 
-    // Glyph sizes from the QML cluster: Wi-Fi 23, Bluetooth 19,
-    // volume 21 (all three sat at a too-small 17 before).
-    let wifi = Image::from_icon_name("network-wireless-symbolic");
-    wifi.set_pixel_size(23);
-    let bluetooth = Image::new();
-    bluetooth.set_pixel_size(19);
-    let volume = Image::new();
-    volume.set_pixel_size(21);
+    bluetooth.set_margin_start(6);
+    volume.set_margin_start(6);
     widget.append(&wifi);
     widget.append(&bluetooth);
     widget.append(&volume);

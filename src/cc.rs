@@ -58,19 +58,19 @@ pub struct ControlCenter {
 // ---------------------------------------------------------------------
 
 thread_local! {
-    static PERSISTENT_HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static PERSISTENT_HOOK: RefCell<Option<Rc<dyn Fn([bool; 4])>>> = const { RefCell::new(None) };
     static PERSISTENT_SENT: Cell<(bool, bool, bool, bool)> =
         const { Cell::new((false, false, false, false)) };
 }
 
-pub(crate) fn set_persistent_hook(hook: Rc<dyn Fn()>) {
+pub(crate) fn set_persistent_hook(hook: Rc<dyn Fn([bool; 4])>) {
     PERSISTENT_HOOK.with(|h| *h.borrow_mut() = Some(hook));
 }
 
-fn notify_persistent() {
+fn notify_persistent(now: [bool; 4]) {
     PERSISTENT_HOOK.with(|h| {
         if let Some(f) = h.borrow().as_ref() {
-            f();
+            f(now);
         }
     });
 }
@@ -1927,7 +1927,12 @@ fn refresh_widgets(ui: &Ui) {
             was != now
         });
         if changed {
-            notify_persistent();
+            // The states travel with the call: the bar must
+            // not re-derive them with process spawns of its
+            // own, which stall the main thread right at the
+            // click and make the time-based grow animation
+            // skip its first frames.
+            notify_persistent([now.0, now.1, now.2, now.3]);
         }
     }
 }
