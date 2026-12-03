@@ -239,9 +239,7 @@ fn build_window(app: &Application) -> Window {
 
     for page in PAGES {
         match page.id {
-            "appearance" => {
-                stack.add_named(&scrolled(&appearance::build()), Some(page.id))
-            }
+            "appearance" => stack.add_named(&appearance::build(), Some(page.id)),
             "about" => stack.add_named(&scrolled(&about::build()), Some(page.id)),
             _ => stack.add_named(&placeholder(page), Some(page.id)),
         };

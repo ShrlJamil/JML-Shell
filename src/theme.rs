@@ -224,6 +224,9 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-dropdown popover listview > row:hover {{ background-color: {hover}; }}
 .set-dropdown popover listview > row:selected {{ background-color: {active}; color: {on_active}; }}
 .set-preview-title {{ font-size: 13px; font-weight: 600; color: {text}; }}
+.set-pick-panel {{ background-color: {panel_bg}; }}
+.set-pick-swatch {{ border-radius: 6px; background-color: {sunken}; }}
+.set-hex {{ font-family: monospace; font-size: 13px; font-weight: 600; color: {text}; }}
 .set-empty-icon {{ color: {muted}; }}
 ",
         panel_bg = t.panel_bg.css(),

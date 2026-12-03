@@ -5,14 +5,15 @@
 //! selected wallpaper on the right with its title under
 //! it. Below the strip: the Dynamic Color switch and the
 //! Material color styles, the active wallpaper's own
-//! palette as pickable swatches plus a custom color
-//! picker, and the dark and light mode cards. Picks are
+//! palette as pickable swatches plus an eyedropper
+//! that samples the wallpaper itself, and the dark and
+//! light mode cards. Picks are
 //! remembered per wallpaper by the generator, so coming
 //! back to a wallpaper brings its accent back with it.
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, ColorChooserDialog, CssProvider, DropDown,
+    Box as GtkBox, Button, CssProvider, DropDown,
     FileChooserAction, FileChooserNative, FileFilter, Image, Label,
     Orientation, ResponseType, StringList, Switch, Window,
 };
@@ -94,6 +95,25 @@ struct ApState {
     dynamic: bool,
 }
 
+/// The eyedropper panel's sampling state: the active
+/// wallpaper decoded once at a bounded size, shared by
+/// the hover readout and the click that commits a pick.
+struct PickState {
+    pixbuf: RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>,
+}
+
+/// A wallpaper decoded off the main thread, carried
+/// back as plain bytes: a Pixbuf itself is not Send,
+/// so it is rebuilt from these on the main thread,
+/// the same pattern the wallpaper engine uses.
+struct DecodedPick {
+    data: Vec<u8>,
+    width: i32,
+    height: i32,
+    rowstride: i32,
+    has_alpha: bool,
+}
+
 struct Ui {
     state: Rc<RefCell<ApState>>,
     strip: GtkBox,
@@ -105,6 +125,11 @@ struct Ui {
     palette_row: GtkBox,
     palette_card: GtkBox,
     style_dropdown: DropDown,
+    pick_panel: GtkBox,
+    pick_pic: gtk4::Picture,
+    pick_state: Rc<PickState>,
+    pick_hex: Label,
+    pick_swatch_provider: CssProvider,
 }
 
 /// How many strip cards fit a holder of this width: one
@@ -210,13 +235,13 @@ fn build_palette(ui: &Rc<Ui>) {
     let pick = Button::new();
     pick.add_css_class("set-closebtn");
     pick.set_size_request(30, 30);
-    pick.set_tooltip_text(Some("Pick a custom color"));
+    pick.set_tooltip_text(Some("Pick a color from the wallpaper"));
     let pick_img = Image::from_icon_name("color-picker");
     pick_img.set_pixel_size(15);
     pick.set_child(Some(&pick_img));
     {
         let ui = ui.clone();
-        pick.connect_clicked(move |btn| pick_custom_color(&ui, btn));
+        pick.connect_clicked(move |_| open_picker(&ui));
     }
     ui.palette_row.append(&pick);
 }
@@ -436,43 +461,104 @@ fn browse_wallpaper(ui: &Rc<Ui>, btn: &Button) {
     dialog.show();
 }
 
-/// The custom color picker: GTK's color dialog seeded
-/// with the current accent (its editor carries a hex
-/// field), landing on the generator's per-wallpaper seed
-/// memory like a palette swatch pick.
-fn pick_custom_color(ui: &Rc<Ui>, btn: &Button) {
-    let parent = btn
-        .root()
-        .and_then(|root| root.downcast::<Window>().ok());
-    let dialog = ColorChooserDialog::new(
-        Some("Pick an accent color"),
-        parent.as_ref(),
-    );
-    let seed = Rgb::from_hex(&ui.state.borrow().seed).unwrap_or(Rgb(97, 140, 242));
-    let initial = gtk4::gdk::RGBA::new(
-        seed.0 as f32 / 255.0,
-        seed.1 as f32 / 255.0,
-        seed.2 as f32 / 255.0,
-        1.0,
-    );
-    dialog.set_rgba(&initial);
-    dialog.set_property("show-editor", true);
-    let ui = ui.clone();
-    dialog.connect_response(move |dlg, response| {
-        if response == ResponseType::Accept {
-            let rgba = dlg.rgba();
-            let picked = Rgb(
-                (rgba.red() * 255.0).round() as u8,
-                (rgba.green() * 255.0).round() as u8,
-                (rgba.blue() * 255.0).round() as u8,
-            );
-            crate::palette::set_seed_for_current(picked);
-            ui.state.borrow_mut().seed = picked.css();
-            build_palette(&ui);
+/// The colour under a point of the eyedropper picture,
+/// averaged over a small neighbourhood so one noisy
+/// pixel never becomes the accent. None when the point
+/// falls in the letterbox: the picture draws the image
+/// contained and centred, and the mapping follows it.
+fn sample_at(
+    pixbuf: &gtk4::gdk_pixbuf::Pixbuf,
+    w: i32,
+    h: i32,
+    x: f64,
+    y: f64,
+) -> Option<Rgb> {
+    let (iw, ih) = (pixbuf.width(), pixbuf.height());
+    if iw == 0 || ih == 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+    let scale = (w as f64 / iw as f64).min(h as f64 / ih as f64);
+    let (dw, dh) = (iw as f64 * scale, ih as f64 * scale);
+    let (dx, dy) = ((w as f64 - dw) / 2.0, (h as f64 - dh) / 2.0);
+    if x < dx || x >= dx + dw || y < dy || y >= dy + dh {
+        return None;
+    }
+    let px = ((x - dx) / scale) as i32;
+    let py = ((y - dy) / scale) as i32;
+    let stride = pixbuf.rowstride() as usize;
+    let channels = pixbuf.n_channels() as usize;
+    let bytes = unsafe { pixbuf.pixels() };
+    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+    for oy in -2..=2i32 {
+        for ox in -2..=2i32 {
+            let (sx, sy) = (px + ox, py + oy);
+            if sx < 0 || sy < 0 || sx >= iw || sy >= ih {
+                continue;
+            }
+            let off = sy as usize * stride + sx as usize * channels;
+            r += bytes[off] as u32;
+            g += bytes[off + 1] as u32;
+            b += bytes[off + 2] as u32;
+            n += 1;
         }
-        dlg.close();
+    }
+    (n > 0).then(|| Rgb((r / n) as u8, (g / n) as u8, (b / n) as u8))
+}
+
+fn set_pick_swatch(ui: &Rc<Ui>, color: Rgb) {
+    ui.pick_swatch_provider.load_from_data(&format!(
+        ".set-pick-swatch {{ background-color: {}; }}",
+        color.css()
+    ));
+}
+
+/// Open the eyedropper panel over the page: the active
+/// wallpaper decoded at a bounded size, the readout
+/// seeded with the current accent, the panel shown
+/// once the decode lands.
+fn open_picker(ui: &Rc<Ui>) {
+    let Some(path) = ui.state.borrow().active.clone() else {
+        return;
+    };
+    let seed = ui.state.borrow().seed.clone();
+    ui.pick_hex.set_text(&seed);
+    if let Some(rgb) = Rgb::from_hex(&seed) {
+        set_pick_swatch(ui, rgb);
+    }
+    let (tx, rx) = async_channel::unbounded::<Option<DecodedPick>>();
+    gtk4::gio::spawn_blocking(move || {
+        let decoded = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 1600, 1600, true)
+            .ok()
+            .map(|pb| DecodedPick {
+                // SAFETY: the pixbuf is alive, owned by
+                // this closure, and not mutated while its
+                // pixels are copied out.
+                data: unsafe { pb.pixels() }.to_vec(),
+                width: pb.width(),
+                height: pb.height(),
+                rowstride: pb.rowstride(),
+                has_alpha: pb.has_alpha(),
+            });
+        let _ = tx.send_blocking(decoded);
     });
-    dialog.show();
+    let ui = ui.clone();
+    gtk4::glib::spawn_future_local(async move {
+        if let Ok(Some(decoded)) = rx.recv().await {
+            let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+                &gtk4::glib::Bytes::from(&decoded.data),
+                gtk4::gdk_pixbuf::Colorspace::Rgb,
+                decoded.has_alpha,
+                8,
+                decoded.width,
+                decoded.height,
+                decoded.rowstride,
+            );
+            ui.pick_pic.set_pixbuf(Some(&pixbuf));
+            *ui.pick_state.pixbuf.borrow_mut() = Some(pixbuf);
+            ui.pick_panel.set_visible(true);
+            ui.pick_panel.grab_focus();
+        }
+    });
 }
 
 fn seg_button(icon: &str, label: &str) -> Button {
@@ -500,7 +586,7 @@ fn arrow_button(icon: &str) -> Button {
     btn
 }
 
-pub fn build() -> GtkBox {
+pub fn build() -> gtk4::Overlay {
     let (dynamic, style_now, dark_now) = crate::palette::controls();
     let active = crate::start_menu::wallpaper_path();
 
@@ -691,6 +777,59 @@ pub fn build() -> GtkBox {
     right.append(&path_row);
     split.append(&right);
 
+    // ---------- eyedropper panel (overlays the page) ----------
+    let pick_panel = GtkBox::new(Orientation::Vertical, 0);
+    pick_panel.add_css_class("set-pick-panel");
+    pick_panel.set_focusable(true);
+    pick_panel.set_visible(false);
+    let pick_header = GtkBox::new(Orientation::Horizontal, 10);
+    pick_header.set_margin_start(16);
+    pick_header.set_margin_end(16);
+    pick_header.set_margin_top(12);
+    pick_header.set_margin_bottom(4);
+    pick_header.append(&section_label("Pick a color from the wallpaper"));
+    let pick_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    pick_spacer.set_hexpand(true);
+    pick_header.append(&pick_spacer);
+    let pick_swatch = GtkBox::new(Orientation::Horizontal, 0);
+    pick_swatch.add_css_class("set-pick-swatch");
+    pick_swatch.set_size_request(18, 18);
+    pick_swatch.set_valign(gtk4::Align::Center);
+    let pick_swatch_provider = CssProvider::new();
+    pick_swatch
+        .style_context()
+        .add_provider(&pick_swatch_provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    pick_header.append(&pick_swatch);
+    let pick_hex = Label::new(Some(""));
+    pick_hex.add_css_class("set-hex");
+    pick_hex.set_valign(gtk4::Align::Center);
+    pick_header.append(&pick_hex);
+    let pick_close = Button::new();
+    pick_close.add_css_class("set-closebtn");
+    pick_close.set_size_request(30, 30);
+    pick_close.set_valign(gtk4::Align::Center);
+    let pick_close_img = Image::from_icon_name("window-close-symbolic");
+    pick_close_img.set_pixel_size(13);
+    pick_close.set_child(Some(&pick_close_img));
+    pick_header.append(&pick_close);
+    pick_panel.append(&pick_header);
+    let pick_pic = gtk4::Picture::new();
+    pick_pic.set_hexpand(true);
+    pick_pic.set_vexpand(true);
+    pick_pic.set_margin_start(16);
+    pick_pic.set_margin_end(16);
+    pick_pic.set_margin_top(8);
+    pick_pic.set_margin_bottom(16);
+    if let Some(cursor) = gtk4::gdk::Cursor::from_name("color-picker", None)
+        .or_else(|| gtk4::gdk::Cursor::from_name("crosshair", None))
+    {
+        pick_pic.set_cursor(Some(&cursor));
+    }
+    pick_panel.append(&pick_pic);
+    let pick_state = Rc::new(PickState {
+        pixbuf: RefCell::new(None),
+    });
+
     // ---------- shared state + wiring ----------
     let ui = Rc::new(Ui {
         state: Rc::new(RefCell::new(ApState {
@@ -711,6 +850,11 @@ pub fn build() -> GtkBox {
         palette_row,
         palette_card: palette_card.clone(),
         style_dropdown: style_dropdown.clone(),
+        pick_panel: pick_panel.clone(),
+        pick_pic,
+        pick_state,
+        pick_hex,
+        pick_swatch_provider,
     });
 
     if let Some(active) = &active {
@@ -721,6 +865,60 @@ pub fn build() -> GtkBox {
     {
         let ui = ui.clone();
         browse_btn.connect_clicked(move |btn| browse_wallpaper(&ui, btn));
+    }
+    {
+        let panel = ui.pick_panel.clone();
+        pick_close.connect_clicked(move |_| panel.set_visible(false));
+    }
+    {
+        let ui2 = ui.clone();
+        let click = gtk4::GestureClick::new();
+        click.set_button(1);
+        click.connect_pressed(move |_, _, x, y| {
+            let picked = {
+                let pb = ui2.pick_state.pixbuf.borrow();
+                pb.as_ref().and_then(|pb| {
+                    sample_at(pb, ui2.pick_pic.width(), ui2.pick_pic.height(), x, y)
+                })
+            };
+            if let Some(rgb) = picked {
+                crate::palette::set_seed_for_current(rgb);
+                ui2.state.borrow_mut().seed = rgb.css();
+                build_palette(&ui2);
+                ui2.pick_panel.set_visible(false);
+            }
+        });
+        ui.pick_pic.add_controller(click);
+    }
+    {
+        let ui2 = ui.clone();
+        let motion = gtk4::EventControllerMotion::new();
+        motion.connect_motion(move |_, x, y| {
+            let hovered = {
+                let pb = ui2.pick_state.pixbuf.borrow();
+                pb.as_ref().and_then(|pb| {
+                    sample_at(pb, ui2.pick_pic.width(), ui2.pick_pic.height(), x, y)
+                })
+            };
+            if let Some(rgb) = hovered {
+                ui2.pick_hex.set_text(&rgb.css());
+                set_pick_swatch(&ui2, rgb);
+            }
+        });
+        ui.pick_pic.add_controller(motion);
+    }
+    {
+        let panel = ui.pick_panel.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                panel.set_visible(false);
+                gtk4::glib::Propagation::Stop
+            } else {
+                gtk4::glib::Propagation::Proceed
+            }
+        });
+        ui.pick_panel.add_controller(keys);
     }
     {
         let ui = ui.clone();
@@ -820,5 +1018,12 @@ pub fn build() -> GtkBox {
     load_wallpapers(&ui);
     refresh_palette(&ui);
 
-    page
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    scroll.set_child(Some(&page));
+    scroll.set_vexpand(true);
+    let overlay = gtk4::Overlay::new();
+    overlay.set_child(Some(&scroll));
+    overlay.add_overlay(&pick_panel);
+    overlay
 }
