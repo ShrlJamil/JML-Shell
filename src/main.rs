@@ -74,9 +74,9 @@ window.cc-window { background: transparent; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
-.side-chip { background: rgba(255,255,255,0.07); border-radius: 10px; }
-.batt-box { padding: 4px 10px; }
-.clock-box { padding: 4px 10px; }
+.side-chip { background: transparent; border-radius: 10px; }
+.clock-btn { padding: 2px 10px; }
+.flat-btn:active { background: rgba(255,255,255,0.18); }
 .flat-btn.cc-open { background: rgba(110,150,210,0.40); }
 .flat-btn.cc-open:hover { background: rgba(110,150,210,0.50); }
 .cluster-btn { padding: 5px 10px; }
@@ -298,6 +298,7 @@ fn build_bar(app: &Application) {
     cc_button.add_css_class("flat-btn");
     cc_button.add_css_class("cluster-btn");
     cc_button.add_css_class("side-chip");
+    cc_button.set_size_request(-1, 34);
     cc_button.set_child(Some(&cluster.widget));
     cc_button.set_tooltip_text(Some("Control Center"));
     let cc_window = cc.window.clone();
@@ -351,8 +352,6 @@ fn build_bar(app: &Application) {
     // two lines at the far right, after the Control Center
     // pill.
     let clock_box = GtkBox::new(Orientation::Vertical, 0);
-    clock_box.add_css_class("side-chip");
-    clock_box.add_css_class("clock-box");
     clock_box.set_valign(gtk4::Align::Center);
     let clock_time = Label::new(None);
     clock_time.add_css_class("clock-time");
@@ -363,6 +362,15 @@ fn build_bar(app: &Application) {
     update_clock_pair(&clock_time, &clock_date);
     clock_box.append(&clock_time);
     clock_box.append(&clock_date);
+    // The clock rides in a button like the other right-side
+    // widgets, so its hover background matches theirs; what a
+    // click does (a calendar, most likely) comes later.
+    let clock_button = Button::new();
+    clock_button.add_css_class("flat-btn");
+    clock_button.add_css_class("clock-btn");
+    clock_button.add_css_class("side-chip");
+    clock_button.set_child(Some(&clock_box));
+    clock_button.set_size_request(-1, 34);
     {
         let time_ref = clock_time.downgrade();
         let date_ref = clock_date.downgrade();
@@ -402,7 +410,7 @@ fn build_bar(app: &Application) {
         });
     }
     system_zone.append(&cc_button);
-    system_zone.append(&clock_box);
+    system_zone.append(&clock_button);
 
     // Left end: the two-row widget the user specced, workspace
     // over window title. The start button leaves the left end
@@ -1549,13 +1557,11 @@ fn read_battery() -> Option<(i32, String)> {
 /// while charging or critically low (discharging at 15% or
 /// under), with the percentage beside the glyph. The QML
 /// widget's click popover is not ported.
-fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
+fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
     let widget = GtkBox::new(Orientation::Horizontal, 3);
-    widget.add_css_class("side-chip");
-    widget.add_css_class("batt-box");
     widget.set_valign(gtk4::Align::Center);
     let image = Image::new();
-    image.set_pixel_size(28);
+    image.set_pixel_size(24);
     let label = Label::new(None);
     label.add_css_class("batt-pct");
     widget.append(&image);
@@ -1584,8 +1590,14 @@ fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
         .filter_map(|n| asset_texture_accent(n).map(|t| (*n, t)))
         .collect();
 
+    let button = Button::new();
+    button.add_css_class("flat-btn");
+    button.add_css_class("cluster-btn");
+    button.add_css_class("side-chip");
+    button.set_child(Some(&widget));
+    button.set_size_request(-1, 34);
     let refresh: Rc<dyn Fn()> = {
-        let widget = widget.clone();
+        let widget = button.clone();
         Rc::new(move || {
             let Some((percent, status)) = read_battery() else {
                 widget.set_visible(false);
@@ -1628,7 +1640,7 @@ fn build_battery_widget() -> (GtkBox, Rc<dyn Fn()>) {
             }
         })
     };
-    (widget, refresh)
+    (button, refresh)
 }
 
 /// The bar's microphone indicator, a port of the QML one: the
@@ -1639,6 +1651,7 @@ fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
     let button = Button::new();
     button.add_css_class("flat-btn");
     button.add_css_class("side-chip");
+    button.set_size_request(-1, 34);
     button.set_tooltip_text(Some("Toggle microphone mute"));
     let image = Image::new();
     image.set_pixel_size(18);

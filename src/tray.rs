@@ -645,6 +645,7 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     button.add_css_class("flat-btn");
     button.add_css_class("cluster-btn");
     button.add_css_class("side-chip");
+    button.set_size_request(-1, 34);
     let chevron = Image::from_icon_name("pan-up-symbolic");
     chevron.set_pixel_size(16);
     button.set_child(Some(&chevron));
