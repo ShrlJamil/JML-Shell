@@ -33,6 +33,7 @@ mod control_center;
 mod hypr;
 mod ipc;
 mod palette;
+mod popovers;
 mod start_menu;
 mod search;
 mod settings;
@@ -417,8 +418,8 @@ fn build_bar(app: &Application) {
     clock_box.append(&clock_time);
     clock_box.append(&clock_date);
     // The clock rides in a button like the other right-side
-    // widgets, so its hover background matches theirs; what a
-    // click does (a calendar, most likely) comes later.
+    // widgets, so its hover background matches theirs; a
+    // click opens the calendar popover.
     let clock_button = Button::new();
     clock_button.add_css_class("flat-btn");
     clock_button.add_css_class("clock-btn");
@@ -439,6 +440,11 @@ fn build_bar(app: &Application) {
         });
     }
 
+    {
+        let app = app.clone();
+        clock_button.connect_clicked(move |_| popovers::toggle_clock(&app));
+    }
+
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&tray.button);
@@ -450,6 +456,10 @@ fn build_bar(app: &Application) {
     system_zone.append(&mic_button);
     let (battery_widget, battery_refresh) = build_battery_widget();
     battery_refresh();
+    {
+        let app = app.clone();
+        battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));
+    }
     system_zone.append(&battery_widget);
     {
         let refresh = mic_refresh.clone();
@@ -1860,7 +1870,8 @@ fn read_battery() -> Option<(i32, String)> {
 /// at 100, the charge glyph while charging), accent-tinted
 /// while charging or critically low (discharging at 15% or
 /// under), with the percentage beside the glyph. The QML
-/// widget's click popover is not ported.
+/// A click opens the battery popover (the popovers
+/// module), which shows the estimate and health rows.
 fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
     let widget = GtkBox::new(Orientation::Horizontal, 3);
     widget.set_valign(gtk4::Align::Center);

@@ -730,7 +730,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     panel.append(&rail);
     panel.append(&body);
 
-    let clip = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 32.0);
+    let clip = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 24.0);
     clip.set_margin_bottom(10);
     clip.set_halign(gtk4::Align::Center);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);

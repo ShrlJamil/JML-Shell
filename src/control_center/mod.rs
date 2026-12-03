@@ -3001,7 +3001,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     panel.set_size_request(464, 580);
     panel.append(&pager);
     panel.append(&dots);
-    let panel = rounded_clip::RoundedClipWidget::new(&panel);
+    let panel = rounded_clip::RoundedClipWidget::new_with_radius(&panel, 24.0);
     panel.set_margin_end(12);
     panel.set_margin_bottom(10);
     panel.set_halign(gtk4::Align::End);

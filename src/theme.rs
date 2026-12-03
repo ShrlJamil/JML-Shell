@@ -88,7 +88,21 @@ pub(crate) fn load_theme() -> Theme {
 pub(crate) fn theme_css(t: &Theme) -> String {
     format!(
         "
-.qs-panel {{ background-color: {panel_bg}; border-radius: 36px; color: {text}; font-family: '{font}'; }}
+.qs-panel {{ background-color: {panel_bg}; border-radius: 24px; color: {text}; font-family: '{font}'; }}
+.pop-card {{ background-color: {panel_bg}; border-radius: 16px; color: {text}; font-family: '{font}'; padding: 16px; }}
+.pop-big {{ font-size: 26px; font-weight: 700; color: {text}; }}
+.pop-status {{ font-size: 12px; font-weight: 600; color: {muted}; }}
+.pop-date {{ font-size: 12px; color: {muted}; }}
+.pop-row-label {{ font-size: 12px; color: {muted}; }}
+.pop-row-value {{ font-size: 12px; font-weight: 600; color: {text}; }}
+.pop-bar {{ min-height: 6px; }}
+.pop-bar trough {{ background-color: {sunken}; border-radius: 999px; min-height: 6px; }}
+.pop-bar progress {{ background-color: {active}; border-radius: 999px; min-height: 6px; }}
+.pop-cal-title {{ font-size: 13px; font-weight: 700; color: {text}; }}
+.pop-dow {{ font-size: 10px; font-weight: 700; color: {muted}; }}
+.pop-day {{ font-size: 12px; font-weight: 500; color: {text}; border-radius: 999px; }}
+.pop-day.dim {{ color: {muted}; }}
+.pop-day.today {{ background-color: {active}; color: {on_active}; font-weight: 700; }}
 .qs-uptime {{ font-size: 13px; font-weight: 500; color: {muted}; }}
 .qs-iconbtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-iconbtn:hover {{ background-color: {surface}; }}
@@ -143,7 +157,7 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
-.sm-panel {{ background-color: transparent; border-radius: 32px; color: {text}; font-family: '{font}'; }}
+.sm-panel {{ background-color: transparent; border-radius: 24px; color: {text}; font-family: '{font}'; }}
 .sm-body {{ background-color: {panel_bg}; }}
 .sm-rail {{ background-color: {surface_a90}; }}
 .sm-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
