@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use crate::{group_key, note_launch, task_icon, AppEntry, State};
+use crate::{group_key, note_launch, note_search_launch, task_icon, AppEntry, State};
 
 pub struct StartMenu {
     pub window: ApplicationWindow,
@@ -57,6 +57,9 @@ fn clear(box_: &GtkBox) {
 
 fn launch(ui: &Rc<Ui>, entry: &AppEntry) {
     note_launch(&ui.state, &entry.id);
+    // The search frecency records the query this launch came
+    // from (empty on the browse pages, AppProvider-style).
+    note_search_launch(&ui.state, &entry.id, &ui.search.text());
     let files: &[gio::File] = &[];
     let _ = entry
         .info
@@ -64,8 +67,41 @@ fn launch(ui: &Rc<Ui>, entry: &AppEntry) {
     ui.window.set_visible(false);
 }
 
+/// The row label's Pango markup with the matched characters
+/// in the palette accent, the way the Quickshell launcher's
+/// rich() paints them.
+fn highlight_markup(name: &str, positions: &[usize]) -> String {
+    let accent = crate::cc::accent_hex();
+    let pos: HashSet<usize> = positions.iter().copied().collect();
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        let esc = match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            _ => c.to_string(),
+        };
+        if pos.contains(&i) {
+            out.push_str(&format!("<span foreground=\"{accent}\">{esc}</span>"));
+        } else {
+            out.push_str(&esc);
+        }
+    }
+    out
+}
+
 /// One app row: the taskbar's monochrome icon and the app name.
 fn app_row(ui: &Rc<Ui>, entry: &Rc<AppEntry>) -> Button {
+    app_row_inner(ui, entry, None)
+}
+
+/// A search-result row, with the matched name characters
+/// highlighted when the name itself matched.
+fn app_row_marked(ui: &Rc<Ui>, entry: &Rc<AppEntry>, positions: &[usize]) -> Button {
+    app_row_inner(ui, entry, Some(positions))
+}
+
+fn app_row_inner(ui: &Rc<Ui>, entry: &Rc<AppEntry>, highlight: Option<&[usize]>) -> Button {
     let btn = Button::new();
     btn.add_css_class("sm-row");
     btn.set_focusable(false);
@@ -77,7 +113,11 @@ fn app_row(ui: &Rc<Ui>, entry: &Rc<AppEntry>) -> Button {
     row.set_margin_start(10);
     row.set_margin_end(10);
     row.append(&img);
-    let label = Label::new(Some(&entry.name));
+    let label = Label::new(None);
+    match highlight {
+        Some(pos) if !pos.is_empty() => label.set_markup(&highlight_markup(&entry.name, pos)),
+        _ => label.set_text(&entry.name),
+    }
     label.add_css_class("sm-row-label");
     label.set_halign(gtk4::Align::Start);
     label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -145,17 +185,18 @@ fn rebuild_frequent(ui: &Rc<Ui>) {
 }
 
 fn rebuild_results(ui: &Rc<Ui>, query: &str) {
-    let q = query.trim().to_lowercase();
-    let mut hits: Vec<Rc<AppEntry>> = shown_apps(&ui.state)
-        .into_iter()
-        .filter(|e| e.name.to_lowercase().contains(&q) || e.id.contains(&q))
-        .collect();
-    hits.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let history = ui.state.borrow().search_history.clone();
+    let hits = crate::search::search_apps(
+        &shown_apps(&ui.state),
+        query,
+        &history,
+        crate::unix_now(),
+    );
     clear(&ui.results);
-    for entry in &hits {
-        ui.results.append(&app_row(ui, entry));
+    for hit in &hits {
+        ui.results.append(&app_row_marked(ui, &hit.entry, &hit.name_positions));
     }
-    *ui.results_now.borrow_mut() = hits;
+    *ui.results_now.borrow_mut() = hits.iter().map(|h| h.entry.clone()).collect();
 }
 
 fn show_page(ui: &Rc<Ui>, page: &'static str) {

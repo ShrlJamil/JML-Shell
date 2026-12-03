@@ -32,6 +32,7 @@ mod cc;
 mod hypr;
 mod ipc;
 mod menu;
+mod search;
 
 use gtk4::gdk;
 use gtk4::gio;
@@ -224,11 +225,14 @@ fn build_bar(app: &Application) {
 
     let db = collect_apps();
     let pins = load_pins(&db);
+    let launch_counts = load_launch_counts();
+    let search_history = load_search_history(&launch_counts);
     let state = Rc::new(RefCell::new(State {
         db,
         pins,
         active_address: hypr::active_address(),
-        launch_counts: load_launch_counts(),
+        launch_counts,
+        search_history,
         ..Default::default()
     }));
 
@@ -449,12 +453,149 @@ pub(crate) fn note_launch(state: &Rc<RefCell<State>>, id: &str) {
     save_launch_counts(&counts);
 }
 
+// ---------- Search history (frecency) ----------
+
+/// One app's record in one history bucket: how much it was
+/// launched (with decay applied at record time, capped like
+/// AppProvider's recordLaunch) and when it last happened.
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchRec {
+    pub amount: f64,
+    pub last: i64,
+}
+
+/// Query bucket -> desktop id -> record. The "*" bucket holds
+/// launches made with an empty query; other buckets are keyed
+/// by the normalised query the app was launched from. Mirrors
+/// the Quickshell launcher's history shape.
+pub(crate) type SearchHistory = HashMap<String, HashMap<String, LaunchRec>>;
+
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn load_search_history(counts: &HashMap<String, u64>) -> SearchHistory {
+    let text = std::fs::read_to_string(state_json_path()).unwrap_or_default();
+    let value = serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::json!({}));
+    if let Some(buckets) = value["search_history"].as_object() {
+        let mut history = SearchHistory::new();
+        for (bucket, apps) in buckets {
+            let mut map = HashMap::new();
+            if let Some(apps) = apps.as_object() {
+                for (id, rec) in apps {
+                    if let (Some(amount), Some(last)) =
+                        (rec["amount"].as_f64(), rec["last"].as_i64())
+                    {
+                        map.insert(id.clone(), LaunchRec { amount, last });
+                    }
+                }
+            }
+            history.insert(bucket.clone(), map);
+        }
+        return history;
+    }
+    // First run with the new engine: migrate the flat launch
+    // counts into the global bucket, as AppProvider's history
+    // migration does, so the frecency starts warm.
+    let mut history = SearchHistory::new();
+    if !counts.is_empty() {
+        let now = unix_now();
+        history.insert(
+            "*".to_string(),
+            counts
+                .iter()
+                .map(|(id, n)| {
+                    (
+                        id.clone(),
+                        LaunchRec {
+                            amount: *n as f64,
+                            last: now,
+                        },
+                    )
+                })
+                .collect(),
+        );
+    }
+    history
+}
+
+fn save_search_history(history: &SearchHistory) {
+    let path = state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // Merge: state.json is shared with the Control Center's keys.
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or(serde_json::json!({}));
+    let buckets: serde_json::Map<String, serde_json::Value> = history
+        .iter()
+        .map(|(bucket, apps)| {
+            let apps: serde_json::Map<String, serde_json::Value> = apps
+                .iter()
+                .map(|(id, rec)| {
+                    (
+                        id.clone(),
+                        serde_json::json!({ "amount": rec.amount, "last": rec.last }),
+                    )
+                })
+                .collect();
+            (bucket.clone(), serde_json::Value::Object(apps))
+        })
+        .collect();
+    value["search_history"] = serde_json::Value::Object(buckets);
+    if let Ok(text) = serde_json::to_string(&value) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// Record one launch through the start menu for the search
+/// frecency: AppProvider's recordLaunch, with the query the app
+/// was launched from as the bucket (empty query -> "*").
+pub(crate) fn note_search_launch(state: &Rc<RefCell<State>>, id: &str, query: &str) {
+    let now = unix_now();
+    let snapshot = {
+        let mut st = state.borrow_mut();
+        let q = query.trim().to_lowercase();
+        let bucket_key = if q.is_empty() { "*".to_string() } else { q };
+        let bucket = st.search_history.entry(bucket_key).or_default();
+        match bucket.get_mut(id) {
+            Some(rec) => {
+                let days = ((now - rec.last).max(0) as f64) / 86_400.0;
+                let decayed = rec.amount * 0.5f64.powf(days / search::HALF_LIFE_DAYS);
+                rec.amount = (decayed + 1.0).min(search::CAP_AMOUNT);
+                rec.last = now;
+            }
+            None => {
+                bucket.insert(
+                    id.to_string(),
+                    LaunchRec {
+                        amount: 1.0,
+                        last: now,
+                    },
+                );
+            }
+        }
+        st.search_history.clone()
+    };
+    save_search_history(&snapshot);
+}
+
 // ---------- Task area ----------
 
 struct AppEntry {
     /// Desktop-file basename without ".desktop", lowercased.
     id: String,
     name: String,
+    /// The desktop file's GenericName, Exec and Keywords, read
+    /// by desktop_fields; the search engine scores against them.
+    generic_name: String,
+    exec_string: String,
+    keywords: Vec<String>,
     icon: gio::Icon,
     info: gio::AppInfo,
 }
@@ -492,6 +633,10 @@ struct State {
     /// shell. Feeds the start menu's frequent list; persisted
     /// merged into ~/.config/jml-shell/state.json.
     launch_counts: HashMap<String, u64>,
+    /// Frecency history for the start menu's search, in the
+    /// Quickshell launcher's bucketed shape; persisted merged
+    /// into state.json next to the launch counts.
+    search_history: SearchHistory,
 }
 
 /// Index the installed desktop files. A window's class is matched to
@@ -514,14 +659,18 @@ fn collect_apps() -> AppDb {
         if db.by_id.contains_key(&base) {
             continue;
         }
+        let fields = desktop_fields(&file_name);
         let entry = Rc::new(AppEntry {
             id: base.clone(),
             name: info.name().to_string(),
+            generic_name: fields.generic_name,
+            exec_string: fields.exec_string,
+            keywords: fields.keywords,
             icon,
             info,
         });
         db.by_class.insert(base.clone(), entry.clone());
-        if let Some(wm) = startup_wm_class(&file_name) {
+        if let Some(wm) = fields.wm_class {
             db.by_class.entry(wm.to_lowercase()).or_insert_with(|| entry.clone());
         }
         db.by_id.insert(base, entry);
@@ -529,9 +678,22 @@ fn collect_apps() -> AppDb {
     db
 }
 
-/// Read StartupWMClass out of a desktop file, searching the usual
-/// applications directories.
-fn startup_wm_class(file_name: &str) -> Option<String> {
+/// The desktop-file fields the shell reads itself (gio's
+/// AppInfo does not surface them): StartupWMClass for window
+/// matching, and GenericName, Exec and Keywords for the search
+/// engine. Only the first section ([Desktop Entry]) is read,
+/// so Desktop Action entries cannot leak their own Exec lines
+/// in. The first readable file in the usual applications
+/// directories wins, matching desktop-file shadowing.
+#[derive(Default)]
+struct DesktopFields {
+    wm_class: Option<String>,
+    generic_name: String,
+    exec_string: String,
+    keywords: Vec<String>,
+}
+
+fn desktop_fields(file_name: &str) -> DesktopFields {
     let mut dirs = vec![
         std::path::PathBuf::from("/usr/share/applications"),
         std::path::PathBuf::from("/usr/local/share/applications"),
@@ -545,17 +707,45 @@ fn startup_wm_class(file_name: &str) -> Option<String> {
             std::path::PathBuf::from(home).join(".local/share/applications"),
         );
     }
+    let mut fields = DesktopFields::default();
     for dir in dirs {
         let Ok(text) = std::fs::read_to_string(dir.join(file_name)) else {
             continue;
         };
+        let mut seen_section = false;
+        let mut in_first = false;
         for line in text.lines() {
-            if let Some(value) = line.trim().strip_prefix("StartupWMClass=") {
-                return Some(value.trim().to_string());
+            let t = line.trim();
+            if t.starts_with('[') {
+                if seen_section {
+                    break;
+                }
+                seen_section = true;
+                in_first = t == "[Desktop Entry]";
+                continue;
+            }
+            if !in_first {
+                continue;
+            }
+            if let Some(value) = t.strip_prefix("StartupWMClass=") {
+                fields.wm_class = Some(value.trim().to_string());
+            } else if let Some(value) = t.strip_prefix("GenericName=") {
+                fields.generic_name = value.trim().to_string();
+            } else if let Some(value) = t.strip_prefix("Exec=") {
+                if fields.exec_string.is_empty() {
+                    fields.exec_string = value.trim().to_string();
+                }
+            } else if let Some(value) = t.strip_prefix("Keywords=") {
+                fields.keywords = value
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
         }
+        return fields;
     }
-    None
+    fields
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -160,6 +160,22 @@ fn prefs_path() -> Option<std::path::PathBuf> {
     None
 }
 
+/// The palette accent as a hex string, for the one place that
+/// needs a literal colour instead of a CSS variable: the Pango
+/// markup highlighting matched characters in the start menu's
+/// search results. Same source and fallback as load_theme.
+pub(crate) fn accent_hex() -> String {
+    let palette = read_json(&std::path::PathBuf::from(format!(
+        "{}/.config/quickshell/palette.json",
+        home()
+    )))
+    .unwrap_or(serde_json::Value::Null);
+    palette["accent"]
+        .as_str()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "#618cf2".to_string())
+}
+
 fn load_theme() -> Theme {
     let palette = read_json(&std::path::PathBuf::from(format!(
         "{}/.config/quickshell/palette.json",
