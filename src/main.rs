@@ -1,10 +1,11 @@
 // JML Shell — a product-oriented desktop shell for Hyprland.
 //
-// Current form: two slim bars. The top bar is deliberately unlike
-// any other shell's: it carries only the active window's class on
-// the left and the clock on the right. The bottom bar is the
-// taskbar: a task area in the centre and the system zone (Control
-// Center cluster + notifications button) on the right. The task area
+// Current form: one bar. The top bar (active window class on
+// the left, clock on the right) was removed on the user's call:
+// the layout is a single Windows-style taskbar, with the window
+// title and workspace indicator planned as a two-row widget at
+// its left end, and the clock (time over date) at its right
+// end, after the Control Center pill. The task area
 // mixes pinned apps (from ~/.config/jml-shell/config.json) with
 // running unpinned apps, one button per app, and follows the click
 // behaviour Noctalia documents for its dock: no windows launches the
@@ -61,11 +62,11 @@ const SHELL_CSS: &str = "
 window.bar-window { background-color: #1d1f23; }
 popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { background-color: #26282e; border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
-window.topbar-window { background: transparent; }
+
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
-.win-title { font-size: 12px; font-weight: 600; }
-.clock { font-size: 12.5px; font-weight: 600; }
+.clock-time { font-size: 12.5px; font-weight: 600; color: #f2f2f2; }
+.clock-date { font-size: 10.5px; color: rgba(242,242,242,0.65); }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 0; border-radius: 999px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 .flat-btn:hover { background: rgba(255,255,255,0.12); }
@@ -189,50 +190,6 @@ fn build_bar(app: &Application) {
 
     // ---------- Control Center panel ----------
     let cc = cc::build_control_center(app);
-
-    // ---------- Top bar: window class left, clock right ----------
-    let top_window = ApplicationWindow::builder()
-        .application(app)
-        .title("JML Shell — Top Bar")
-        .build();
-    top_window.add_css_class("topbar-window");
-    top_window.init_layer_shell();
-    pin_to_primary(&top_window);
-    top_window.set_namespace(Some("jml-shell-topbar"));
-    top_window.set_layer(Layer::Top);
-    top_window.set_anchor(Edge::Left, true);
-    top_window.set_anchor(Edge::Right, true);
-    top_window.set_anchor(Edge::Top, true);
-    top_window.set_anchor(Edge::Bottom, false);
-    top_window.auto_exclusive_zone_enable();
-
-    let title_label = Label::new(None);
-    title_label.add_css_class("win-title");
-    title_label.set_halign(gtk4::Align::Start);
-    title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-    let clock = Label::new(None);
-    clock.add_css_class("clock");
-    update_clock(&clock);
-    let clock_ref = clock.downgrade();
-    glib::timeout_add_seconds_local(1, move || match clock_ref.upgrade() {
-        Some(label) => {
-            update_clock(&label);
-            glib::ControlFlow::Continue
-        }
-        None => glib::ControlFlow::Break,
-    });
-
-    let top_bar_box = CenterBox::new();
-    top_bar_box.set_orientation(Orientation::Horizontal);
-    top_bar_box.set_start_widget(Some(&title_label));
-    top_bar_box.set_end_widget(Some(&clock));
-    top_bar_box.set_margin_start(12);
-    top_bar_box.set_margin_end(12);
-    top_bar_box.set_margin_top(3);
-    top_bar_box.set_margin_bottom(3);
-    top_window.set_child(Some(&top_bar_box));
-    top_window.present();
 
     // ---------- Bottom bar ----------
     let window = ApplicationWindow::builder()
@@ -382,10 +339,39 @@ fn build_bar(app: &Application) {
     // registered.
     let tray = tray::build_tray(app, &window);
 
+    // The clock ends the bar, Windows style: time over date,
+    // two lines at the far right, after the Control Center
+    // pill.
+    let clock_box = GtkBox::new(Orientation::Vertical, 0);
+    clock_box.set_valign(gtk4::Align::Center);
+    let clock_time = Label::new(None);
+    clock_time.add_css_class("clock-time");
+    clock_time.set_halign(gtk4::Align::End);
+    let clock_date = Label::new(None);
+    clock_date.add_css_class("clock-date");
+    clock_date.set_halign(gtk4::Align::End);
+    update_clock_pair(&clock_time, &clock_date);
+    clock_box.append(&clock_time);
+    clock_box.append(&clock_date);
+    {
+        let time_ref = clock_time.downgrade();
+        let date_ref = clock_date.downgrade();
+        glib::timeout_add_seconds_local(1, move || {
+            match (time_ref.upgrade(), date_ref.upgrade()) {
+                (Some(t), Some(d)) => {
+                    update_clock_pair(&t, &d);
+                    glib::ControlFlow::Continue
+                }
+                _ => glib::ControlFlow::Break,
+            }
+        });
+    }
+
     let system_zone = GtkBox::new(Orientation::Horizontal, 8);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&tray.button);
     system_zone.append(&cc_button);
+    system_zone.append(&clock_box);
 
     let bar = CenterBox::new();
     bar.set_orientation(Orientation::Horizontal);
@@ -405,17 +391,17 @@ fn build_bar(app: &Application) {
     // bar carries a background; the top bar floats transparent.
 
     // Initial population, then live updates from the event socket.
-    refresh(&state, &tasks, &title_label);
+    refresh(&state, &tasks);
     let (tx, rx) = async_channel::unbounded::<HyprEvent>();
     std::thread::spawn(move || hypr::event_listener(tx));
     let state_events = state.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(event) = rx.recv().await {
             match event {
-                HyprEvent::WindowsChanged => refresh(&state_events, &tasks, &title_label),
+                HyprEvent::WindowsChanged => refresh(&state_events, &tasks),
                 HyprEvent::ActiveChanged(address) => {
                     state_events.borrow_mut().active_address = address;
-                    refresh(&state_events, &tasks, &title_label);
+                    refresh(&state_events, &tasks);
                 }
             }
         }
@@ -1007,7 +993,6 @@ fn task_menu(
     anchor: &Button,
     state: &Rc<RefCell<State>>,
     tasks: &GtkBox,
-    title: &Label,
     key: &str,
     entry: Option<Rc<AppEntry>>,
     windows: Vec<(String, String)>,
@@ -1072,7 +1057,6 @@ fn task_menu(
 
     let pin_state = state.clone();
     let pin_tasks = tasks.clone();
-    let pin_title = title.clone();
     let pin_key = key.to_string();
     let pin_item = menu_item(
         &pop,
@@ -1091,7 +1075,7 @@ fn task_menu(
                 }
                 save_pins(&st.pins);
             }
-            refresh(&pin_state, &pin_tasks, &pin_title);
+            refresh(&pin_state, &pin_tasks);
         },
     );
     content.append(&pin_item);
@@ -1109,7 +1093,6 @@ fn task_menu(
     state.borrow_mut().menu_open = true;
     let close_state = state.clone();
     let close_tasks = tasks.clone();
-    let close_title = title.clone();
     pop.connect_unmap(move |_| {
         let flush = {
             let mut st = close_state.borrow_mut();
@@ -1117,7 +1100,7 @@ fn task_menu(
             std::mem::take(&mut st.pending_refresh)
         };
         if flush {
-            refresh(&close_state, &close_tasks, &close_title);
+            refresh(&close_state, &close_tasks);
         }
     });
 
@@ -1128,7 +1111,7 @@ fn task_menu(
 
 /// Re-read the window list, rebuild the task buttons, and update
 /// the top bar's window-class label.
-fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
+fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox) {
     {
         let mut st = state.borrow_mut();
         if st.menu_open {
@@ -1261,7 +1244,6 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
         gesture.set_button(gdk::BUTTON_SECONDARY);
         let menu_state = state.clone();
         let menu_tasks = tasks.clone();
-        let menu_title = title.clone();
         let menu_key = key.clone();
         let menu_entry = entry.clone();
         let menu_windows: Vec<(String, String)> = windows
@@ -1279,7 +1261,6 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
                     &btn,
                     &menu_state,
                     &menu_tasks,
-                    &menu_title,
                     &menu_key,
                     menu_entry.clone(),
                     menu_windows.clone(),
@@ -1292,18 +1273,9 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox, title: &Label) {
         tasks.append(&button);
     }
 
-    // The top bar shows the active window's class with its
-    // first letter capitalised, and "Desktop" when no window
-    // is active.
-    let st = state.borrow();
-    let title_text = st
-        .clients
-        .iter()
-        .find(|c| c.address == st.active_address)
-        .map(|c| capitalize_first(&c.class))
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| "Desktop".to_string());
-    title.set_text(&title_text);
+    // The active window's class is no longer displayed here:
+    // it moves to the planned two-row widget at the bar's left
+    // end (workspace indicator above, window title below).
 }
 
 /// "kitty" -> "Kitty"; leaves the rest of the string untouched.
@@ -1556,8 +1528,23 @@ pub(crate) fn cmd_run(program: &str, args: &[&str]) {
     let _ = Command::new(program).args(args).output();
 }
 
-fn update_clock(label: &Label) {
+fn update_clock_pair(time: &Label, date: &Label) {
     let now = glib::DateTime::now_local().expect("local time");
-    let text = now.format("%H:%M").expect("format clock");
-    label.set_text(&text);
+    time.set_text(&now.format("%H:%M").expect("format clock"));
+    // Day and month names are mapped by hand: glib formats in
+    // the process locale, which is not guaranteed Indonesian.
+    const DAYS: [&str; 7] = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+    ];
+    // glib counts Monday as 1 through Sunday as 7; the table
+    // starts at Sunday.
+    let dow = (now.day_of_week() % 7) as usize;
+    let month = (now.month() - 1).clamp(0, 11) as usize;
+    date.set_text(&format!(
+        "{}, {} {}",
+        DAYS[dow],
+        now.day_of_month(),
+        MONTHS[month]
+    ));
 }
