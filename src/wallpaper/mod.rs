@@ -86,12 +86,34 @@ pub struct WallpaperEngine {
     load_gen: Cell<u64>,
 }
 
+thread_local! {
+    /// The running engine, kept so other parts of the shell
+    /// (the Settings Appearance page) can ask for a wallpaper
+    /// change without threading the handle through every
+    /// builder.
+    static ACTIVE_ENGINE: RefCell<Option<Rc<WallpaperEngine>>> =
+        const { RefCell::new(None) };
+}
+
+/// Ask the running shell's wallpaper engine to show `path`.
+/// A no-op before the engine exists.
+pub fn set_active(path: &str) {
+    ACTIVE_ENGINE.with(|slot| {
+        if let Some(engine) = slot.borrow().as_ref() {
+            engine.set(path);
+        }
+    });
+}
+
 impl WallpaperEngine {
     pub fn init(app: &Application) -> Rc<Self> {
         let engine = Rc::new(Self {
             views: RefCell::new(Vec::new()),
             current_path: RefCell::new(None),
             load_gen: Cell::new(0),
+        });
+        ACTIVE_ENGINE.with(|slot| {
+            *slot.borrow_mut() = Some(engine.clone());
         });
         engine.sync_outputs(app);
         // Outputs come and go (the dock, a monitor waking):

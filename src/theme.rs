@@ -319,6 +319,43 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .sm-greetdate {{ font-size: 12.5px; color: rgba(255,255,255,0.88); text-shadow: 0 1px 6px rgba(0,0,0,0.45); }}
 .sm-greetclock {{ font-size: 42px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 10px rgba(0,0,0,0.45); }}
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
+.set-window {{ background-color: {panel_bg}; color: {text}; font-family: '{font}'; }}
+.set-rail {{ background-color: {surface_a90}; }}
+.set-body {{ background-color: {panel_bg}; }}
+.set-title {{ font-size: 16px; font-weight: 700; color: {text}; }}
+.set-closebtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; color: {icon}; }}
+.set-closebtn:hover {{ background-color: {surface}; }}
+.set-search {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; min-height: 38px; padding: 0 10px; font-size: 13px; }}
+.set-search:focus, .set-search:focus-within {{ outline: none; box-shadow: none; }}
+.set-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
+.set-nav:hover {{ background-color: {hover}; }}
+.set-nav-active, .set-nav-active:hover {{ background-color: {raised}; }}
+.set-nav-label {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
+.set-nav-icon {{ color: {icon}; }}
+.set-section {{ font-size: 13px; font-weight: 700; color: {text}; }}
+.set-card {{ background-color: {raised}; border-radius: 16px; }}
+.set-card-label {{ font-size: 11px; font-weight: 700; letter-spacing: 0.6px; color: {muted}; }}
+.set-card-value {{ font-size: 15px; font-weight: 700; color: {text}; }}
+.set-card-sub {{ font-size: 11.5px; color: {muted}; }}
+.set-pct {{ font-size: 12px; font-weight: 600; color: {muted}; }}
+levelbar.set-level trough {{ min-height: 5px; border-radius: 3px; background-color: {sunken}; border: none; }}
+levelbar.set-level block.filled {{ background-color: {active}; border-radius: 3px; border: none; }}
+levelbar.set-level block.empty {{ background-color: transparent; border: none; }}
+.set-row-label {{ font-size: 13px; color: {muted}; }}
+.set-row-value {{ font-size: 13px; font-weight: 600; color: {text}; }}
+.set-wp-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 8px; }}
+.set-wp-card:hover {{ background-color: {raised}; }}
+.set-wp-active, .set-wp-active:hover {{ background-color: {surface}; box-shadow: inset 0 0 0 2px {active}; }}
+.set-wp-name {{ font-size: 11px; color: {muted}; }}
+.set-mode-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 0; }}
+.set-mode-card:hover {{ background-color: {raised}; }}
+.set-mode-active, .set-mode-active:hover {{ background-color: {active}; }}
+.set-mode-label {{ font-size: 13px; font-weight: 600; color: {text}; }}
+.set-mode-active .set-mode-label {{ color: {on_active}; }}
+.set-mode-icon {{ color: {icon}; }}
+.set-mode-active .set-mode-icon {{ color: {on_active}; }}
+.set-swatch {{ border-radius: 8px; }}
+.set-empty-icon {{ color: {muted}; }}
 ",
         panel_bg = t.panel_bg.css(),
         surface_a90 = format!(

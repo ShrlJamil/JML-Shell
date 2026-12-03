@@ -1,0 +1,296 @@
+//! The About page: this machine at a glance, in the
+//! reference layout — four stat cards over a software and
+//! system list. Everything is read live when the window is
+//! built, from /proc, /sys, GIO filesystem info and the
+//! shell's own Hyprland channel, so the page never goes
+//! stale while it exists.
+
+use gtk4::prelude::*;
+use gtk4::{Box as GtkBox, Grid, Image, Label, LevelBar, Orientation};
+
+fn read_trimmed(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn mem_gb() -> Option<(f64, f64, f64)> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total = None;
+    let mut avail = None;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("MemTotal:") {
+            total = v.trim().trim_end_matches(" kB").parse::<f64>().ok();
+        } else if let Some(v) = line.strip_prefix("MemAvailable:") {
+            avail = v.trim().trim_end_matches(" kB").parse::<f64>().ok();
+        }
+    }
+    let total_kb = total?;
+    let used_kb = total_kb - avail?;
+    let gb = 1_048_576.0;
+    Some((used_kb / gb, total_kb / gb, used_kb / total_kb * 100.0))
+}
+
+fn storage_gb() -> Option<(f64, f64, f64, String)> {
+    let file = gtk4::gio::File::for_path("/");
+    let info = file
+        .query_filesystem_info(
+            "filesystem::size,filesystem::free",
+            None::<&gtk4::gio::Cancellable>,
+        )
+        .ok()?;
+    let total = info.attribute_uint64("filesystem::size") as f64;
+    let free = info.attribute_uint64("filesystem::free") as f64;
+    if total <= 0.0 {
+        return None;
+    }
+    let kind = if std::path::Path::new("/sys/block/nvme0n1").exists() {
+        "NVMe SSD"
+    } else if let Some(rot) = read_trimmed("/sys/block/sda/queue/rotational") {
+        if rot == "0" { "SSD" } else { "HDD" }
+    } else {
+        "Storage"
+    };
+    let gb = 1_000_000_000.0;
+    Some((
+        (total - free) / gb,
+        total / gb,
+        (total - free) / total * 100.0,
+        kind.to_string(),
+    ))
+}
+
+fn uptime_pretty() -> String {
+    let secs = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| {
+            t.split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(0.0) as u64;
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let minutes = (secs % 3_600) / 60;
+    fn plural(n: u64, word: &str) -> String {
+        if n == 1 {
+            format!("{n} {word}")
+        } else {
+            format!("{n} {word}s")
+        }
+    }
+    if days > 0 {
+        format!("{}, {}", plural(days, "day"), plural(hours, "hour"))
+    } else if hours > 0 {
+        format!("{}, {}", plural(hours, "hour"), plural(minutes, "minute"))
+    } else {
+        plural(minutes.max(1), "minute")
+    }
+}
+
+fn os_pretty_name() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| {
+                    l.trim_start_matches("PRETTY_NAME=")
+                        .trim_matches('"')
+                        .to_string()
+                })
+        })
+        .unwrap_or_else(|| "Linux".to_string())
+}
+
+fn package_count() -> Option<usize> {
+    std::fs::read_dir("/var/lib/pacman/local")
+        .ok()
+        .map(|entries| entries.count())
+}
+
+fn card(
+    icon: &str,
+    label: &str,
+    pct: Option<f64>,
+    value: String,
+    sub: String,
+    bar: Option<f64>,
+) -> GtkBox {
+    let b = GtkBox::new(Orientation::Vertical, 4);
+    b.add_css_class("set-card");
+    b.set_margin_start(0);
+    let inner = GtkBox::new(Orientation::Vertical, 4);
+    inner.set_margin_start(14);
+    inner.set_margin_end(14);
+    inner.set_margin_top(12);
+    inner.set_margin_bottom(12);
+    let head = GtkBox::new(Orientation::Horizontal, 7);
+    let img = Image::from_icon_name(icon);
+    img.set_pixel_size(15);
+    img.add_css_class("set-empty-icon");
+    head.append(&img);
+    let lab = Label::new(Some(label));
+    lab.add_css_class("set-card-label");
+    lab.set_hexpand(true);
+    lab.set_halign(gtk4::Align::Start);
+    head.append(&lab);
+    if let Some(p) = pct {
+        let pct_label = Label::new(Some(&format!("{p:.0}%")));
+        pct_label.add_css_class("set-pct");
+        head.append(&pct_label);
+    }
+    inner.append(&head);
+    let value_label = Label::new(Some(&value));
+    value_label.add_css_class("set-card-value");
+    value_label.set_halign(gtk4::Align::Start);
+    inner.append(&value_label);
+    let sub_label = Label::new(Some(&sub));
+    sub_label.add_css_class("set-card-sub");
+    sub_label.set_halign(gtk4::Align::Start);
+    inner.append(&sub_label);
+    if let Some(v) = bar {
+        let level = LevelBar::new();
+        level.add_css_class("set-level");
+        level.set_min_value(0.0);
+        level.set_max_value(100.0);
+        level.set_value(v);
+        level.set_margin_top(6);
+        inner.append(&level);
+    }
+    b.append(&inner);
+    b
+}
+
+fn row(label: &str, value: String) -> GtkBox {
+    let r = GtkBox::new(Orientation::Horizontal, 0);
+    r.set_margin_start(14);
+    r.set_margin_end(14);
+    r.set_margin_top(7);
+    r.set_margin_bottom(7);
+    let lab = Label::new(Some(label));
+    lab.add_css_class("set-row-label");
+    lab.set_size_request(190, -1);
+    lab.set_halign(gtk4::Align::Start);
+    lab.set_xalign(0.0);
+    r.append(&lab);
+    let val = Label::new(Some(&value));
+    val.add_css_class("set-row-value");
+    val.set_hexpand(true);
+    val.set_halign(gtk4::Align::End);
+    val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    r.append(&val);
+    r
+}
+
+pub fn build() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.set_margin_start(22);
+    page.set_margin_end(22);
+    page.set_margin_top(10);
+    page.set_margin_bottom(22);
+
+    let grid = Grid::new();
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(12);
+
+    let (mem_value, mem_sub, mem_pct) = match mem_gb() {
+        Some((used, total, pct)) => (
+            format!("{total:.1} GB RAM"),
+            format!("{used:.1} / {total:.1} GB used"),
+            Some(pct),
+        ),
+        None => ("Unknown".to_string(), String::new(), None),
+    };
+    grid.attach(
+        &card("memory", "MEMORY", mem_pct, mem_value, mem_sub, mem_pct),
+        0, 0, 1, 1,
+    );
+
+    let (sto_value, sto_sub, sto_pct) = match storage_gb() {
+        Some((used, total, pct, kind)) => (
+            format!("{total:.0} GB {kind}"),
+            format!("{used:.0} / {total:.0} GB used"),
+            Some(pct),
+        ),
+        None => ("Unknown".to_string(), String::new(), None),
+    };
+    grid.attach(
+        &card("drive-harddisk", "STORAGE", sto_pct, sto_value, sto_sub, sto_pct),
+        1, 0, 1, 1,
+    );
+
+    let monitors = crate::hypr::query_monitors();
+    let (disp_value, disp_sub) = match monitors.iter().find(|m| m.focused)
+        .or_else(|| monitors.first())
+    {
+        Some(m) => {
+            let scale = if (m.scale.fract() - 0.0).abs() < 0.005 {
+                format!("{:.0}", m.scale)
+            } else {
+                format!("{:.2}", m.scale)
+            };
+            let mut sub = format!("{} · Scale {}", m.name, scale);
+            if monitors.len() > 1 {
+                sub += &format!(" · {} displays", monitors.len());
+            }
+            (
+                format!("{} x {} @ {:.0} Hz", m.width, m.height, m.refresh_rate),
+                sub,
+            )
+        }
+        None => ("Unknown".to_string(), String::new()),
+    };
+    grid.attach(
+        &card("video-display", "DISPLAY", None, disp_value, disp_sub, None),
+        0, 1, 1, 1,
+    );
+
+    let product = read_trimmed("/sys/devices/virtual/dmi/id/product_name")
+        .unwrap_or_else(|| "Unknown host".to_string());
+    let bios = read_trimmed("/sys/devices/virtual/dmi/id/bios_version")
+        .map(|v| format!("BIOS {v}"))
+        .unwrap_or_default();
+    grid.attach(
+        &card("computer", "FIRMWARE / HOST", None, product, bios, None),
+        1, 1, 1, 1,
+    );
+    page.append(&grid);
+
+    let section = Label::new(Some("Software & System"));
+    section.add_css_class("set-section");
+    section.set_halign(gtk4::Align::Start);
+    page.append(&section);
+
+    let list = GtkBox::new(Orientation::Vertical, 0);
+    list.add_css_class("set-card");
+    list.append(&row("OS / Distro", os_pretty_name()));
+    list.append(&row(
+        "Kernel Version",
+        read_trimmed("/proc/sys/kernel/osrelease")
+            .unwrap_or_else(|| "Unknown".to_string()),
+    ));
+    list.append(&row(
+        "Desktop Shell",
+        format!("JML-Shell {}", env!("CARGO_PKG_VERSION")),
+    ));
+    let compositor = crate::hypr::version_string()
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some(name), Some(ver)) => format!("{name} {ver}"),
+                _ => line,
+            }
+        })
+        .unwrap_or_else(|| "Hyprland".to_string());
+    list.append(&row("Compositor", compositor));
+    if let Some(n) = package_count() {
+        list.append(&row("Packages", format!("{n} (pacman)")));
+    }
+    list.append(&row("Uptime", uptime_pretty()));
+    page.append(&list);
+
+    page
+}

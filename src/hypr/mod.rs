@@ -81,6 +81,35 @@ pub fn query_clients() -> Vec<Client> {
         .collect()
 }
 
+
+/// One monitor as Hyprland reports it, for the Settings
+/// About and Display pages.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(rename = "refreshRate")]
+    pub refresh_rate: f64,
+    pub scale: f64,
+    pub focused: bool,
+}
+
+/// All monitors Hyprland currently knows.
+pub fn query_monitors() -> Vec<MonitorInfo> {
+    request("j/monitors")
+        .and_then(|text| serde_json::from_str::<Vec<MonitorInfo>>(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The compositor's version line ("Hyprland 0.57.2 built
+/// from branch ..."), first line only.
+pub fn version_string() -> Option<String> {
+    request("version").map(|text| {
+        text.lines().next().unwrap_or("").trim().to_string()
+    })
+}
+
 /// Focus one window by address ("0x..."). Uses the Lua dispatcher form,
 /// which is the form this Hyprland build accepts.
 pub fn focus_window(address: &str) {

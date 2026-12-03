@@ -561,7 +561,15 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     nav.append(&nav_row("system-search-symbolic", "Search", true));
     nav.append(&nav_row("folder-symbolic", "Files", false));
     nav.append(&nav_row("view-app-grid-symbolic", "Apps", false));
-    nav.append(&nav_row("preferences-system-symbolic", "Settings", false));
+    let settings_row = nav_row("preferences-system-symbolic", "Settings", false);
+    {
+        let window = window.clone();
+        settings_row.connect_clicked(move |_| {
+            window.set_visible(false);
+            crate::settings::open_settings();
+        });
+    }
+    nav.append(&settings_row);
     nav.append(&nav_row("help-about-symbolic", "About", false));
     rail_in.append(&nav);
     let rail_spacer = GtkBox::new(Orientation::Vertical, 0);

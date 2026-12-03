@@ -8,6 +8,10 @@
     #[derive(Default)]
     pub struct CoverPictureInner {
         pub texture: RefCell<Option<gdk::Texture>>,
+        /// Width the widget claims in measure. The start
+        /// menu's panel wants 292; the Settings wallpaper
+        /// grid asks for a thumbnail width instead.
+        pub fixed_width: std::cell::Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -26,7 +30,11 @@
             _for_size: i32,
         ) -> (i32, i32, i32, i32) {
             match orientation {
-                gtk4::Orientation::Horizontal => (292, 292, -1, -1),
+                gtk4::Orientation::Horizontal => {
+                    let w = self.fixed_width.get();
+                    let w = if w > 0 { w } else { 292 };
+                    (w, w, -1, -1)
+                }
                 _ => (0, 0, -1, -1),
             }
         }
@@ -65,6 +73,10 @@
     impl CoverPicture {
         pub fn new() -> Self {
             glib::Object::new()
+        }
+
+        pub fn set_fixed_width(&self, width: i32) {
+            self.imp().fixed_width.set(width);
         }
 
         pub fn set_wallpaper(&self, path: &Path) {

@@ -1,0 +1,295 @@
+//! The shell's Settings: a real Hyprland window owned by
+//! the shell process. Unlike every other surface in this
+//! crate it is NOT a layer-shell surface: it is a plain
+//! GtkWindow on its own GtkApplication id, so Hyprland
+//! manages it like any app window (taskbar entry, focus,
+//! move, resize, window rules), while it stays part of the
+//! shell — same process, same state files, opened from the
+//! Control Center gear, the start menu rail, or
+//! `jml-shell --settings`.
+//!
+//! The layout follows the start menu's family: a navigation
+//! rail rides attached to the left of the content body, two
+//! panels in one rounded card. Each page lives in its own
+//! file; Appearance and About are real, the rest are
+//! placeholders in the rail until their turn comes.
+
+use gtk4::prelude::*;
+use gtk4::{
+    Application, Box as GtkBox, Button, CssProvider, Image, Label, Orientation,
+    ScrolledWindow, SearchEntry, Stack, StackTransitionType, Window,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::theme::{load_theme, theme_css};
+
+mod about;
+mod appearance;
+
+const SETTINGS_APP_ID: &str = "dev.sahruljamil.JMLShell.Settings";
+
+thread_local! {
+    static SETTINGS_APP: RefCell<Option<Application>> =
+        const { RefCell::new(None) };
+    static SETTINGS_WIN: RefCell<Option<Window>> =
+        const { RefCell::new(None) };
+    /// The window carries its own theme provider (the global
+    /// one belongs to the Control Center), so a colour-scheme
+    /// flip from the Appearance page can reload it here.
+    static SETTINGS_PROVIDER: RefCell<Option<CssProvider>> =
+        const { RefCell::new(None) };
+}
+
+struct Page {
+    id: &'static str,
+    icon: &'static str,
+    title: &'static str,
+}
+
+const PAGES: &[Page] = &[
+    Page { id: "appearance", icon: "preferences-desktop-theme", title: "Appearance" },
+    Page { id: "display", icon: "video-display", title: "Display" },
+    Page { id: "bar", icon: "preferences-system-windows", title: "Bar" },
+    Page { id: "quick-settings", icon: "preferences-system", title: "Quick Settings" },
+    Page { id: "media", icon: "multimedia-volume-control", title: "Media" },
+    Page { id: "icons", icon: "preferences-desktop-icons", title: "Icons" },
+    Page { id: "clock-date", icon: "preferences-system-time", title: "Clock & Date" },
+    Page { id: "lock-screen", icon: "system-lock-screen", title: "Lock Screen" },
+    Page { id: "about", icon: "help-about", title: "About" },
+];
+
+/// Open the Settings window, or raise the one already open.
+pub fn open_settings() {
+    let existing = SETTINGS_WIN.with(|slot| slot.borrow().clone());
+    if let Some(win) = existing {
+        win.present();
+        return;
+    }
+    let app = SETTINGS_APP.with(|slot| {
+        if let Some(app) = slot.borrow().clone() {
+            return app;
+        }
+        let app = Application::builder()
+            .application_id(SETTINGS_APP_ID)
+            .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        *slot.borrow_mut() = Some(app.clone());
+        app
+    });
+    let win = build_window(&app);
+    SETTINGS_WIN.with(|slot| *slot.borrow_mut() = Some(win.clone()));
+    win.present();
+}
+
+/// Reload this window's theme provider from a fresh palette
+/// read. Called after the Appearance page flips the colour
+/// scheme and the palette has had a moment to regenerate.
+pub(crate) fn reload_theme() {
+    SETTINGS_PROVIDER.with(|slot| {
+        if let Some(provider) = slot.borrow().as_ref() {
+            provider.load_from_data(&theme_css(&load_theme()));
+        }
+    });
+}
+
+fn scrolled(child: &impl IsA<gtk4::Widget>) -> ScrolledWindow {
+    let sw = ScrolledWindow::new();
+    sw.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    sw.set_child(Some(child));
+    sw.set_vexpand(true);
+    sw
+}
+
+fn nav_row(page: &Page) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("set-nav");
+    btn.set_size_request(-1, 40);
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    row.set_margin_start(12);
+    row.set_margin_end(12);
+    let img = Image::from_icon_name(page.icon);
+    img.set_pixel_size(18);
+    img.add_css_class("set-nav-icon");
+    row.append(&img);
+    let label = Label::new(Some(page.title));
+    label.add_css_class("set-nav-label");
+    label.set_halign(gtk4::Align::Start);
+    row.append(&label);
+    btn.set_child(Some(&row));
+    btn
+}
+
+fn placeholder(page: &Page) -> GtkBox {
+    let b = GtkBox::new(Orientation::Vertical, 8);
+    b.set_halign(gtk4::Align::Center);
+    b.set_valign(gtk4::Align::Center);
+    let img = Image::from_icon_name(page.icon);
+    img.set_pixel_size(44);
+    img.add_css_class("set-empty-icon");
+    b.append(&img);
+    let name = Label::new(Some(page.title));
+    name.add_css_class("set-section");
+    b.append(&name);
+    let sub = Label::new(Some("This page is not built yet"));
+    sub.add_css_class("set-row-label");
+    b.append(&sub);
+    b
+}
+
+fn build_window(app: &Application) -> Window {
+    let window = Window::builder()
+        .application(app)
+        .title("JML-Shell Settings")
+        .default_width(1120)
+        .default_height(660)
+        .decorated(false)
+        .build();
+    window.add_css_class("set-window");
+    window.set_size_request(940, 560);
+
+    let provider = CssProvider::new();
+    provider.load_from_data(&theme_css(&load_theme()));
+    window
+        .style_context()
+        .add_provider(&provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    SETTINGS_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
+
+    // ---------- body ----------
+    let body = GtkBox::new(Orientation::Vertical, 0);
+    body.add_css_class("set-body");
+    body.set_hexpand(true);
+
+    let header = GtkBox::new(Orientation::Horizontal, 0);
+    header.set_margin_start(22);
+    header.set_margin_end(14);
+    header.set_margin_top(16);
+    header.set_margin_bottom(8);
+    let title = Label::new(Some("Appearance"));
+    title.add_css_class("set-title");
+    title.set_halign(gtk4::Align::Start);
+    title.set_valign(gtk4::Align::Center);
+    header.append(&title);
+    let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    header_spacer.set_hexpand(true);
+    header.append(&header_spacer);
+    let close_btn = Button::new();
+    close_btn.add_css_class("set-closebtn");
+    close_btn.set_size_request(30, 30);
+    let close_img = Image::from_icon_name("window-close-symbolic");
+    close_img.set_pixel_size(15);
+    close_btn.set_child(Some(&close_img));
+    header.append(&close_btn);
+    body.append(&header);
+
+    let stack = Stack::new();
+    stack.set_transition_type(StackTransitionType::Crossfade);
+    stack.set_transition_duration(120);
+    stack.set_vexpand(true);
+    body.append(&stack);
+
+    // ---------- rail ----------
+    let rail = GtkBox::new(Orientation::Vertical, 0);
+    rail.add_css_class("set-rail");
+    rail.set_size_request(248, -1);
+    let rail_in = GtkBox::new(Orientation::Vertical, 0);
+    rail_in.set_margin_start(14);
+    rail_in.set_margin_end(14);
+    rail_in.set_margin_top(18);
+    rail_in.set_margin_bottom(14);
+    rail_in.set_vexpand(true);
+    rail.append(&rail_in);
+
+    let search = SearchEntry::new();
+    search.set_placeholder_text(Some("Search settings"));
+    search.add_css_class("set-search");
+    rail_in.append(&search);
+
+    let nav = GtkBox::new(Orientation::Vertical, 4);
+    nav.set_margin_top(16);
+    rail_in.append(&nav);
+    let rail_spacer = GtkBox::new(Orientation::Vertical, 0);
+    rail_spacer.set_vexpand(true);
+    rail_in.append(&rail_spacer);
+
+    // ---------- pages + nav wiring ----------
+    let nav_buttons: Rc<RefCell<Vec<(&'static str, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let show_page: Rc<dyn Fn(&str)> = {
+        let stack = stack.clone();
+        let title = title.clone();
+        let nav_buttons = nav_buttons.clone();
+        Rc::new(move |id: &str| {
+            stack.set_visible_child_name(id);
+            for page in PAGES {
+                if page.id == id {
+                    title.set_text(page.title);
+                }
+            }
+            for (pid, btn) in nav_buttons.borrow().iter() {
+                if *pid == id {
+                    btn.add_css_class("set-nav-active");
+                } else {
+                    btn.remove_css_class("set-nav-active");
+                }
+            }
+        })
+    };
+
+    for page in PAGES {
+        match page.id {
+            "appearance" => {
+                stack.add_named(&scrolled(&appearance::build()), Some(page.id))
+            }
+            "about" => stack.add_named(&scrolled(&about::build()), Some(page.id)),
+            _ => stack.add_named(&placeholder(page), Some(page.id)),
+        };
+        let btn = nav_row(page);
+        {
+            let show_page = show_page.clone();
+            let id = page.id;
+            btn.connect_clicked(move |_| show_page(id));
+        }
+        if page.id == "about" {
+            rail_in.append(&btn);
+        } else {
+            nav.append(&btn);
+        }
+        nav_buttons.borrow_mut().push((page.id, btn));
+    }
+    show_page("appearance");
+
+    search.connect_search_changed({
+        let nav_buttons = nav_buttons.clone();
+        move |entry| {
+            let query = entry.text().to_string().to_lowercase();
+            for (pid, btn) in nav_buttons.borrow().iter() {
+                let page = PAGES.iter().find(|p| p.id == *pid);
+                let hit = query.is_empty()
+                    || page
+                        .map(|p| p.title.to_lowercase().contains(&query))
+                        .unwrap_or(false);
+                btn.set_visible(hit);
+            }
+        }
+    });
+
+    {
+        let window = window.clone();
+        close_btn.connect_clicked(move |_| window.close());
+    }
+    window.connect_close_request(|_| {
+        SETTINGS_WIN.with(|slot| *slot.borrow_mut() = None);
+        gtk4::glib::Propagation::Proceed
+    });
+
+    let root = GtkBox::new(Orientation::Horizontal, 0);
+    root.append(&rail);
+    root.append(&body);
+    // No rounded clip of our own: this is a real window, so
+    // its corners belong to the compositor (Hyprland's
+    // decoration rounding), not to the shell.
+    window.set_child(Some(&root));
+    window
+}

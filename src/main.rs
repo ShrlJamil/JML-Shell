@@ -34,6 +34,7 @@ mod hypr;
 mod ipc;
 mod start_menu;
 mod search;
+mod settings;
 mod theme;
 mod tray;
 mod wallpaper;
@@ -153,6 +154,17 @@ fn main() {
                     None => println!("none"),
                 }
                 return;
+            }
+        }
+    }
+    // IPC client mode: `jml-shell --settings` asks the
+    // running shell to open (or raise) its Settings window.
+    if std::env::args().any(|a| a == "--settings") {
+        match ipc::send_command("settings") {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
             }
         }
     }
@@ -665,6 +677,8 @@ fn build_bar(app: &Application) {
                 osd_show(kind);
             } else if let Some(path) = command.strip_prefix("wallpaper ") {
                 wallpaper_ipc.set(path);
+            } else if command == "settings" {
+                settings::open_settings();
             }
         }
     });

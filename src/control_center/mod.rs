@@ -1690,20 +1690,28 @@ fn refresh_full(ui: &Rc<Ui>) {
 // Actions
 // ---------------------------------------------------------------------
 
-fn toggle_dark(ui: &Rc<Ui>) {
-    let new_dark = !ui.theme.borrow().dark;
+/// Write the colour-scheme choice and regenerate the
+/// palette from it. Shared by the Dark Mode tile below and
+/// the Settings Appearance page; each caller refreshes its
+/// own UI afterwards.
+pub(crate) fn set_dark_mode(dark: bool) {
     if let Some(path) = prefs_path() {
         let mut value = read_json(&path).unwrap_or(serde_json::json!({ "version": 1 }));
         if !value["appearance"].is_object() {
             value["appearance"] = serde_json::json!({});
         }
-        value["appearance"]["darkMode"] = serde_json::json!(new_dark);
+        value["appearance"]["darkMode"] = serde_json::json!(dark);
         if let Ok(text) = serde_json::to_string_pretty(&value) {
             let _ = std::fs::write(&path, text);
         }
     }
     let script = format!("{}/.config/quickshell/scripts/theme-mode.sh", home());
-    spawn_detached(&script, &[if new_dark { "dark" } else { "light" }]);
+    spawn_detached(&script, &[if dark { "dark" } else { "light" }]);
+}
+
+fn toggle_dark(ui: &Rc<Ui>) {
+    let new_dark = !ui.theme.borrow().dark;
+    set_dark_mode(new_dark);
     apply_theme(ui);
     refresh_widgets(ui);
 }
@@ -2555,6 +2563,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     settings_btn.set_focusable(false);
     let settings_img = glyph_image("settings", theme0.icon, 20);
     settings_btn.set_child(Some(&settings_img));
+    settings_btn.connect_clicked(|_| crate::settings::open_settings());
     power_imgs.push((settings_img, "settings"));
     header.append(&settings_btn);
     let power_btn = Button::new();
