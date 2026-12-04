@@ -29,6 +29,17 @@ pub struct Client {
     pub workspace: Workspace,
     #[serde(default, rename = "focusHistoryID")]
     pub focus_history: i64,
+    /// Top-left corner in global layout coordinates.
+    #[serde(default)]
+    pub at: [i32; 2],
+    #[serde(default)]
+    pub size: [i32; 2],
+    /// Id of the monitor the window sits on (matches
+    /// MonitorInfo::id).
+    #[serde(default)]
+    pub monitor: i64,
+    #[serde(default)]
+    pub floating: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -86,7 +97,13 @@ pub fn query_clients() -> Vec<Client> {
 /// About and Display pages.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct MonitorInfo {
+    #[serde(default)]
+    pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
     pub width: u32,
     pub height: u32,
     #[serde(rename = "refreshRate")]
@@ -145,6 +162,53 @@ fn normalize_address(addr: &str) -> String {
     } else {
         format!("0x{addr}")
     }
+}
+
+/// One workspace as Hyprland reports it, for the overview:
+/// which monitor carries it and how many windows it holds.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorkspaceInfo {
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub monitor: String,
+    #[serde(default)]
+    pub windows: u32,
+}
+
+/// All workspaces Hyprland currently lists (empty ones the
+/// compositor has already forgotten are absent).
+pub fn query_workspaces() -> Vec<WorkspaceInfo> {
+    request("j/workspaces")
+        .and_then(|text| serde_json::from_str::<Vec<WorkspaceInfo>>(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Switch the view to one workspace. Uses the Lua dispatcher
+/// form, which is the form this Hyprland build accepts.
+pub fn switch_workspace(workspace: i64) {
+    let expr = format!("hl.dsp.focus({{ workspace = {workspace} }})");
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", &expr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Move one window to another workspace WITHOUT following
+/// it: `follow = false` is the field this build honours
+/// (verified live 2026-12-04; a plain move and a
+/// `silent = true` field both switch the view).
+pub fn move_window_to_workspace(address: &str, workspace: i64) {
+    let expr = format!(
+        "hl.dsp.window.move({{ window = 'address:{address}', workspace = {workspace}, follow = false }})"
+    );
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", &expr])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// Stream compositor events forever, forwarding them into `tx`.

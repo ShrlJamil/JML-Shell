@@ -32,6 +32,7 @@
 mod control_center;
 mod hypr;
 mod ipc;
+mod overview;
 mod palette;
 mod popovers;
 mod start_menu;
@@ -106,6 +107,17 @@ fn main() {
     // can drive the menu without starting a second shell.
     if std::env::args().any(|a| a == "--toggle-start-menu") {
         match ipc::send_command("toggle-start-menu") {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // IPC client mode: `jml-shell --toggle-overview` forwards
+    // the command to the running shell, bound to SUPER + TAB.
+    if std::env::args().any(|a| a == "--toggle-overview") {
+        match ipc::send_command("toggle-overview") {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("jml-shell: cannot reach the running shell: {e}");
@@ -757,6 +769,7 @@ fn build_bar(app: &Application) {
     ipc::serve(ipc_tx);
     let toggle_ipc = toggle_start_menu.clone();
     let wallpaper_ipc = wallpaper_engine.clone();
+    let app_ipc = app.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(command) = ipc_rx.recv().await {
             if command == "toggle-start-menu" {
@@ -767,6 +780,8 @@ fn build_bar(app: &Application) {
                 wallpaper_ipc.set(path);
             } else if command == "settings" {
                 settings::open_settings();
+            } else if command == "toggle-overview" {
+                overview::toggle(&app_ipc);
             }
         }
     });
