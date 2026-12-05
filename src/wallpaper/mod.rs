@@ -15,7 +15,7 @@
 //! output's view cover-crops that one texture when painting.
 
 use gtk4::gdk;
-use gtk4::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+use gtk4::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -218,23 +218,26 @@ impl WallpaperEngine {
             // so the worker hands back plain pixel data and
             // the Pixbuf is rebuilt on the main thread.
             let decoded = gio::spawn_blocking(move || -> Option<DecodedImage> {
-                let src = Pixbuf::from_file(&decode_path).ok()?;
-                let (iw, ih) = (src.width(), src.height());
-                if iw <= 0 || ih <= 0 {
-                    return None;
+                // Decode at scale, never full-size: a
+                // 5000x5000 wallpaper used to cost a 100 MB
+                // pixbuf (plus its scaled copy) on every
+                // set. A thumbnail probe yields the aspect;
+                // the box below is built so the loader's
+                // fit-inside lands on exactly the cover
+                // dimensions the old decode-then-scale
+                // produced (both box ratios equal the cover
+                // scale), and loaders scale while decoding,
+                // so the peak is the final image's size.
+                let probe = Pixbuf::from_file_at_scale(&decode_path, 256, 256, true).ok()?;
+                let aspect = probe.width().max(1) as f64 / probe.height().max(1) as f64;
+                let mut bw = ((tw as f64).max(th as f64 * aspect)).ceil() as i32;
+                let mut bh = ((th as f64).max(tw as f64 / aspect)).ceil() as i32;
+                if bw > MAX_TEXTURE_W {
+                    bh = (bh as f64 * MAX_TEXTURE_W as f64 / bw as f64).round() as i32;
+                    bw = MAX_TEXTURE_W;
                 }
-                let scale = ((tw as f64 / iw as f64).max(th as f64 / ih as f64)).min(1.0);
-                let mut nw = (iw as f64 * scale).ceil() as i32;
-                let mut nh = (ih as f64 * scale).ceil() as i32;
-                if nw > MAX_TEXTURE_W {
-                    nh = (nh as f64 * MAX_TEXTURE_W as f64 / nw as f64).round() as i32;
-                    nw = MAX_TEXTURE_W;
-                }
-                let scaled = if nw == iw && nh == ih {
-                    src
-                } else {
-                    src.scale_simple(nw.max(1), nh.max(1), InterpType::Hyper)?
-                };
+                let scaled =
+                    Pixbuf::from_file_at_scale(&decode_path, bw.max(1), bh.max(1), true).ok()?;
                 Some(DecodedImage {
                     // SAFETY: the pixbuf is alive, owned by
                     // this closure, and not mutated while the
@@ -273,6 +276,7 @@ impl WallpaperEngine {
             if !instant {
                 save_path(&path);
             }
+            crate::trim_heap();
         });
     }
 

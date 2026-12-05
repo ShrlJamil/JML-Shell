@@ -20,7 +20,7 @@ use gtk4::{
     Separator,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -71,8 +71,13 @@ struct Shared {
     window: ApplicationWindow,
     menu_window: ApplicationWindow,
     menu_box: Box,
-    flyout_card: Box,
-    menu_card: Box,
+    flyout_pose: crate::anim::PoseWidget,
+    menu_pose: crate::anim::PoseWidget,
+    anim: Rc<crate::anim::PanelAnim>,
+    /// Set once the flyout has been laid out for real;
+    /// align_cards trusts allocated widths from then
+    /// on instead of flow-box measures.
+    real_widths: Cell<bool>,
     bar_window: ApplicationWindow,
 }
 
@@ -89,9 +94,28 @@ fn align_cards(shared: &Shared) {
     if win_w <= 0 {
         return;
     }
-    let right = ((win_w as f32 - (bounds.x() + bounds.width())).round() as i32).max(0);
-    shared.flyout_card.set_margin_end(right);
-    shared.menu_card.set_margin_end(right);
+    // Centre each card on the chevron: the end margin
+    // is whatever puts the card's middle over the
+    // button's middle, clamped to the screen.
+    let center = bounds.x() + bounds.width() / 2.0;
+    for pose in [&shared.flyout_pose, &shared.menu_pose] {
+        // The caller passes the width to trust: a
+        // pre-show measure of the flow box is unstable
+        // (its natural width swings while items settle),
+        // so the map-time correction below re-runs this
+        // with the real allocated width.
+        let card_w = if shared.real_widths.get() {
+            pose.width()
+        } else {
+            pose.measure(gtk4::Orientation::Horizontal, -1).1
+        };
+        if card_w <= 0 {
+            continue;
+        }
+        let margin = (win_w as f32 - (center + card_w as f32 / 2.0)).round() as i32;
+        let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
+        pose.set_margin_end(margin);
+    }
 }
 
 fn item_title(proxy: &gio::DBusProxy, service: &str) -> String {
@@ -178,10 +202,10 @@ fn rebuild(shared: &Rc<Shared>) {
         btn.set_child(Some(&item_icon(&item.proxy)));
         btn.set_tooltip_text(Some(&item_title(&item.proxy, &item.service)));
         let proxy = item.proxy.clone();
-        let window = shared.window.clone();
+        let anim = shared.anim.clone();
         btn.connect_clicked(move |_| {
             call_item(&proxy, "Activate", Some(&(0i32, 0i32).to_variant()));
-            window.set_visible(false);
+            anim.hide();
         });
         // Right button: the item's DBusMenu when it exports
         // one, its own ContextMenu call otherwise.
@@ -199,22 +223,25 @@ fn rebuild(shared: &Rc<Shared>) {
                 open_item_menu(&shared_r, &service, &menu_path);
             } else {
                 call_item(&proxy_r, "ContextMenu", Some(&(0i32, 0i32).to_variant()));
-                shared_r.window.set_visible(false);
+                shared_r.anim.hide();
             }
         });
         btn.add_controller(right);
         let middle = GestureClick::new();
         middle.set_button(2);
         let proxy_m = item.proxy.clone();
-        let window_m = shared.window.clone();
+        let anim_m = shared.anim.clone();
         middle.connect_pressed(move |_, _, _, _| {
             call_item(&proxy_m, "SecondaryActivate", Some(&(0i32, 0i32).to_variant()));
-            window_m.set_visible(false);
+            anim_m.hide();
         });
         btn.add_controller(middle);
         shared.flow.insert(&btn, -1);
     }
-    shared.button.set_visible(!shared.items.borrow().is_empty());
+    TRAY_VIS.with(|slot| {
+        *slot.borrow_mut() = Some((shared.button.clone(), !shared.items.borrow().is_empty()));
+    });
+    refresh_visibility();
 }
 
 // ---------- DBusMenu ----------
@@ -343,7 +370,7 @@ fn open_item_menu(shared: &Rc<Shared>, service: &str, menu_path: &str) {
     for row in rows {
         shared.menu_box.append(&row);
     }
-    shared.window.set_visible(false);
+    shared.anim.hide();
     shared.menu_window.set_visible(true);
 }
 
@@ -353,7 +380,16 @@ fn open_item_menu(shared: &Rc<Shared>, service: &str, menu_path: &str) {
 /// the bottom-right corner: the same outside-click and Escape
 /// behaviour as the shell's other panels. Returns the window
 /// and the box that holds the card's content.
-fn popup_window(app: &Application, namespace: &str) -> (ApplicationWindow, Box, Box) {
+fn popup_window(
+    app: &Application,
+    namespace: &str,
+) -> (
+    ApplicationWindow,
+    Box,
+    Box,
+    crate::anim::PoseWidget,
+    Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("JML Shell")
@@ -373,17 +409,37 @@ fn popup_window(app: &Application, namespace: &str) -> (ApplicationWindow, Box, 
     backdrop.append(&spacer);
     let card = Box::new(Orientation::Vertical, 0);
     card.add_css_class("tray-card");
-    card.set_halign(gtk4::Align::End);
-    card.set_margin_end(12);
-    card.set_margin_bottom(10);
-    backdrop.append(&card);
+    // The open/close pose wraps the card (see
+    // crate::anim); alignment and margins live on the
+    // wrapper, the card fills it.
+    let pose = crate::anim::PoseWidget::new(&card);
+    pose.set_halign(gtk4::Align::End);
+    pose.set_margin_end(12);
+    pose.set_margin_bottom(10);
+    backdrop.append(&pose);
     window.set_child(Some(&backdrop));
-    {
+    // The flyout's animated hide is registered by
+    // build_tray once its animator exists; the menu
+    // window never registers one and keeps the plain
+    // hide.
+    let hide_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let hide: Rc<dyn Fn()> = {
         let win = window.clone();
+        let slot = hide_slot.clone();
+        Rc::new(move || {
+            if let Some(h) = slot.borrow().as_ref() {
+                h();
+            } else {
+                win.set_visible(false);
+            }
+        })
+    };
+    {
+        let hide = hide.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
-                win.set_visible(false);
+                hide();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -410,13 +466,13 @@ fn popup_window(app: &Application, namespace: &str) -> (ApplicationWindow, Box, 
                 .map(|b| b.contains_point(&point))
                 .unwrap_or(false);
             if !inside {
-                win.set_visible(false);
+                hide();
             }
         });
         backdrop.add_controller(click);
     }
     window.set_visible(false);
-    (window, card, backdrop)
+    (window, card, backdrop, pose, hide_slot)
 }
 
 // ---------- the watcher ----------
@@ -640,6 +696,23 @@ fn start_watcher(shared: &Rc<Shared>) {
     );
 }
 
+thread_local! {
+    /// (chevron button, has items), refreshed by every
+    /// tray rebuild so the Bar page's tray toggle can
+    /// re-derive the button's visibility on demand.
+    static TRAY_VIS: RefCell<Option<(Button, bool)>> = const { RefCell::new(None) };
+}
+
+/// Re-derive the chevron's visibility: items present
+/// AND the Bar page's tray toggle on.
+pub fn refresh_visibility() {
+    TRAY_VIS.with(|slot| {
+        if let Some((btn, has_items)) = slot.borrow().as_ref() {
+            btn.set_visible(*has_items && crate::barcfg::get().show_tray);
+        }
+    });
+}
+
 pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -652,8 +725,7 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     button.set_tooltip_text(Some("Show hidden icons"));
     button.set_visible(false);
 
-    let (window, card, _) = popup_window(app, "jml-shell-tray");
-    let flyout_card = card.clone();
+    let (window, card, _, flyout_pose, flyout_slot) = popup_window(app, "jml-shell-tray");
     let flow = gtk4::FlowBox::new();
     flow.set_max_children_per_line(4);
     flow.set_min_children_per_line(1);
@@ -662,10 +734,18 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     flow.set_row_spacing(2);
     card.append(&flow);
 
-    let (menu_window, menu_card, _) = popup_window(app, "jml-shell-tray-menu");
+    let (menu_window, menu_card, _, menu_pose, _) = popup_window(app, "jml-shell-tray-menu");
     let menu_box = Box::new(Orientation::Vertical, 2);
     menu_card.append(&menu_box);
-    let menu_card = menu_card.clone();
+
+    let anim = crate::anim::PanelAnim::new(window.clone(), {
+        let pose = flyout_pose.clone();
+        move |e| pose.set_anim(e)
+    });
+    *flyout_slot.borrow_mut() = Some({
+        let a = anim.clone();
+        Rc::new(move || a.hide()) as Rc<dyn Fn()>
+    });
 
     let conn = gio::bus_get_sync(gio::BusType::Session, Option::<&gio::Cancellable>::None)
         .expect("session bus available");
@@ -677,18 +757,28 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
         window: window.clone(),
         menu_window: menu_window.clone(),
         menu_box,
-        flyout_card,
-        menu_card,
+        flyout_pose,
+        menu_pose,
+        anim: anim.clone(),
+        real_widths: Cell::new(false),
         bar_window: bar_window.clone(),
     });
+    crate::panels::register("tray", {
+        let anim = anim.clone();
+        let menu = menu_window.clone();
+        Rc::new(move || {
+            anim.hide();
+            menu.set_visible(false);
+        })
+    });
     {
-        let win = window.clone();
         let shared_t = shared.clone();
         button.connect_clicked(move |_| {
-            if !win.is_visible() {
+            if !shared_t.anim.is_open() {
                 align_cards(&shared_t);
+                crate::panels::close_others("tray");
             }
-            win.set_visible(!win.is_visible());
+            shared_t.anim.toggle();
         });
     }
     {
@@ -699,6 +789,23 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
             } else {
                 btn.remove_css_class("cc-open");
             }
+        });
+    }
+    {
+        // Once the flyout has been mapped and laid out,
+        // re-run the alignment with the real allocated
+        // widths (the pre-show flow-box measure is
+        // unstable) and trust those from then on. The
+        // correction lands in the animation's first
+        // frames, while the card is still mostly
+        // transparent.
+        let shared_m = shared.clone();
+        window.connect_map(move |_| {
+            let shared_i = shared_m.clone();
+            glib::idle_add_local_once(move || {
+                shared_i.real_widths.set(true);
+                align_cards(&shared_i);
+            });
         });
     }
     start_watcher(&shared);

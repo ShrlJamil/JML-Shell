@@ -17,6 +17,13 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 pub struct PreviewViewInner {
     pub texture: RefCell<Option<gtk4::gdk::Texture>>,
+    /// The capture this one replaces, drawn underneath
+    /// while the new one fades in over it, so a window
+    /// whose shape just changed crossfades into its new
+    /// proportions instead of popping.
+    pub prev: RefCell<Option<gtk4::gdk::Texture>>,
+    /// Fade progress, 0..1; 1 means settled.
+    pub fade: Cell<f32>,
     pub radius: Cell<f32>,
     pub fixed: Cell<(i32, i32)>,
 }
@@ -54,18 +61,29 @@ impl WidgetImpl for PreviewViewInner {
         let Some(tex) = self.texture.borrow().clone() else {
             return;
         };
-        let (tw, th) = (tex.width() as f32, tex.height() as f32);
-        if tw <= 0.0 || th <= 0.0 {
-            return;
+        fn contain_rect(tex: &gtk4::gdk::Texture, w: f32, h: f32) -> gtk4::graphene::Rect {
+            let (tw, th) = (tex.width() as f32, tex.height() as f32);
+            let scale = (w / tw).min(h / th);
+            let (dw, dh) = (tw * scale, th * scale);
+            gtk4::graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
         }
-        let scale = (w / tw).min(h / th);
-        let (dw, dh) = (tw * scale, th * scale);
-        let rect = gtk4::graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh);
         let r = self.radius.get();
         let corner = gtk4::graphene::Size::new(r, r);
-        let rounded = gtk4::gsk::RoundedRect::new(rect, corner, corner, corner, corner);
-        snapshot.push_rounded_clip(&rounded);
-        snapshot.append_texture(&tex, &rect);
+        let clip_of = |rect: gtk4::graphene::Rect| {
+            gtk4::gsk::RoundedRect::new(rect, corner, corner, corner, corner)
+        };
+        let progress = self.fade.get();
+        snapshot.push_rounded_clip(&clip_of(contain_rect(&tex, w, h)));
+        if let Some(prev) = self.prev.borrow().clone() {
+            snapshot.append_texture(&prev, &contain_rect(&prev, w, h));
+        }
+        if progress < 1.0 {
+            snapshot.push_opacity(progress as f64);
+        }
+        snapshot.append_texture(&tex, &contain_rect(&tex, w, h));
+        if progress < 1.0 {
+            snapshot.pop();
+        }
         snapshot.pop();
     }
 }
@@ -81,7 +99,40 @@ impl PreviewView {
         let obj: Self = glib::Object::new();
         obj.imp().radius.set(radius);
         obj.imp().fixed.set((width.max(1), height.max(1)));
+        obj.imp().fade.set(1.0);
         *obj.imp().texture.borrow_mut() = Some(texture.clone());
+        obj
+    }
+
+    /// A preview whose texture fades in: over the
+    /// previous capture when there is one, out of the
+    /// dark canvas when there is not. A fixed step per
+    /// frame, the same micro-animation idiom as the rest
+    /// of the shell: about 150 ms end to end.
+    pub fn new_fading(
+        prev: Option<&gtk4::gdk::Texture>,
+        texture: &gtk4::gdk::Texture,
+        width: i32,
+        height: i32,
+        radius: f32,
+    ) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().radius.set(radius);
+        obj.imp().fixed.set((width.max(1), height.max(1)));
+        obj.imp().fade.set(0.0);
+        *obj.imp().prev.borrow_mut() = prev.cloned();
+        *obj.imp().texture.borrow_mut() = Some(texture.clone());
+        obj.add_tick_callback(|w, _| {
+            let p = w.imp().fade.get() + 0.11;
+            if p >= 1.0 {
+                w.imp().fade.set(1.0);
+                w.queue_draw();
+                return glib::ControlFlow::Break;
+            }
+            w.imp().fade.set(p);
+            w.queue_draw();
+            glib::ControlFlow::Continue
+        });
         obj
     }
 }

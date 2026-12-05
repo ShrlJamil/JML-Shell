@@ -10,8 +10,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Workspace {
+    #[serde(default)]
     pub id: i64,
 }
 
@@ -82,6 +83,22 @@ fn request(command: &str) -> Option<String> {
     Some(out)
 }
 
+/// Whether the active window is fullscreen (any
+/// fullscreen mode), for the bar's auto-hide poll.
+pub fn active_fullscreen() -> bool {
+    let Some(text) = request("j/activewindow") else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    match &v["fullscreen"] {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_i64().unwrap_or(0) > 0,
+        _ => false,
+    }
+}
+
 /// All currently mapped windows, as Hyprland reports them.
 pub fn query_clients() -> Vec<Client> {
     request("j/clients")
@@ -110,6 +127,8 @@ pub struct MonitorInfo {
     pub refresh_rate: f64,
     pub scale: f64,
     pub focused: bool,
+    #[serde(default, rename = "activeWorkspace")]
+    pub active_workspace: Workspace,
 }
 
 /// All monitors Hyprland currently knows.

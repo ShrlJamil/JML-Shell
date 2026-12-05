@@ -1,0 +1,1245 @@
+//! MediaService: MPRIS, ported from the Quickshell
+//! original.
+//!
+//! Discovers every org.mpris.MediaPlayer2.* player on
+//! the session bus, follows the daemon's
+//! NameOwnerChanged for arrivals and departures, and
+//! keeps each player's Player properties current via
+//! PropertiesChanged. The active player is the one
+//! Playing, else the most recently updated Paused one
+//! — the same pick the original made. While anything
+//! is Playing, the service asks CavaService for the
+//! spectrum (see crate::cava), exactly as shell.qml
+//! drove the QML singleton.
+//!
+//! The UI half (bar chip + player popover) lives
+//! further down this file; the service is usable on
+//! its own through `active()`, `changes()` and the
+//! transport functions.
+
+use gtk4::gio;
+use gtk4::glib;
+use gtk4::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
+const ROOT_IFACE: &str = "org.mpris.MediaPlayer2";
+const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Playback {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+impl Playback {
+    fn rank(self) -> u8 {
+        match self {
+            Playback::Playing => 2,
+            Playback::Paused => 1,
+            Playback::Stopped => 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PlayerInfo {
+    pub bus_name: String,
+    pub app: String,
+    pub status: Playback,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub art_url: String,
+    pub length_us: i64,
+    pub can_play: bool,
+    pub can_pause: bool,
+    pub can_next: bool,
+    pub can_prev: bool,
+    pub can_seek: bool,
+    pos_anchor_us: i64,
+    pos_at: Instant,
+    rate: f64,
+    updated: u64,
+}
+
+impl PlayerInfo {
+    fn new(bus_name: &str) -> Self {
+        PlayerInfo {
+            bus_name: bus_name.to_string(),
+            app: String::new(),
+            status: Playback::Stopped,
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            art_url: String::new(),
+            length_us: 0,
+            can_play: false,
+            can_pause: false,
+            can_next: false,
+            can_prev: false,
+            can_seek: false,
+            pos_anchor_us: 0,
+            pos_at: Instant::now(),
+            rate: 1.0,
+            updated: 0,
+        }
+    }
+
+    /// The playback position right now: the last
+    /// reported anchor, advanced by wall time while
+    /// Playing.
+    pub fn position_us(&self) -> i64 {
+        if self.status == Playback::Playing {
+            let elapsed = self.pos_at.elapsed().as_micros() as i64;
+            (self.pos_anchor_us + (elapsed as f64 * self.rate) as i64)
+                .clamp(0, self.length_us.max(0))
+        } else {
+            self.pos_anchor_us
+        }
+    }
+
+    pub fn has_media(&self) -> bool {
+        !self.title.is_empty() || self.length_us > 0
+    }
+}
+
+struct Service {
+    conn: gio::DBusConnection,
+    players: RefCell<HashMap<String, PlayerInfo>>,
+    seq: Cell<u64>,
+    cava_wanted: Cell<bool>,
+    // One channel per subscriber: async_channel is
+    // multi-producer multi-consumer with each message
+    // going to exactly ONE receiver, so sharing a
+    // single receiver between the bar chip and the
+    // popover starved whichever lost the race (the
+    // popover's icon went stale that way).
+    subscribers: RefCell<Vec<async_channel::Sender<()>>>,
+}
+
+thread_local! {
+    static SERVICE: RefCell<Option<Rc<Service>>> = const { RefCell::new(None) };
+}
+
+fn with_service<R>(f: impl FnOnce(&Rc<Service>) -> R) -> Option<R> {
+    SERVICE.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+fn notify(svc: &Service) {
+    svc.subscribers
+        .borrow_mut()
+        .retain(|tx| tx.try_send(()).is_ok());
+    // Drive CavaService off the aggregate state.
+    let any_playing = svc
+        .players
+        .borrow()
+        .values()
+        .any(|p| p.status == Playback::Playing);
+    if any_playing != svc.cava_wanted.get() {
+        svc.cava_wanted.set(any_playing);
+        crate::cava::set_wanted(any_playing);
+    }
+}
+
+/// Start the service (idempotent): enumerate the
+/// players already on the bus and subscribe to
+/// arrivals, departures and property changes.
+pub fn start() {
+    let already = SERVICE.with(|slot| slot.borrow().is_some());
+    if already {
+        return;
+    }
+    let Ok(conn) = gio::bus_get_sync(
+        gio::BusType::Session,
+        Option::<&gio::Cancellable>::None,
+    ) else {
+        return;
+    };
+    let svc = Rc::new(Service {
+        conn,
+        players: RefCell::new(HashMap::new()),
+        seq: Cell::new(0),
+        cava_wanted: Cell::new(false),
+        subscribers: RefCell::new(Vec::new()),
+    });
+    SERVICE.with(|slot| *slot.borrow_mut() = Some(svc.clone()));
+
+    // Arrivals and departures.
+    {
+        let svc_c = svc.clone();
+        svc.conn.signal_subscribe(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |conn, _, _, _, _, params| {
+                let Some((name, _old, new)) = params.get::<(String, String, String)>() else {
+                    return;
+                };
+                if !name.starts_with(MPRIS_PREFIX) {
+                    return;
+                }
+                if new.is_empty() {
+                    svc_c.players.borrow_mut().remove(&name);
+                    notify(&svc_c);
+                } else {
+                    track_player(&svc_c, conn.clone(), &name);
+                }
+            },
+        );
+    }
+    // Whoever is already here.
+    if let Ok(reply) = svc.conn.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ListNames",
+        None,
+        None,
+        gio::DBusCallFlags::NONE,
+        3000,
+        Option::<&gio::Cancellable>::None,
+    ) {
+        if let Some((names,)) = reply.get::<(Vec<String>,)>() {
+            for name in names {
+                if name.starts_with(MPRIS_PREFIX) {
+                    track_player(&svc, svc.conn.clone(), &name);
+                }
+            }
+        }
+    }
+    notify(&svc);
+}
+
+/// Register one player: read its properties now and
+/// follow its PropertiesChanged from here on.
+fn track_player(svc: &Rc<Service>, conn: gio::DBusConnection, name: &str) {
+    if svc.players.borrow().contains_key(name) {
+        refresh_player(svc, name);
+        return;
+    }
+    svc.players
+        .borrow_mut()
+        .insert(name.to_string(), PlayerInfo::new(name));
+    {
+        let svc_c = svc.clone();
+        let name_c = name.to_string();
+        conn.signal_subscribe(
+            Some(name),
+            Some(PROPS_IFACE),
+            Some("PropertiesChanged"),
+            Some(PLAYER_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, params| {
+                // (interface, changed a{sv}, invalidated as)
+                let Some(iface) = params.child_value(0).get::<String>() else {
+                    return;
+                };
+                if iface != PLAYER_IFACE {
+                    return;
+                }
+                let changed = params.child_value(1);
+                svc_c.seq.set(svc_c.seq.get() + 1);
+                let seq = svc_c.seq.get();
+                let mut players = svc_c.players.borrow_mut();
+                if let Some(info) = players.get_mut(&name_c) {
+                    apply_player_props(info, &changed, seq);
+                }
+                drop(players);
+                notify(&svc_c);
+            },
+        );
+    }
+    {
+        let svc_c = svc.clone();
+        let name_c = name.to_string();
+        conn.signal_subscribe(
+            Some(name),
+            Some(PLAYER_IFACE),
+            Some("Seeked"),
+            Some(PLAYER_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, params| {
+                let Some((pos,)) = params.get::<(i64,)>() else {
+                    return;
+                };
+                let mut players = svc_c.players.borrow_mut();
+                if let Some(info) = players.get_mut(&name_c) {
+                    info.pos_anchor_us = pos;
+                    info.pos_at = Instant::now();
+                }
+                drop(players);
+                notify(&svc_c);
+            },
+        );
+    }
+    refresh_player(svc, name);
+    // Identity comes from the root interface.
+    if let Ok(reply) = svc.conn.call_sync(
+        Some(name),
+        PLAYER_PATH,
+        PROPS_IFACE,
+        "GetAll",
+        Some(&(ROOT_IFACE.to_string(),).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        3000,
+        Option::<&gio::Cancellable>::None,
+    ) {
+        let dict = reply.child_value(0);
+        let identity = dict_get(&dict, "Identity")
+            .and_then(|v| v.get::<String>());
+        let mut players = svc.players.borrow_mut();
+        if let Some(info) = players.get_mut(name) {
+            info.app = identity.unwrap_or_else(|| fallback_app_name(name));
+            if info.app.is_empty() {
+                info.app = fallback_app_name(name);
+            }
+        }
+    }
+    notify(svc);
+}
+
+
+/// Look a key up in an a{sv} dict variant (the
+/// value comes back unwrapped).
+fn dict_get(dict: &glib::Variant, key: &str) -> Option<glib::Variant> {
+    glib::VariantDict::new(Some(dict)).lookup_value(key, None)
+}
+
+fn fallback_app_name(bus_name: &str) -> String {
+    let tail = bus_name.strip_prefix(MPRIS_PREFIX).unwrap_or(bus_name);
+    let first = tail.split('.').next().unwrap_or(tail);
+    let mut chars = first.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => first.to_string(),
+    }
+}
+
+/// Pull the full Player property set for one player.
+fn refresh_player(svc: &Rc<Service>, name: &str) {
+    let Ok(reply) = svc.conn.call_sync(
+        Some(name),
+        PLAYER_PATH,
+        PROPS_IFACE,
+        "GetAll",
+        Some(&(PLAYER_IFACE.to_string(),).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        3000,
+        Option::<&gio::Cancellable>::None,
+    ) else {
+        return;
+    };
+    let dict = reply.child_value(0);
+    svc.seq.set(svc.seq.get() + 1);
+    let seq = svc.seq.get();
+    let mut players = svc.players.borrow_mut();
+    if let Some(info) = players.get_mut(name) {
+        apply_player_props(info, &dict, seq);
+    }
+    drop(players);
+    notify(svc);
+}
+
+/// Apply an a{sv} of Player properties (a full GetAll
+/// result or a PropertiesChanged delta) to a player.
+fn apply_player_props(info: &mut PlayerInfo, dict: &glib::Variant, seq: u64) {
+    let mut touched = false;
+    if let Some(v) = dict_get(&dict, "PlaybackStatus") {
+        if let Some(s) = v.get::<String>() {
+            info.status = match s.as_str() {
+                "Playing" => Playback::Playing,
+                "Paused" => Playback::Paused,
+                _ => Playback::Stopped,
+            };
+            touched = true;
+        }
+    }
+    // Metadata before Position, so a Position from
+    // the same property set always lands after any
+    // track-change anchor reset.
+    if let Some(meta) = dict_get(&dict, "Metadata") {
+        apply_metadata(info, &meta);
+        touched = true;
+    }
+    if let Some(v) = dict_get(&dict, "Rate") {
+        if let Some(r) = v.get::<f64>() {
+            info.rate = if r > 0.0 { r } else { 1.0 };
+        }
+    }
+    if let Some(v) = dict_get(&dict, "Position") {
+        if let Some(p) = v.get::<i64>() {
+            info.pos_anchor_us = p;
+            info.pos_at = Instant::now();
+        }
+    }
+    if let Some(v) = dict_get(&dict, "CanPlay") {
+        info.can_play = v.get::<bool>().unwrap_or(info.can_play);
+    }
+    if let Some(v) = dict_get(&dict, "CanPause") {
+        info.can_pause = v.get::<bool>().unwrap_or(info.can_pause);
+    }
+    if let Some(v) = dict_get(&dict, "CanGoNext") {
+        info.can_next = v.get::<bool>().unwrap_or(info.can_next);
+    }
+    if let Some(v) = dict_get(&dict, "CanGoPrevious") {
+        info.can_prev = v.get::<bool>().unwrap_or(info.can_prev);
+    }
+    if let Some(v) = dict_get(&dict, "CanSeek") {
+        info.can_seek = v.get::<bool>().unwrap_or(info.can_seek);
+    }
+    if touched {
+        info.updated = seq;
+    }
+}
+
+fn apply_metadata(info: &mut PlayerInfo, meta: &glib::Variant) {
+    // The position anchor resets only when the track
+    // itself changes; a metadata delta for the same
+    // track must not throw away a Position applied
+    // from the same property set.
+    let prev_title = info.title.clone();
+    let prev_length = info.length_us;
+    info.title = dict_get(&meta, "xesam:title")
+        .and_then(|v| v.get::<String>())
+        .unwrap_or_default();
+    info.artist = dict_get(&meta, "xesam:artist")
+        .map(|v| {
+            let mut parts = Vec::new();
+            for i in 0..v.n_children() {
+                if let Some(s) = v.child_value(i).get::<String>() {
+                    parts.push(s);
+                }
+            }
+            parts.join(", ")
+        })
+        .unwrap_or_default();
+    info.album = dict_get(&meta, "xesam:album")
+        .and_then(|v| v.get::<String>())
+        .unwrap_or_default();
+    info.art_url = dict_get(&meta, "mpris:artUrl")
+        .and_then(|v| v.get::<String>())
+        .unwrap_or_default();
+    info.length_us = dict_get(&meta, "mpris:length")
+        .and_then(|v| v.get::<i64>())
+        .unwrap_or(0);
+    if !prev_title.is_empty()
+        && (info.title != prev_title || info.length_us != prev_length)
+    {
+        info.pos_anchor_us = 0;
+        info.pos_at = Instant::now();
+    }
+}
+
+/// The player the UI speaks for: Playing first, then
+/// the most recently updated Paused/Stopped one with
+/// media.
+pub fn active() -> Option<PlayerInfo> {
+    with_service(|svc| {
+        let players = svc.players.borrow();
+        players
+            .values()
+            .filter(|p| p.has_media())
+            .max_by_key(|p| (p.status.rank(), p.updated))
+            .cloned()
+    })
+    .flatten()
+}
+
+/// All known players with media (for future pickers).
+pub fn players() -> Vec<PlayerInfo> {
+    with_service(|svc| {
+        svc.players
+            .borrow()
+            .values()
+            .filter(|p| p.has_media())
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+thread_local! {
+    /// The bar chip's parts, so the Bar page's media
+    /// toggle can refresh the chip from outside.
+    static CHIP_PARTS: RefCell<Option<Rc<ChipParts>>> = const { RefCell::new(None) };
+}
+
+/// Re-run the chip refresh (the Bar page's media
+/// visibility toggle pokes this).
+pub fn poke_chip_refresh() {
+    CHIP_PARTS.with(|slot| {
+        if let Some(parts) = slot.borrow().as_ref() {
+            refresh_chip(parts);
+        }
+    });
+}
+
+/// A fresh subscription that fires whenever any
+/// player's state changes. Each caller gets its own
+/// channel (see the Service note on subscribers).
+pub fn changes() -> Option<async_channel::Receiver<()>> {
+    with_service(|svc| {
+        let (tx, rx) = async_channel::unbounded::<()>();
+        svc.subscribers.borrow_mut().push(tx);
+        rx
+    })
+}
+
+fn call_active(method: &str, params: Option<&glib::Variant>) {
+    let Some(info) = active() else { return };
+    with_service(|svc| {
+        let _ = svc.conn.call_sync(
+            Some(&info.bus_name),
+            PLAYER_PATH,
+            PLAYER_IFACE,
+            method,
+            params,
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            Option::<&gio::Cancellable>::None,
+        );
+    });
+}
+
+pub fn play_pause() {
+    call_active("PlayPause", None);
+}
+
+pub fn next() {
+    call_active("Next", None);
+}
+
+pub fn previous() {
+    call_active("Previous", None);
+}
+
+/// Seek to an absolute position using the relative
+/// Seek method (no object-path variant needed).
+pub fn seek_to(position_us: i64) {
+    let Some(info) = active() else { return };
+    if !info.can_seek {
+        return;
+    }
+    let offset = position_us - info.position_us();
+    if offset != 0 {
+        call_active("Seek", Some(&(offset,).to_variant()));
+    }
+}
+
+// ---------- UI: bar chip + player popover ----------
+
+use gtk4::{
+    Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Image, Label,
+    Orientation,
+};
+use std::path::PathBuf;
+use gtk4_layer_shell::LayerShell as _;
+use std::time::Duration;
+
+const CHIP_VIZ_BARS: usize = 3;
+
+fn fmt_time(us: i64) -> String {
+    if us <= 0 {
+        return "0:00".to_string();
+    }
+    let s = us / 1_000_000;
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let r = s % 60;
+    if h > 0 {
+        format!("{}:{:02}:{:02}", h, m, r)
+    } else {
+        format!("{}:{:02}", m, r)
+    }
+}
+
+/// Draw spectrum bars (rounded tops, accent colour)
+/// into a cairo context. With no live cava data every
+/// bar sits at the 2px baseline — the Quickshell
+/// services' resting look.
+fn draw_bars(cr: &gtk4::cairo::Context, w: f64, h: f64, count: usize, c: crate::theme::Rgb) {
+    let (r, g, b) = (
+        c.0 as f64 / 255.0,
+        c.1 as f64 / 255.0,
+        c.2 as f64 / 255.0,
+    );
+    cr.set_source_rgb(r, g, b);
+    let data = crate::cava::bars();
+    let gap = 2.0;
+    let bw = ((w - gap * (count as f64 - 1.0)) / count as f64).max(1.0);
+    for i in 0..count {
+        let v = if data.is_empty() {
+            0.0
+        } else if count == 3 {
+            // Low / mid / high taps: each bar averages
+            // its third of the spectrum, the way the
+            // Quickshell MediaPreview read CavaService.
+            let third = data.len() / 3;
+            let start = i * third;
+            let end = if i == 2 { data.len() } else { start + third };
+            let slice = &data[start..end.max(start + 1).min(data.len())];
+            slice.iter().sum::<f32>() / slice.len() as f32
+        } else {
+            let idx = (i * data.len() / count).min(data.len() - 1);
+            data[idx]
+        };
+        let bh = (2.0 + v as f64 * (h - 3.0)).min(h);
+        let x = i as f64 * (bw + gap);
+        let y = h - bh;
+        let rad = (bw / 2.0).min(bh / 2.0);
+        cr.new_sub_path();
+        cr.arc(x + rad, y + rad, rad, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+        cr.arc(
+            x + bw - rad,
+            y + rad,
+            rad,
+            3.0 * std::f64::consts::FRAC_PI_2,
+            0.0,
+        );
+        cr.line_to(x + bw, h);
+        cr.line_to(x, h);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+}
+
+struct ChipParts {
+    button: Button,
+    title: Label,
+    playing: Rc<Cell<bool>>,
+    card: crate::squircle::SquircleCard,
+    art_area: DrawingArea,
+    art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>>,
+    art_seen: Rc<RefCell<String>>,
+}
+
+fn refresh_chip(parts: &ChipParts) {
+    let info = active();
+    match &info {
+        Some(p) => {
+            parts.button.set_visible(crate::barcfg::get().show_media);
+            let text = if p.title.is_empty() {
+                p.app.clone()
+            } else {
+                p.title.clone()
+            };
+            if parts.title.text() != text {
+                parts.title.set_text(&text);
+            }
+            parts.playing.set(p.status == Playback::Playing);
+            // Cover art follows the track: load on
+            // change, hide the slot when the track
+            // carries none.
+            if *parts.art_seen.borrow() != p.art_url {
+                parts.art_seen.borrow_mut().clone_from(&p.art_url);
+                let tex = art_file_path(&p.art_url).and_then(|path| {
+                    gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 128, 128, true).ok()
+                });
+                parts.art_area.set_visible(tex.is_some());
+                *parts.art_tex.borrow_mut() = tex;
+                parts.art_area.queue_draw();
+            }
+        }
+        None => {
+            parts.button.set_visible(false);
+            parts.playing.set(false);
+        }
+    }
+}
+
+/// The bar chip: mini spectrum + track title, sitting
+/// between the workspace widget and the centred apps
+/// (the placement Sahrul specified). Hidden while no
+/// player exists. Clicking toggles the player popover.
+pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
+    let button = Button::new();
+    button.add_css_class("flat-btn");
+    button.add_css_class("media-chip-btn");
+    button.set_valign(gtk4::Align::Center);
+    button.set_visible(false);
+    button.set_cursor_from_name(Some("pointer"));
+    // Island layout, left to right: cover art, the
+    // title, then the 3-bar spectrum on the right —
+    // even 8px spacing between the three items. The
+    // island nearly fills the bar's height (32px art
+    // + 4px margins = 40 of 48), leaving a small gap
+    // above and below, as Sahrul asked.
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+    row.set_margin_start(6);
+    row.set_margin_end(10);
+    row.set_margin_top(4);
+    row.set_margin_bottom(4);
+    let art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
+    let art_area = DrawingArea::new();
+    art_area.set_size_request(32, 32);
+    art_area.set_valign(gtk4::Align::Center);
+    art_area.set_visible(false);
+    {
+        let tex_c = art_tex.clone();
+        art_area.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (w as f64, h as f64);
+            crate::squircle::path(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);
+            cr.clip();
+            if let Some(pb) = tex_c.borrow().as_ref() {
+                let (pw, ph) = (pb.width() as f64, pb.height() as f64);
+                let s = (w / pw).max(h / ph);
+                let (nw, nh) = (pw * s, ph * s);
+                cr.save().ok();
+                cr.translate((w - nw) / 2.0, (h - nh) / 2.0);
+                cr.scale(s, s);
+                cr.set_source_pixbuf(pb, 0.0, 0.0);
+                cr.paint().ok();
+                cr.restore().ok();
+            }
+        });
+    }
+    row.append(&art_area);
+    let title = Label::new(None);
+    title.add_css_class("media-chip-title");
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    title.set_max_width_chars(24);
+    title.set_xalign(0.0);
+    title.set_valign(gtk4::Align::Center);
+    row.append(&title);
+    let viz = DrawingArea::new();
+    viz.set_size_request(18, 18);
+    viz.set_valign(gtk4::Align::Center);
+    viz.set_draw_func(|_, cr, w, h| {
+        draw_bars(cr, w as f64, h as f64, CHIP_VIZ_BARS, crate::theme::Rgb(255, 255, 255))
+    });
+    row.append(&viz);
+    // The island: a black G2 (superellipse) background
+    // card behind the content — Sahrul asked for a
+    // Dynamic-Island-style background in black, with
+    // the shell's usual G2 corners, not a full pill.
+    let card = crate::squircle::SquircleCard::new(&row, 10.0);
+    card.set_color(crate::theme::Rgb(0, 0, 0));
+    button.set_child(Some(&card));
+
+    let parts = Rc::new(ChipParts {
+        button: button.clone(),
+        title,
+        playing: Rc::new(Cell::new(false)),
+        card,
+        art_area,
+        art_tex,
+        art_seen: Rc::new(RefCell::new(String::new())),
+    });
+    CHIP_PARTS.with(|slot| *slot.borrow_mut() = Some(parts.clone()));
+    refresh_chip(&parts);
+
+    // Live refresh on service changes.
+    if let Some(rx) = changes() {
+        let parts_c = parts.clone();
+        glib::spawn_future_local(async move {
+            while rx.recv().await.is_ok() {
+                refresh_chip(&parts_c);
+            }
+        });
+    }
+    // Slow tick: cava crash recovery + missed-signal
+    // insurance.
+    {
+        let parts_c = parts.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            crate::cava::reconcile();
+            refresh_chip(&parts_c);
+            glib::ControlFlow::Continue
+        });
+    }
+    // Spectrum tick, only while the chip is on screen.
+    let viz_running = Rc::new(Cell::new(false));
+    {
+        let viz_c = viz.clone();
+        let playing = parts.playing.clone();
+        let running = viz_running.clone();
+        viz.connect_map(move |_| {
+            if running.get() {
+                return;
+            }
+            running.set(true);
+            let viz_c = viz_c.clone();
+            let playing = playing.clone();
+            let running = running.clone();
+            glib::timeout_add_local(Duration::from_millis(33), move || {
+                if !viz_c.is_mapped() {
+                    running.set(false);
+                    return glib::ControlFlow::Break;
+                }
+                if playing.get() {
+                    viz_c.queue_draw();
+                }
+                glib::ControlFlow::Continue
+            });
+        });
+    }
+    {
+        let app_c = app.clone();
+        let bar_c = bar.clone();
+        button.connect_clicked(move |btn| {
+            toggle_popover(&app_c, btn, &bar_c);
+        });
+    }
+    button
+}
+
+// ---------- the player popover ----------
+
+struct PopUi {
+    window: ApplicationWindow,
+    anim: Rc<crate::anim::PanelAnim>,
+    pose: crate::anim::PoseWidget,
+    app_label: Label,
+    title: Label,
+    artist: Label,
+    art_box: GtkBox,
+    art_area: DrawingArea,
+    art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>>,
+    art_seen: Rc<RefCell<String>>,
+    scale: crate::control_center::qs_scale::QsScale,
+    cur_label: Label,
+    len_label: Label,
+    play_image: Image,
+    prev_btn: Button,
+    play_btn: Button,
+    next_btn: Button,
+    open_flag: Rc<Cell<bool>>,
+    last_scrub: Rc<Cell<Option<Instant>>>,
+    setting_scale: Rc<Cell<bool>>,
+}
+
+thread_local! {
+    static POP: RefCell<Option<Rc<PopUi>>> = const { RefCell::new(None) };
+}
+
+fn art_file_path(url: &str) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://")?;
+    let raw = raw.strip_prefix("localhost").unwrap_or(raw);
+    // Minimal percent-decoding for file URLs.
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+fn refresh_pop(ui: &PopUi) {
+    let Some(info) = active() else {
+        ui.anim.hide();
+        return;
+    };
+    if ui.app_label.text() != info.app {
+        ui.app_label.set_text(&info.app);
+    }
+    let title = if info.title.is_empty() {
+        "Unknown title".to_string()
+    } else {
+        info.title.clone()
+    };
+    if ui.title.text() != title {
+        ui.title.set_text(&title);
+    }
+    let artist = if !info.artist.is_empty() {
+        info.artist.clone()
+    } else {
+        info.album.clone()
+    };
+    if ui.artist.text() != artist {
+        ui.artist.set_text(&artist);
+    }
+    // Art, decoded bounded, swapped only on change.
+    if *ui.art_seen.borrow() != info.art_url {
+        *ui.art_seen.borrow_mut() = info.art_url.clone();
+        let path = art_file_path(&info.art_url);
+        let tex = path
+            .as_ref()
+            .and_then(|p| gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 288, 288, true).ok());
+        let has = tex.is_some();
+        *ui.art_tex.borrow_mut() = tex;
+        ui.art_box.set_visible(has);
+        ui.art_area.queue_draw();
+    }
+    let icon = if info.status == Playback::Playing {
+        "media-playback-pause-symbolic"
+    } else {
+        "media-playback-start-symbolic"
+    };
+    ui.play_image.set_icon_name(Some(icon));
+    ui.prev_btn.set_sensitive(info.can_prev);
+    ui.next_btn.set_sensitive(info.can_next);
+    ui.play_btn.set_sensitive(info.can_play || info.can_pause);
+    refresh_progress(ui, &info);
+}
+
+fn refresh_progress(ui: &PopUi, info: &PlayerInfo) {
+    let frac = if info.length_us > 0 {
+        (info.position_us() as f64 / info.length_us as f64).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scrubbing = ui
+        .last_scrub
+        .get()
+        .map(|t| t.elapsed() < Duration::from_millis(700))
+        .unwrap_or(false);
+    // QsScale speaks percent (0..100), like the
+    // Control Center sliders it was built for.
+    let pct = frac * 100.0;
+    if !scrubbing && (ui.scale.value() - pct).abs() > 0.1 {
+        // QsScale reports programmatic sets through
+        // the same value-changed hook as user drags;
+        // the guard keeps the progress refresh from
+        // seeking against itself.
+        ui.setting_scale.set(true);
+        ui.scale.set_value(pct);
+        ui.setting_scale.set(false);
+    }
+    ui.cur_label.set_text(&fmt_time(info.position_us()));
+    ui.len_label.set_text(&fmt_time(info.length_us));
+}
+
+fn build_popover(app: &Application) -> Rc<PopUi> {
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("JML Shell")
+        .build();
+    window.add_css_class("cc-window");
+    window.init_layer_shell();
+    crate::pin_to_primary(&window);
+    window.set_namespace(Some("jml-media-pop"));
+    window.set_layer(gtk4_layer_shell::Layer::Top);
+    for edge in [
+        gtk4_layer_shell::Edge::Top,
+        gtk4_layer_shell::Edge::Bottom,
+        gtk4_layer_shell::Edge::Left,
+        gtk4_layer_shell::Edge::Right,
+    ] {
+        window.set_anchor(edge, true);
+    }
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
+    let backdrop = GtkBox::new(Orientation::Vertical, 0);
+    let spacer = GtkBox::new(Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+    backdrop.append(&spacer);
+    let card = GtkBox::new(Orientation::Vertical, 10);
+    card.add_css_class("pop-card");
+    card.set_size_request(348, -1);
+    card.set_margin_start(14);
+    card.set_margin_end(14);
+    card.set_margin_top(12);
+    card.set_margin_bottom(12);
+    let pose = crate::anim::PoseWidget::new(&card);
+    pose.set_halign(gtk4::Align::Start);
+    pose.set_margin_start(12);
+    pose.set_margin_bottom(10);
+    backdrop.append(&pose);
+    window.set_child(Some(&backdrop));
+
+    // Header: which app is playing.
+    let app_label = Label::new(None);
+    app_label.add_css_class("media-app");
+    app_label.set_xalign(0.0);
+    card.append(&app_label);
+
+    // Art + title / artist.
+    let head = GtkBox::new(Orientation::Horizontal, 12);
+    let art_box = GtkBox::new(Orientation::Horizontal, 0);
+    let art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>> =
+        Rc::new(RefCell::new(None));
+    let art_area = DrawingArea::new();
+    art_area.set_size_request(72, 72);
+    {
+        let tex_c = art_tex.clone();
+        art_area.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (w as f64, h as f64);
+            // Rounded clip, then cover-paint the
+            // texture centred (a custom draw because a
+            // GtkPicture's natural size fights the
+            // fixed 72px slot).
+            let r = 12.0;
+            cr.new_sub_path();
+            cr.arc(w - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+            cr.arc(w - r, h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+            cr.arc(r, h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+            cr.arc(r, r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+            cr.close_path();
+            cr.clip();
+            if let Some(pb) = tex_c.borrow().as_ref() {
+                let (tw, th) = (pb.width() as f64, pb.height() as f64);
+                if tw > 0.0 && th > 0.0 {
+                    let scale = (w / tw).max(h / th);
+                    let dx = (w - tw * scale) / 2.0;
+                    let dy = (h - th * scale) / 2.0;
+                    cr.translate(dx, dy);
+                    cr.scale(scale, scale);
+                    cr.set_source_pixbuf(pb, 0.0, 0.0);
+                    let _ = cr.paint();
+                }
+            }
+        });
+    }
+    art_box.append(&art_area);
+    art_box.set_visible(false);
+    head.append(&art_box);
+    let meta = GtkBox::new(Orientation::Vertical, 3);
+    meta.set_valign(gtk4::Align::Center);
+    let title = Label::new(None);
+    title.add_css_class("media-title");
+    title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_lines(2);
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    meta.append(&title);
+    let artist = Label::new(None);
+    artist.add_css_class("media-dim");
+    artist.set_xalign(0.0);
+    artist.set_wrap(true);
+    artist.set_lines(2);
+    artist.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    meta.append(&artist);
+    head.append(&meta);
+    card.append(&head);
+
+    // Progress: scale + time labels.
+    let scale = crate::control_center::qs_scale::QsScale::new();
+    {
+        let t = crate::palette::current_theme();
+        scale.set_colors(t.panel_surface, t.active);
+    }
+    card.append(&scale);
+    let times = GtkBox::new(Orientation::Horizontal, 0);
+    let cur_label = Label::new(Some("0:00"));
+    cur_label.add_css_class("media-time");
+    cur_label.set_xalign(0.0);
+    times.append(&cur_label);
+    let times_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    times_spacer.set_hexpand(true);
+    times.append(&times_spacer);
+    let len_label = Label::new(Some("0:00"));
+    len_label.add_css_class("media-time");
+    len_label.set_xalign(1.0);
+    times.append(&len_label);
+    card.append(&times);
+
+    // Transport controls.
+    let controls = GtkBox::new(Orientation::Horizontal, 14);
+    controls.set_halign(gtk4::Align::Center);
+    let prev_btn = Button::new();
+    prev_btn.add_css_class("flat-btn");
+    let prev_img = Image::from_icon_name("media-skip-backward-symbolic");
+    prev_img.set_pixel_size(20);
+    prev_btn.set_child(Some(&prev_img));
+    prev_btn.connect_clicked(|_| previous());
+    controls.append(&prev_btn);
+    let play_btn = Button::new();
+    play_btn.add_css_class("flat-btn");
+    let play_image = Image::from_icon_name("media-playback-start-symbolic");
+    play_image.set_pixel_size(26);
+    play_btn.set_child(Some(&play_image));
+    play_btn.connect_clicked(|_| play_pause());
+    controls.append(&play_btn);
+    let next_btn = Button::new();
+    next_btn.add_css_class("flat-btn");
+    let next_img = Image::from_icon_name("media-skip-forward-symbolic");
+    next_img.set_pixel_size(20);
+    next_btn.set_child(Some(&next_img));
+    next_btn.connect_clicked(|_| next());
+    controls.append(&next_btn);
+    card.append(&controls);
+
+    let anim = crate::anim::PanelAnim::new(window.clone(), {
+        let pose_c = pose.clone();
+        move |e| pose_c.set_anim(e)
+    });
+    let open_flag = Rc::new(Cell::new(false));
+    {
+        let flag = open_flag.clone();
+        window.connect_notify_local(Some("visible"), move |win, _| {
+            flag.set(win.is_visible());
+        });
+    }
+    {
+        let anim_c = anim.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                anim_c.hide();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+    }
+    {
+        // Outside-click close, attached to the backdrop
+        // exactly as the popovers factory does it — a
+        // window-level gesture claims the sequence
+        // before the card's own controls ever see it
+        // (proven the hard way: every control in this
+        // card was dead until this moved).
+        let anim_c = anim.clone();
+        let card_hit = card.clone();
+        let win_c = window.clone();
+        let click = gtk4::GestureClick::new();
+        click.set_button(1);
+        click.connect_pressed(move |_, _, x, y| {
+            let point = gtk4::graphene::Point::new(x as f32, y as f32);
+            let inside = card_hit
+                .compute_bounds(&win_c)
+                .map(|b| b.contains_point(&point))
+                .unwrap_or(false);
+            if !inside {
+                anim_c.hide();
+            }
+        });
+        backdrop.add_controller(click);
+    }
+
+    let ui = Rc::new(PopUi {
+        window,
+        anim,
+        pose,
+        app_label,
+        title,
+        artist,
+        art_box,
+        art_area,
+        art_tex,
+        art_seen: Rc::new(RefCell::new(String::new())),
+        scale,
+        cur_label,
+        len_label,
+        play_image,
+        prev_btn,
+        play_btn,
+        next_btn,
+        open_flag,
+        last_scrub: Rc::new(Cell::new(None)),
+        setting_scale: Rc::new(Cell::new(false)),
+    });
+
+    // Scrubbing: debounce the seek until the value
+    // settles (QsScale reports continuously).
+    {
+        let ui_c = ui.clone();
+        ui.scale.connect_value_changed(move |scale| {
+            if !ui_c.open_flag.get() || ui_c.setting_scale.get() {
+                return;
+            }
+            ui_c.last_scrub.set(Some(Instant::now()));
+            let frac = scale.value() / 100.0;
+            let ui_d = ui_c.clone();
+            glib::timeout_add_local_once(Duration::from_millis(180), move || {
+                let settled = ui_d
+                    .last_scrub
+                    .get()
+                    .map(|t| t.elapsed() >= Duration::from_millis(170))
+                    .unwrap_or(false);
+                if settled {
+                    if let Some(info) = active() {
+                        if info.length_us > 0 {
+                            seek_to((frac * info.length_us as f64) as i64);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    // While open: live refresh on changes + a 500ms
+    // progress tick + the spectrum redraw tick.
+    if let Some(rx) = changes() {
+        let ui_c = ui.clone();
+        glib::spawn_future_local(async move {
+            while rx.recv().await.is_ok() {
+                if ui_c.open_flag.get() {
+                    refresh_pop(&ui_c);
+                }
+            }
+        });
+    }
+    {
+        let ui_c = ui.clone();
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            if ui_c.open_flag.get() {
+                if let Some(info) = active() {
+                    refresh_progress(&ui_c, &info);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+    {
+        let hide: Rc<dyn Fn()> = {
+            let ui_h = ui.clone();
+            Rc::new(move || ui_h.anim.hide())
+        };
+        crate::panels::register("media", hide);
+    }
+    ui
+}
+
+/// Toggle the player popover, centred over the bar
+/// chip that summoned it.
+pub fn toggle_popover(
+    app: &Application,
+    anchor: &impl gtk4::prelude::IsA<gtk4::Widget>,
+    bar: &ApplicationWindow,
+) {
+    let ui = POP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(build_popover(app));
+        }
+        slot.as_ref().unwrap().clone()
+    });
+    if ui.anim.is_open() {
+        ui.anim.hide();
+        return;
+    }
+    if active().is_none() {
+        return;
+    }
+    crate::panels::close_others("media");
+    refresh_pop(&ui);
+    // Centre the card over the chip (mirror of the
+    // popovers' end-margin math, on the start side).
+    if let Some(bounds) = anchor.compute_bounds(bar) {
+        let win_w = bar.width();
+        let card_w = ui.pose.measure(Orientation::Horizontal, -1).1;
+        if win_w > 0 && card_w > 0 {
+            let center = bounds.x() + bounds.width() / 2.0;
+            let margin = (center - card_w as f32 / 2.0).round() as i32;
+            let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
+            ui.pose.set_margin_start(margin);
+        }
+    }
+    {
+        let t = crate::palette::current_theme();
+        ui.scale.set_colors(t.panel_surface, t.active);
+    }
+    ui.anim.show();
+}

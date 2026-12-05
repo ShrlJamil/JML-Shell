@@ -41,7 +41,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::{cmd_out, cmd_run, icon_theme};
+use crate::{cmd_out, cmd_run, cmd_spawn, icon_theme};
 
 use crate::theme::{home, load_theme, read_json, theme_css, Rgb, Theme};
 
@@ -49,6 +49,15 @@ pub struct ControlCenter {
     pub window: ApplicationWindow,
     pub refresh: Rc<dyn Fn()>,
     pub on_notifs: Rc<dyn Fn() -> bool>,
+    /// Open the panel straight onto the power page (or close
+    /// it when it is already there): the SUPER + X keybind's
+    /// target, replacing the old QS power surface.
+    pub open_power: Rc<dyn Fn()>,
+    /// Animated open/close (see crate::anim), shared by
+    /// the bar pill and the panels registry.
+    pub toggle: Rc<dyn Fn()>,
+    pub hide: Rc<dyn Fn()>,
+    pub is_open: Rc<dyn Fn() -> bool>,
 }
 
 // ---------------------------------------------------------------------
@@ -127,6 +136,10 @@ fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "logout" => include_bytes!("../../assets/logout-svgrepo-com.svg"),
         "reboot" => include_bytes!("../../assets/system-reboot-svgrepo-com.svg"),
         "moon-sleep" => include_bytes!("../../assets/moon-sleep-svgrepo-com.svg"),
+        "capture-region" => include_bytes!("../../assets/selection-fill.svg"),
+        "capture-window" => include_bytes!("../../assets/window-alt.svg"),
+        "capture-screen" => include_bytes!("../../assets/fullscreen.svg"),
+        "capture-cancel" => include_bytes!("../../assets/close-square-svgrepo-com.svg"),
         _ => return None,
     };
     Some(bytes)
@@ -139,7 +152,7 @@ thread_local! {
 
 /// A glyph texture with the tint baked in (the assets are black
 /// silhouettes; the QML shell recoloured them with a ColorOverlay).
-fn glyph(name: &'static str, tint: Rgb) -> Option<gdk::Texture> {
+pub(crate) fn glyph(name: &'static str, tint: Rgb) -> Option<gdk::Texture> {
     GLYPH_CACHE.with(|cache| {
         let key = (name, (tint.0, tint.1, tint.2));
         if let Some(tex) = cache.borrow().get(&key) {
@@ -636,6 +649,8 @@ struct Tile {
 
 struct Ui {
     window: ApplicationWindow,
+    anim: Rc<crate::anim::PanelAnim>,
+    card_bg: crate::squircle::SquircleCard,
     stack: Stack,
     pager: Stack,
     dot_notif: GtkBox,
@@ -939,7 +954,7 @@ fn check_img(visible: bool) -> Image {
 }
 
 /// A small popup menu anchored to a row's "more" button.
-fn pop_menu(anchor: &impl IsA<gtk4::Widget>, items: Vec<(String, Rc<dyn Fn()>)>) {
+pub(crate) fn pop_menu(anchor: &impl IsA<gtk4::Widget>, items: Vec<(String, Rc<dyn Fn()>)>) {
     let pop = Popover::new();
     pop.set_has_arrow(false);
     pop.add_css_class("qs-pop");
@@ -1664,6 +1679,7 @@ fn apply_theme_inner(ui: &Ui, force: bool) {
         ui.provider.load_from_data(&theme_css(&t));
         ui.bright_scale.set_colors(t.panel_surface, t.active);
         ui.sound_scale.set_colors(t.panel_surface, t.active);
+        ui.card_bg.set_color(t.panel_bg);
         *ui.theme.borrow_mut() = t;
     }
 }
@@ -2668,15 +2684,12 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     stack.add_named(&profile_page, Some("profiles"));
 
     let (power_page, power_back, _power_action, power_list) = sub_page("Power", None);
-    let hint = Label::new(Some("Press and hold an action to confirm"));
-    hint.add_css_class("qs-hint");
-    hint.set_halign(gtk4::Align::Start);
-    power_list.append(&hint);
     let mut power_buttons: Vec<(Button, &[&str])> = Vec::new();
     for (label, glyph_name, cmd) in POWER_ACTIONS {
         let btn = Button::new();
         btn.add_css_class("qs-powerbtn");
         btn.set_size_request(-1, 52);
+        btn.set_vexpand(true);
         btn.set_focusable(false);
         let content = GtkBox::new(Orientation::Horizontal, 0);
         let img = glyph_image(glyph_name, theme0.icon, 20);
@@ -2687,6 +2700,23 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         l.set_margin_start(12);
         l.set_valign(gtk4::Align::Center);
         content.append(&l);
+        // The QS-style shortcut letter, right-aligned.
+        let key = match label {
+            "Lock" => "L",
+            "Hibernate" => "H",
+            "Logout" => "E",
+            "Shutdown" => "S",
+            "Suspend" => "U",
+            "Restart" => "R",
+            _ => "",
+        };
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        content.append(&spacer);
+        let k = Label::new(Some(key));
+        k.add_css_class("qs-powerkey");
+        k.set_valign(gtk4::Align::Center);
+        content.append(&k);
         btn.set_child(Some(&content));
         power_list.append(&btn);
         power_buttons.push((btn, cmd));
@@ -3001,19 +3031,32 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     panel.set_size_request(464, 580);
     panel.append(&pager);
     panel.append(&dots);
-    let panel = rounded_clip::RoundedClipWidget::new_with_radius(&panel, 24.0);
-    panel.set_margin_end(12);
-    panel.set_margin_bottom(10);
-    panel.set_halign(gtk4::Align::End);
+    // The card's corners are the superellipse (G2)
+    // shape, painted by SquircleCard; the qs-panel
+    // box itself is transparent now.
+    let panel = crate::squircle::SquircleCard::new(&panel, 36.0);
+    panel.set_color(load_theme().panel_bg);
+    // The open/close pose wraps the card (see
+    // crate::anim); the margins and alignment live on
+    // the wrapper, the card fills it.
+    let pose = crate::anim::PoseWidget::new(&panel);
+    pose.set_margin_end(12);
+    pose.set_margin_bottom(10);
+    pose.set_halign(gtk4::Align::End);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
     backdrop_spacer.set_vexpand(true);
     backdrop.append(&backdrop_spacer);
-    backdrop.append(&panel);
+    backdrop.append(&pose);
     window.set_child(Some(&backdrop));
+    let cc_anim = crate::anim::PanelAnim::new(window.clone(), {
+        let pose = pose.clone();
+        move |e| pose.set_anim(e)
+    });
     {
         // A press anywhere outside the card closes the panel.
         let win = window.clone();
+        let anim = cc_anim.clone();
         let card = panel.clone();
         let base = backdrop.clone();
         let gesture = gtk4::GestureClick::new();
@@ -3024,17 +3067,17 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
                 .unwrap_or(false);
             if !inside {
-                win.set_visible(false);
+                anim.hide();
             }
         });
         backdrop.add_controller(gesture);
     }
     {
-        let win = window.clone();
+        let anim = cc_anim.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
-                win.set_visible(false);
+                anim.hide();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -3051,8 +3094,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
 
     let ui = Rc::new(Ui {
         window: window.clone(),
+        anim: cc_anim.clone(),
         stack,
         pager,
+        card_bg: panel.clone(),
         dot_notif,
         dot_cc,
         provider,
@@ -3223,7 +3268,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             glib::timeout_add_local_once(Duration::from_millis(70), move || {
                 if genctr2.get() == g {
                     let pct = (v.round() as i32).max(1);
-                    cmd_run("brightnessctl", &["set", &format!("{pct}%")]);
+                    cmd_spawn("brightnessctl", &["set", &format!("{pct}%")]);
                 }
             });
         });
@@ -3242,7 +3287,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             glib::timeout_add_local_once(Duration::from_millis(70), move || {
                 if genctr2.get() == g {
                     let level = format!("{:.2}", v / 100.0);
-                    cmd_run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &level]);
+                    cmd_spawn("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &level]);
                 }
             });
         });
@@ -3267,7 +3312,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         ui.tiles["night"].btn.connect_clicked(move |_| toggle_night(&ui2));
         let ui2 = ui.clone();
         ui.tiles["picker"].btn.connect_clicked(move |_| {
-            ui2.window.set_visible(false);
+            ui2.anim.hide();
             spawn_detached(
                 "bash",
                 &[
@@ -3295,10 +3340,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     // "holding" state while the press builds.
     for (btn, cmd) in &power_buttons {
         let lp = gtk4::GestureLongPress::new();
-        let win = ui.window.clone();
+        let anim = ui.anim.clone();
         let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
         lp.connect_pressed(move |_, _, _| {
-            win.set_visible(false);
+            anim.hide();
             if !cmd.is_empty() {
                 let args: Vec<&str> = cmd[1..].iter().map(|s| s.as_str()).collect();
                 spawn_detached(&cmd[0], &args);
@@ -3356,6 +3401,50 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         glib::ControlFlow::Continue
     });
 
+    {
+        // Power page shortcuts, QS-style: on the Power
+        // page a single key fires its action instantly
+        // (no hold) and the panel closes as it fires.
+        // L lock, H hibernate, E/X logout, S shutdown,
+        // U suspend, R restart.
+        let ui2 = ui.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if ui2.pager.visible_child_name().as_deref() != Some("cc")
+                || ui2.stack.visible_child_name().as_deref() != Some("power")
+            {
+                return glib::Propagation::Proceed;
+            }
+            let label = match key {
+                gtk4::gdk::Key::s | gtk4::gdk::Key::S => Some("Shutdown"),
+                gtk4::gdk::Key::r | gtk4::gdk::Key::R => Some("Restart"),
+                gtk4::gdk::Key::h | gtk4::gdk::Key::H => Some("Hibernate"),
+                gtk4::gdk::Key::u | gtk4::gdk::Key::U => Some("Suspend"),
+                gtk4::gdk::Key::l | gtk4::gdk::Key::L => Some("Lock"),
+                gtk4::gdk::Key::e
+                | gtk4::gdk::Key::E
+                | gtk4::gdk::Key::x
+                | gtk4::gdk::Key::X => Some("Logout"),
+                _ => None,
+            };
+            let Some(label) = label else {
+                return glib::Propagation::Proceed;
+            };
+            let Some((_, _, cmd)) =
+                POWER_ACTIONS.iter().find(|(l, _, _)| *l == label)
+            else {
+                return glib::Propagation::Proceed;
+            };
+            ui2.anim.hide();
+            if !cmd.is_empty() {
+                let args: Vec<&str> = cmd[1..].to_vec();
+                spawn_detached(cmd[0], &args);
+            }
+            glib::Propagation::Stop
+        });
+        ui.window.add_controller(keys);
+    }
+
     let refresh_ui = ui.clone();
     let page_ui = ui.clone();
     THEME_HOOK.with(|slot| {
@@ -3366,11 +3455,56 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         }));
     });
 
+    let power_ui = ui.clone();
+    let power_refresh = refresh_ui.clone();
     ControlCenter {
         window: ui.window.clone(),
         refresh: Rc::new(move || refresh_full(&refresh_ui)),
         on_notifs: Rc::new(move || {
             page_ui.pager.visible_child_name().as_deref() == Some("notifs")
         }),
+        open_power: {
+            let anim = cc_anim.clone();
+            Rc::new(move || {
+                if anim.is_open()
+                    && power_ui.stack.visible_child_name().as_deref() == Some("power")
+                {
+                    anim.hide();
+                    return;
+                }
+                crate::panels::close_others("control-center");
+                refresh_full(&power_refresh);
+                show_pager_page(&power_ui, "cc");
+                power_ui.stack.set_visible_child_name("power");
+                anim.show();
+            })
+        },
+        toggle: {
+            let anim = cc_anim.clone();
+            let ui_t = ui.clone();
+            Rc::new(move || {
+                if anim.is_open() {
+                    anim.hide();
+                } else {
+                    crate::panels::close_others("control-center");
+                    refresh_full(&ui_t);
+                    // Every open starts from the main
+                    // page, wherever the panel was left
+                    // last time (a sub-page like Wi-Fi
+                    // does not stick across opens).
+                    show_pager_page(&ui_t, "cc");
+                    ui_t.stack.set_visible_child_name("main");
+                    anim.show();
+                }
+            })
+        },
+        hide: {
+            let anim = cc_anim.clone();
+            Rc::new(move || anim.hide())
+        },
+        is_open: {
+            let anim = cc_anim.clone();
+            Rc::new(move || anim.is_open())
+        },
     }
 }

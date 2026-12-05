@@ -88,7 +88,7 @@ pub(crate) fn load_theme() -> Theme {
 pub(crate) fn theme_css(t: &Theme) -> String {
     format!(
         "
-.qs-panel {{ background-color: {panel_bg}; border-radius: 24px; color: {text}; font-family: '{font}'; }}
+.qs-panel {{ background-color: transparent; border-radius: 24px; color: {text}; font-family: '{font}'; }}
 .pop-card {{ background-color: {panel_bg}; border-radius: 16px; color: {text}; font-family: '{font}'; padding: 16px; }}
 .pop-big {{ font-size: 26px; font-weight: 700; color: {text}; }}
 .pop-status {{ font-size: 12px; font-weight: 600; color: {muted}; }}
@@ -148,8 +148,14 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-smallbtn {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 7px 14px; font-size: 12px; }}
 .qs-smallbtn:hover {{ background-color: {raised}; }}
 .qs-smallbtn.accent {{ background-color: {active}; color: {on_active}; }}
+.media-app {{ font-size: 10.5px; font-weight: 700; letter-spacing: 1px; opacity: 0.55; }}
+.media-title {{ font-size: 14px; font-weight: 600; }}
+.media-dim {{ font-size: 12px; opacity: 0.65; }}
+.media-time {{ font-size: 10.5px; opacity: 0.65; }}
+.media-chip-title {{ color: #FFFFFF; }}
 .qs-powerbtn {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 14px; padding: 0 14px; font-size: 13px; }}
 .qs-powerbtn.holding {{ background-color: #b3392e; color: #ffffff; transition: background-color 1s linear; }}
+.qs-powerkey {{ font-size: 12px; font-weight: 600; color: {muted}; }}
 .qs-ic {{ color: {icon}; }}
 .qs-ic-on {{ color: {on_active}; }}
 .qs-ic-muted {{ color: {muted}; }}
@@ -158,8 +164,8 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-scroll scrollbar.vertical {{ background: transparent; border: none; }}
 .qs-scroll scrollbar.vertical slider {{ min-width: 6px; border-radius: 3px; background-color: {hover}; border: none; }}
 .sm-panel {{ background-color: transparent; border-radius: 24px; color: {text}; font-family: '{font}'; }}
-.sm-body {{ background-color: {panel_bg}; }}
-.sm-rail {{ background-color: {surface_a90}; }}
+.sm-body {{ background-color: transparent; }}
+.sm-rail {{ background-color: transparent; }}
 .sm-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
 .sm-nav:hover {{ background-color: {hover}; }}
 .sm-nav-active, .sm-nav-active:hover {{ background-color: {raised}; }}
@@ -178,6 +184,68 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .sm-search:focus, .sm-search:focus-within {{ outline: none; box-shadow: none; }}
 .sm-qarow {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 0; }}
 .sm-qarow:hover {{ background-color: {raised}; }}
+.sm-fileplace {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 10px; padding: 6px 10px; color: {text}; font-size: 12.5px; }}
+.sm-fileplace:hover {{ background-color: {raised}; }}
+.sm-fileplace-active, .sm-fileplace-active:hover {{ background-color: {active}; color: {on_active}; }}
+.sm-filepath {{ font-size: 12.5px; color: {muted}; }}
+.sm-filecount {{ font-size: 12px; color: {muted}; }}
+.sm-fileview {{ background-color: transparent; }}
+.sm-filerow {{ border-radius: 8px; padding: 2px 6px; }}
+.sm-cliprow {{ border-radius: 10px; padding: 4px 8px; }}
+.sm-cliprow.hovered {{ background-color: {hover}; }}
+.sm-clipmore {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 0; min-width: 28px; min-height: 28px; }}
+.sm-clipmore:hover {{ background-color: {hover}; }}
+.sm-filesep {{ min-height: 1px; background-color: {sep}; margin-left: 46px; margin-right: 10px; }}
+.sm-filerow:hover {{ background-color: {hover}; }}
+.sm-filename {{ font-size: 13px; color: {text}; }}
+.sm-fileempty {{ font-size: 13px; color: {muted}; }}
+.sm-crumb {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 7px; padding: 3px 7px; font-size: 12.5px; color: {muted}; }}
+.sm-crumb:hover {{ background-color: {hover}; color: {text}; }}
+.sm-crumb-current {{ color: {text}; font-weight: 600; }}
+.sm-crumbsep {{ color: {muted}; font-size: 12px; }}
+.sm-viewtoggle {{ background-color: {surface}; border-radius: 9px; padding: 2px; }}
+.sm-viewbtn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 7px; padding: 4px 9px; color: {muted}; }}
+.sm-viewbtn:hover {{ color: {text}; }}
+.sm-viewbtn-active, .sm-viewbtn-active:hover {{ background-color: {raised}; color: {text}; }}
+.sm-placecard {{ background-image: none; background-color: {surface}; border: 1px solid transparent; box-shadow: none; border-radius: 14px; padding: 12px 2px 10px; }}
+.sm-placecard:hover {{ background-color: {raised}; }}
+.sm-placecard-active, .sm-placecard-active:hover {{ background-color: {surface}; border-color: {active}; }}
+.sm-placecard-label {{ font-size: 11.5px; color: {text}; }}
+.sm-colhead {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 3px 0; }}
+.sm-colhead:hover {{ color: {text}; }}
+.sm-colhead label {{ font-size: 12px; color: {muted}; }}
+.sm-colhead-active label {{ color: {text}; }}
+.sm-colhead .sm-colarrow {{ font-size: 11px; color: {active}; }}
+.sm-filetype {{ font-size: 12px; color: {muted}; }}
+.sm-filemod {{ font-size: 12px; color: {muted}; }}
+.sm-fileview row {{ background-color: transparent; padding: 0; }}
+.sm-fileview row:selected .sm-filerow {{ background-color: {selbg}; }}
+.sm-rowmenu {{ opacity: 0; background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 1px 4px; min-height: 0; min-width: 0; color: {text}; }}
+.sm-rowmenu:hover {{ background-color: {hover}; opacity: 1; }}
+.sm-rowmenu:active, .sm-rowmenu:checked {{ background-image: none; background-color: {hover}; box-shadow: none; opacity: 1; }}
+.sm-fileview row:selected .sm-rowmenu, .sm-fileview row:hover .sm-rowmenu {{ opacity: 1; }}
+.sm-gridview {{ background-color: transparent; }}
+.sm-gridview row {{ background-color: transparent; }}
+.sm-gridcell {{ border-radius: 10px; padding: 8px 2px; }}
+.sm-gridview row:selected .sm-gridcell {{ background-color: {selbg}; }}
+.sm-gridname {{ font-size: 11.5px; color: {text}; }}
+.sm-apptile {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 10px 4px 8px; }}
+.sm-apptile:hover {{ background-color: {hover}; }}
+.sm-apptile-label {{ font-size: 11.5px; color: {text}; }}
+.sm-appcount {{ font-size: 12px; color: {muted}; }}
+.cap-card {{ background-color: {panel_bg}; border-radius: 16px; padding: 9px; }}
+.cap-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 8px 0; min-width: 100px; color: {text}; }}
+.cap-btn:hover {{ background-color: {hover}; color: {active}; }}
+.cap-btn-label {{ font-size: 11px; font-weight: 600; }}
+.cap-badge {{ background-color: {panel_bg}; color: {text}; border: 1px solid {active}; border-radius: 8px; padding: 4px 8px; font-size: 12px; font-weight: 600; }}
+popover.menu {{ background-color: transparent; }}
+popover.menu > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
+popover.menu > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
+popover.menu modelbutton {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 7px 12px; color: {text}; font-size: 13px; }}
+popover.menu modelbutton:hover {{ background-color: {hover}; }}
+popover.menu modelbutton label {{ color: {text}; }}
+.sm-filetable {{ background-color: {surface}; border-radius: 14px; padding: 10px 12px 12px; }}
+.sm-filetable-inner {{ background-color: {panel_bg}; border-radius: 10px; padding: 6px; }}
 .sm-avatar {{ background-color: {active}; border-radius: 999px; }}
 .sm-avatar-label {{ font-size: 13px; font-weight: 700; color: {on_active}; }}
 .sm-username {{ font-size: 13.5px; font-weight: 700; color: {text}; }}
@@ -258,6 +326,14 @@ switch:checked slider {{ background-color: {on_active}; }}
         muted = t.text_muted.css(),
         icon = t.icon.css(),
         hover = t.hover_rgba,
+        selbg = format!(
+            "rgba({},{},{},0.30)",
+            t.active.0, t.active.1, t.active.2
+        ),
+        sep = format!(
+            "rgba({},{},{},0.08)",
+            t.text.0, t.text.1, t.text.2
+        ),
         font = t.font,
     )
 }

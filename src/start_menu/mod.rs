@@ -2,9 +2,10 @@
 // family styling. A lighter rail rides attached to the left
 // of the main body — the logo, the section nav, and the
 // account chip at the bottom — separated from the body by
-// its own background colour, never a hairline. Only the
-// Search section is wired; Files, Apps, Settings and About
-// are placeholders. The body carries the search pill over
+// its own background colour, never a hairline. The Search
+// Files and Apps sections are wired; About opens the
+// Settings window at its About page. The body carries
+// the search pill over
 // either the home page (Recent files from GtkRecentManager,
 // then Quick Access places) or the fuzzy app results while
 // typing, and an inset picture panel at its right edge
@@ -21,7 +22,7 @@ use gtk4::{
     Overlay, RecentManager, ScrolledWindow, Stack, StackTransitionType,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
@@ -31,15 +32,55 @@ use crate::{note_launch, note_search_launch, task_icon, AppEntry, State};
 
 pub struct StartMenu {
     pub window: ApplicationWindow,
-    /// Rebuild the home page, reset the search, refresh the
-    /// wallpaper panel, and focus the search entry. On open.
-    pub refresh: Rc<dyn Fn()>,
+    /// Animated open/close, shared by the start button
+    /// and the IPC handler.
+    pub toggle: Rc<dyn Fn()>,
+    /// Animated close, for the panels registry.
+    pub hide: Rc<dyn Fn()>,
+}
+
+thread_local! {
+    /// The one animated hide, registered by
+    /// build_start_menu; every in-menu close path (Esc,
+    /// outside click, launching an app, copying a
+    /// clipboard entry) funnels through request_hide so
+    /// they all animate the same way.
+    static HIDE_FN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn request_hide() {
+    HIDE_FN.with(|f| {
+        if let Some(hide) = f.borrow().as_ref() {
+            hide();
+        }
+    });
+}
+
+/// The start menu's pages, switched by the rail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SmPage {
+    Search,
+    Files,
+    Apps,
+    Clipboard,
 }
 
 struct Ui {
     window: ApplicationWindow,
     state: Rc<RefCell<State>>,
     stack: Stack,
+    files: Rc<files::FilesPage>,
+    apps: Rc<apps::AppsPage>,
+    clip: Rc<clipboard::ClipboardPage>,
+    page: RefCell<SmPage>,
+    nav_search_btn: Button,
+    nav_search_img: Image,
+    nav_files_btn: Button,
+    nav_files_img: Image,
+    nav_apps_btn: Button,
+    nav_apps_img: Image,
+    nav_clip_btn: Button,
+    nav_clip_img: Image,
     recent: GtkBox,
     results: GtkBox,
     results_now: RefCell<Vec<Rc<AppEntry>>>,
@@ -47,13 +88,68 @@ struct Ui {
     greet: Label,
     greet_date: Label,
     greet_clock: Label,
-    wp_picture: cover_picture::CoverPicture,
-    wp_panel: crate::control_center::rounded_clip::RoundedClipWidget,
+    wp_picture: crate::squircle::SquirclePicture,
+    wp_panel: Overlay,
+    card_bg: crate::squircle::SquircleBackdrop,
 }
 
 fn clear(box_: &GtkBox) {
     while let Some(child) = box_.first_child() {
         box_.remove(&child);
+    }
+}
+
+fn set_nav_state(btn: &Button, img: &Image, on: bool) {
+    if on {
+        btn.add_css_class("sm-nav-active");
+        img.remove_css_class("qs-ic-muted");
+    } else {
+        btn.remove_css_class("sm-nav-active");
+        img.add_css_class("qs-ic-muted");
+    }
+}
+
+/// Switch the start menu's body between the Search pages
+/// (home / app results) and the Files page, keeping the
+/// rail's active row in step. Switching to Files reloads
+/// the current folder; switching back re-applies whatever
+/// the search entry currently holds.
+fn set_page(ui: &Rc<Ui>, page: SmPage) {
+    *ui.page.borrow_mut() = page;
+    set_nav_state(&ui.nav_search_btn, &ui.nav_search_img, page == SmPage::Search);
+    set_nav_state(&ui.nav_files_btn, &ui.nav_files_img, page == SmPage::Files);
+    set_nav_state(&ui.nav_apps_btn, &ui.nav_apps_img, page == SmPage::Apps);
+    set_nav_state(&ui.nav_clip_btn, &ui.nav_clip_img, page == SmPage::Clipboard);
+    match page {
+        SmPage::Search => {
+            ui.search.set_placeholder_text(Some("Search anything..."));
+            let text = ui.search.text().to_string();
+            if text.trim().is_empty() {
+                ui.stack.set_visible_child_name("home");
+            } else {
+                rebuild_results(ui, &text);
+                ui.stack.set_visible_child_name("results");
+            }
+        }
+        SmPage::Files => {
+            ui.search.set_placeholder_text(Some("Search in files..."));
+            ui.stack.set_visible_child_name("files");
+            ui.files.reload();
+        }
+        SmPage::Apps => {
+            ui.search.set_placeholder_text(Some("Search apps..."));
+            ui.stack.set_visible_child_name("apps");
+            let launch_cb: Rc<dyn Fn(Rc<AppEntry>)> = {
+                let u = ui.clone();
+                Rc::new(move |e: Rc<AppEntry>| launch(&u, &e))
+            };
+            ui.apps.reload(&shown_apps(&ui.state), &launch_cb);
+        }
+        SmPage::Clipboard => {
+            ui.search.set_placeholder_text(Some("Search clipboard..."));
+            ui.stack.set_visible_child_name("clipboard");
+            ui.clip.reload();
+        }
     }
 }
 
@@ -66,7 +162,7 @@ fn launch(ui: &Rc<Ui>, entry: &AppEntry) {
     let _ = entry
         .info
         .launch(files, Option::<&gio::AppLaunchContext>::None);
-    ui.window.set_visible(false);
+    request_hide();
 }
 
 /// The row label's Pango markup with the matched characters
@@ -180,7 +276,26 @@ fn rel_time(then: i64) -> String {
     }
 }
 
+thread_local! {
+    /// mtime (unix seconds) of recently-used.xbel as
+    /// of the last rebuild; the list only changes
+    /// when that file does, and re-statting every
+    /// entry on every open was pure cost.
+    static RECENT_STAMP: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
 fn rebuild_recent(ui: &Rc<Ui>) {
+    let xbel = gtk4::glib::home_dir().join(".local/share/recently-used.xbel");
+    let stamp = std::fs::metadata(&xbel)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if stamp != 0 && RECENT_STAMP.with(|s| s.get()) == stamp {
+        return;
+    }
+    RECENT_STAMP.with(|s| s.set(stamp));
     clear(&ui.recent);
     let mgr = RecentManager::default();
     let mut items: Vec<gtk4::RecentInfo> = mgr
@@ -252,7 +367,7 @@ fn rebuild_recent(ui: &Rc<Ui>) {
                 &uri,
                 Option::<&gio::AppLaunchContext>::None,
             );
-            window.set_visible(false);
+            request_hide();
         });
         ui.recent.append(&btn);
     }
@@ -321,7 +436,10 @@ fn passwd_entry() -> (String, String) {
 /// The account picture as a round texture, centre-cropped to a
 /// square first so it fills the avatar circle without distortion.
 fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
-    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    // Bounded decode: an account photo can be a multi-
+    // megapixel shot, and only size*size of it is ever shown.
+    let pixbuf =
+        gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, size * 4, size * 4, true).ok()?;
     let side = pixbuf.width().min(pixbuf.height());
     let cropped = pixbuf.new_subpixbuf(
         (pixbuf.width() - side) / 2,
@@ -435,6 +553,7 @@ fn update_greeting(ui: &Rc<Ui>) {
 /// Refresh the picture panel: a new wallpaper may have been
 /// applied while the menu was closed.
 fn update_wallpaper(ui: &Rc<Ui>) {
+    ui.card_bg.set_colors(&crate::theme::load_theme());
     match wallpaper_path() {
         Some(path) => {
             ui.wp_picture.set_wallpaper(&path);
@@ -446,9 +565,11 @@ fn update_wallpaper(ui: &Rc<Ui>) {
     }
 }
 
-/// One rail nav row. Only Search is real; the rest are
-/// placeholders that take no action yet.
-fn nav_row(icon: &str, label: &str, active: bool) -> Button {
+/// One rail nav row, returned with its icon so callers can
+/// move the active state between rows. Search, Files, Apps
+/// and Settings are wired; About opens Settings at its
+/// About page.
+fn nav_row(icon: &str, label: &str, active: bool) -> (Button, Image) {
     let btn = Button::new();
     btn.add_css_class("sm-nav");
     if active {
@@ -470,7 +591,7 @@ fn nav_row(icon: &str, label: &str, active: bool) -> Button {
     l.set_halign(gtk4::Align::Start);
     row.append(&l);
     btn.set_child(Some(&row));
-    btn
+    (btn, img)
 }
 
 /// One Quick Access card: place icon and name, arrow at the
@@ -505,7 +626,7 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
     let window = ui.window.clone();
     btn.connect_clicked(move |_| {
         open_path(path.clone());
-        window.set_visible(false);
+        request_hide();
     });
     btn
 }
@@ -517,7 +638,11 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
 /// of the screen in both axes. This widget claims a fixed
 /// 292 px width and no height of its own (the row stretches
 /// it), and paints the texture cover-fit under a clip.
+mod apps;
+mod clipboard;
 pub(crate) mod cover_picture;
+
+mod files;
 
 pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartMenu {
     let window = ApplicationWindow::builder()
@@ -549,28 +674,46 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     rail_in.set_vexpand(true);
     rail.append(&rail_in);
 
+    // The rail's logo is the start mark; it re-asks for
+    // its texture on every open (see the refresh
+    // below), so a palette move recolours it just like
+    // the bar's start button.
+    let logo = Image::new();
+    logo.set_pixel_size(36);
+    logo.set_halign(gtk4::Align::Start);
+    logo.set_margin_start(6);
     if let Some(tex) = crate::start_icon_texture() {
-        let logo = Image::from_paintable(Some(&tex));
-        logo.set_pixel_size(36);
-        logo.set_halign(gtk4::Align::Start);
-        logo.set_margin_start(6);
-        rail_in.append(&logo);
+        logo.set_paintable(Some(&tex));
     }
+    rail_in.append(&logo);
     let nav = GtkBox::new(Orientation::Vertical, 4);
     nav.set_margin_top(30);
-    nav.append(&nav_row("system-search-symbolic", "Search", true));
-    nav.append(&nav_row("folder-symbolic", "Files", false));
-    nav.append(&nav_row("view-app-grid-symbolic", "Apps", false));
-    let settings_row = nav_row("preferences-system-symbolic", "Settings", false);
+    let (search_nav, search_nav_img) = nav_row("system-search-symbolic", "Search", true);
+    nav.append(&search_nav);
+    let (files_nav, files_nav_img) = nav_row("folder-symbolic", "Files", false);
+    nav.append(&files_nav);
+    let (apps_nav, apps_nav_img) = nav_row("view-app-grid-symbolic", "Apps", false);
+    nav.append(&apps_nav);
+    let (clip_nav, clip_nav_img) = nav_row("edit-paste-symbolic", "Clipboard", false);
+    nav.append(&clip_nav);
+    let settings_row = nav_row("preferences-system-symbolic", "Settings", false).0;
     {
         let window = window.clone();
         settings_row.connect_clicked(move |_| {
-            window.set_visible(false);
+            request_hide();
             crate::settings::open_settings();
         });
     }
     nav.append(&settings_row);
-    nav.append(&nav_row("help-about-symbolic", "About", false));
+    let about_row = nav_row("help-about-symbolic", "About", false).0;
+    {
+        let window = window.clone();
+        about_row.connect_clicked(move |_| {
+            request_hide();
+            crate::settings::open_settings_at("about");
+        });
+    }
+    nav.append(&about_row);
     rail_in.append(&nav);
     let rail_spacer = GtkBox::new(Orientation::Vertical, 0);
     rail_spacer.set_vexpand(true);
@@ -669,6 +812,31 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     results_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     results_scroll.set_child(Some(&results));
 
+    // Files page: a bounded one-level browser (see files.rs
+    // for the caps that keep it small). Built now, loaded
+    // only when the page is first switched to.
+    let files_page = files::FilesPage::new(
+        window.clone(),
+        {
+            let entry = search.clone();
+            Rc::new(move || entry.set_text(""))
+        },
+        {
+            let entry = search.clone();
+            Rc::new(move || {
+                entry.grab_focus();
+            })
+        },
+    );
+
+    // Apps page: category sections with icon grids, rebuilt
+    // from the app index each time it opens (see apps.rs).
+    let apps_page = apps::AppsPage::new();
+
+    // Clipboard page: the shell's clipboard history (see
+    // clipboard.rs). Copying an entry closes the menu.
+    let clip_page = clipboard::ClipboardPage::new(Rc::new(move || request_hide()));
+
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
     stack.set_transition_duration(120);
@@ -676,6 +844,9 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     stack.set_margin_top(2);
     stack.add_named(&home, Some("home"));
     stack.add_named(&results_scroll, Some("results"));
+    stack.add_named(&files_page.root, Some("files"));
+    stack.add_named(&apps_page.root, Some("apps"));
+    stack.add_named(&clip_page.root, Some("clipboard"));
 
     let center = GtkBox::new(Orientation::Vertical, 0);
     center.set_hexpand(true);
@@ -687,9 +858,11 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     center.append(&stack);
 
     // ---------- body: picture panel ----------
-    let wp_picture = cover_picture::CoverPicture::new();
-    let shade = GtkBox::new(Orientation::Vertical, 0);
-    shade.add_css_class("sm-shade");
+    // The picture paints itself through a superellipse
+    // (continuous) corner, shade included — see
+    // squircle.rs. The greeting text floats above it.
+    let wp_picture = crate::squircle::SquirclePicture::new(22.0); // near-concentric: card radius 36, 16 px inset, eased up a touch on taste
+    wp_picture.set_fixed_width(292);
     let greet_box = GtkBox::new(Orientation::Vertical, 2);
     greet_box.set_valign(gtk4::Align::End);
     greet_box.set_margin_start(18);
@@ -709,13 +882,12 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     greet_box.append(&greet_clock);
     let overlay = Overlay::new();
     overlay.set_child(Some(&wp_picture));
-    overlay.add_overlay(&shade);
     overlay.add_overlay(&greet_box);
     overlay.set_size_request(292, -1);
-    let wp_panel = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&overlay, 20.0);
-    wp_panel.set_margin_top(16);
-    wp_panel.set_margin_bottom(16);
-    wp_panel.set_margin_end(16);
+    overlay.set_margin_top(16);
+    overlay.set_margin_bottom(16);
+    overlay.set_margin_end(16);
+    let wp_panel = overlay.clone();
 
     let body = GtkBox::new(Orientation::Horizontal, 0);
     body.add_css_class("sm-body");
@@ -730,19 +902,23 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     panel.append(&rail);
     panel.append(&body);
 
-    let clip = crate::control_center::rounded_clip::RoundedClipWidget::new_with_radius(&panel, 24.0);
-    clip.set_margin_bottom(10);
-    clip.set_halign(gtk4::Align::Center);
+    // The card's silhouette is a superellipse
+    // (continuous) corner, painted by the backdrop
+    // widget under the panel — see squircle.rs.
+    let card_bg = crate::squircle::SquircleBackdrop::new(&panel, 36.0);
+    card_bg.set_colors(&crate::theme::load_theme());
+    card_bg.set_margin_bottom(10);
+    card_bg.set_halign(gtk4::Align::Center);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let backdrop_spacer = GtkBox::new(Orientation::Vertical, 0);
     backdrop_spacer.set_vexpand(true);
     backdrop.append(&backdrop_spacer);
-    backdrop.append(&clip);
+    backdrop.append(&card_bg);
     window.set_child(Some(&backdrop));
     {
         // A press anywhere outside the card closes the menu.
         let win = window.clone();
-        let card = clip.clone();
+        let card = card_bg.clone();
         let base = backdrop.clone();
         let gesture = gtk4::GestureClick::new();
         gesture.set_button(gtk4::gdk::BUTTON_PRIMARY);
@@ -752,7 +928,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
                 .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
                 .unwrap_or(false);
             if !inside {
-                win.set_visible(false);
+                request_hide();
             }
         });
         backdrop.add_controller(gesture);
@@ -762,6 +938,18 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         window: window.clone(),
         state: state.clone(),
         stack,
+        files: files_page,
+        apps: apps_page,
+        clip: clip_page,
+        nav_clip_btn: clip_nav,
+        nav_clip_img: clip_nav_img,
+        page: RefCell::new(SmPage::Search),
+        nav_search_btn: search_nav,
+        nav_search_img: search_nav_img,
+        nav_files_btn: files_nav,
+        nav_files_img: files_nav_img,
+        nav_apps_btn: apps_nav,
+        nav_apps_img: apps_nav_img,
         recent,
         results,
         results_now: RefCell::new(Vec::new()),
@@ -771,6 +959,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         greet_clock,
         wp_picture,
         wp_panel,
+        card_bg,
     });
 
     // Quick Access rows, two to a line: the XDG user dirs.
@@ -817,6 +1006,26 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     // ---------- behaviour ----------
     {
         let ui2 = ui.clone();
+        ui.nav_search_btn
+            .connect_clicked(move |_| set_page(&ui2, SmPage::Search));
+    }
+    {
+        let ui2 = ui.clone();
+        ui.nav_files_btn
+            .connect_clicked(move |_| set_page(&ui2, SmPage::Files));
+    }
+    {
+        let ui2 = ui.clone();
+        ui.nav_apps_btn
+            .connect_clicked(move |_| set_page(&ui2, SmPage::Apps));
+    }
+    {
+        let ui2 = ui.clone();
+        ui.nav_clip_btn
+            .connect_clicked(move |_| set_page(&ui2, SmPage::Clipboard));
+    }
+    {
+        let ui2 = ui.clone();
         clear_btn.connect_clicked(move |_| {
             let _ = RecentManager::default().purge_items();
             rebuild_recent(&ui2);
@@ -826,8 +1035,20 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         let ui2 = ui.clone();
         search.connect_changed(move |entry| {
             let text = entry.text().to_string();
+            let page = *ui2.page.borrow();
+            if page == SmPage::Clipboard {
+                ui2.clip.set_query(&text);
+                return;
+            }
+            if page == SmPage::Files {
+                ui2.files.set_query(&text);
+                return;
+            }
             if text.trim().is_empty() {
-                ui2.stack.set_visible_child_name("home");
+                match page {
+                    SmPage::Apps => ui2.stack.set_visible_child_name("apps"),
+                    _ => ui2.stack.set_visible_child_name("home"),
+                }
             } else {
                 rebuild_results(&ui2, &text);
                 ui2.stack.set_visible_child_name("results");
@@ -837,6 +1058,14 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     {
         let ui2 = ui.clone();
         search.connect_activate(move |_| {
+            if *ui2.page.borrow() == SmPage::Clipboard {
+                ui2.clip.open_first();
+                return;
+            }
+            if *ui2.page.borrow() == SmPage::Files {
+                ui2.files.open_first();
+                return;
+            }
             let first = ui2.results_now.borrow().first().cloned();
             if let Some(entry) = first {
                 launch(&ui2, &entry);
@@ -851,7 +1080,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
                 if !ui2.search.text().is_empty() {
                     ui2.search.set_text("");
                 } else {
-                    ui2.window.set_visible(false);
+                    request_hide();
                 }
                 return glib::Propagation::Stop;
             }
@@ -872,17 +1101,88 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     }
 
     let refresh_ui = ui.clone();
+    let logo_refresh = logo.clone();
     let refresh = Rc::new(move || {
-        rebuild_recent(&refresh_ui);
+        if let Some(tex) = crate::start_icon_texture() {
+            logo_refresh.set_paintable(Some(&tex));
+        }
         refresh_ui.search.set_text("");
+        set_page(&refresh_ui, SmPage::Search);
         refresh_ui.stack.set_visible_child_name("home");
         update_greeting(&refresh_ui);
-        update_wallpaper(&refresh_ui);
         let entry = refresh_ui.search.clone();
         glib::idle_add_local_once(move || {
             entry.grab_focus();
         });
     });
+    // The heavy half of the open refresh, run after
+    // the entrance lands (see the toggle): the Recent
+    // list stats every recent file on disk and the
+    // greeting wallpaper re-decodes, and doing both
+    // before the first animation frame stalled the
+    // menu's opening into visible stutter.
+    let refresh_heavy: Rc<dyn Fn()> = {
+        let ui_h = ui.clone();
+        Rc::new(move || {
+            rebuild_recent(&ui_h);
+            update_wallpaper(&ui_h);
+        })
+    };
 
-    StartMenu { window, refresh }
+    // The history can change while the menu sits open on
+    // its page (a copy lands from another app); refresh
+    // the list when it does.
+    if let Some(rx) = crate::clipboard::changes() {
+        let ui2 = ui.clone();
+        glib::MainContext::default().spawn_local(async move {
+            while rx.recv().await.is_ok() {
+                if ui2.window.is_visible() && *ui2.page.borrow() == SmPage::Clipboard {
+                    ui2.clip.reload();
+                }
+            }
+        });
+    }
+
+    // The animation controller, and with it the shared
+    // toggle/hide every caller uses.
+    let refresh: Rc<dyn Fn()> = refresh;
+    let anim = crate::anim::PanelAnim::new(window.clone(), {
+        let card = ui.card_bg.clone();
+        move |e| card.set_anim(e)
+    });
+    HIDE_FN.with(|f| {
+        let a = anim.clone();
+        *f.borrow_mut() = Some(Rc::new(move || a.hide()) as Rc<dyn Fn()>);
+    });
+    {
+        let heavy = refresh_heavy.clone();
+        anim.set_on_settled(move |open| {
+            if open {
+                heavy();
+            }
+        });
+    }
+    let toggle: Rc<dyn Fn()> = {
+        let a = anim.clone();
+        let refresh = refresh.clone();
+        Rc::new(move || {
+            if a.is_open() {
+                a.hide();
+            } else {
+                crate::panels::close_others("start-menu");
+                refresh();
+                a.show();
+            }
+        })
+    };
+    let hide: Rc<dyn Fn()> = {
+        let a = anim.clone();
+        Rc::new(move || a.hide())
+    };
+
+    StartMenu {
+        window,
+        toggle,
+        hide,
+    }
 }

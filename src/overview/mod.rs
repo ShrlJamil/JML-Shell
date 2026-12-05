@@ -1,11 +1,13 @@
 //! The workspace overview: our own overview inside the
 //! shell, with Hyprspace only as a design reference.
 //!
-//! A fullscreen layer surface with NO panel chrome of its
-//! own: the desktop stays visible behind it, a strip of
-//! workspace miniatures runs along the top, and the
-//! selected workspace's windows sit below as real captured
-//! previews (hyprland-toplevel-export), not app logos.
+//! A fullscreen layer surface over a darkened backdrop
+//! (a plain tint, no blur: cheap on purpose). The tint
+//! covers the real windows behind, so each window appears
+//! exactly once, as its preview; a strip of workspace
+//! miniatures runs along the top, and the selected
+//! workspace's windows sit below as real captured previews
+//! (hyprland-toplevel-export), not app logos.
 //! Almost no text: a workspace name under each miniature
 //! and a window title under each preview is all there is.
 //!
@@ -52,6 +54,12 @@ struct Overview {
     signature: RefCell<String>,
     textures: RefCell<HashMap<String, gdk::Texture>>,
     aspects: RefCell<HashMap<String, f64>>,
+    /// The capture each window's newest texture replaces
+    /// (None when there was none): the next rebuild draws
+    /// the new preview fading in over it. Filled by the
+    /// capture landing, emptied by the rebuild that uses
+    /// it.
+    fades: RefCell<HashMap<String, Option<gdk::Texture>>>,
     capture_gen: Cell<u32>,
     /// Last strip-card click (workspace, monotonic time):
     /// selecting a card rebuilds the strip, which resets
@@ -165,12 +173,20 @@ fn signature_of(rows: &[WsRow]) -> String {
     out
 }
 
-fn free_workspace_id(rows: &[WsRow]) -> i64 {
-    let mut id = 1;
-    while rows.iter().any(|r| r.id == id) {
-        id += 1;
-    }
-    id
+/// The "new workspace" target: one past the last
+/// workspace that matters (has windows, or is the one you
+/// are on). This machine keeps ten empty persistent
+/// workspaces, so the smallest unused id would throw the
+/// window to workspace 11 while the overview only shows
+/// one or two cards; the new workspace should continue
+/// the row the user actually sees.
+fn free_workspace_id(rows: &[WsRow], active: i64) -> i64 {
+    rows.iter()
+        .filter(|r| !r.wins.is_empty() || r.id == active)
+        .map(|r| r.id)
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 // ---------- icons (fallback only) ----------
@@ -202,10 +218,20 @@ pub fn toggle(app: &Application) {
         *slot = Some(ov.clone());
         ov
     });
+    crate::panels::register("overview", {
+        let ov = ov.clone();
+        Rc::new(move || {
+            if ov.window.is_visible() {
+                ov.capture_gen.set(ov.capture_gen.get() + 1);
+                ov.window.set_visible(false);
+            }
+        })
+    });
     if ov.window.is_visible() {
         ov.capture_gen.set(ov.capture_gen.get() + 1);
         ov.window.set_visible(false);
     } else {
+        crate::panels::close_others("overview");
         ov.selected.set(hypr::active_workspace() as i64);
         refresh(&ov);
         ov.window.set_visible(true);
@@ -239,8 +265,9 @@ fn build(app: &Application) -> Rc<Overview> {
         );
     }
 
-    // No backdrop fill at all: the desktop itself is the
-    // background, exactly like the reference design.
+    // The darkening lives in the stylesheet: a plain
+    // translucent tint on the window that covers the real
+    // desktop behind. No blur, nothing expensive.
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     backdrop.set_margin_start(28);
     backdrop.set_margin_end(28);
@@ -283,6 +310,7 @@ fn build(app: &Application) -> Rc<Overview> {
         signature: RefCell::new(String::new()),
         textures: RefCell::new(HashMap::new()),
         aspects: RefCell::new(HashMap::new()),
+        fades: RefCell::new(HashMap::new()),
         capture_gen: Cell::new(0),
         last_strip_click: Cell::new((0, 0)),
     });
@@ -301,6 +329,49 @@ fn build(app: &Application) -> Rc<Overview> {
         });
         ov.window.add_controller(keys);
     }
+    // Tab walks the selection one workspace to the right
+    // (the stage follows), Shift+Tab one to the left,
+    // wrapping at both ends. Only the workspaces the
+    // strip actually shows take part.
+    {
+        let ov2 = ov.clone();
+        let keys = gtk4::EventControllerKey::new();
+        // Capture phase, before the window's own key
+        // handling: GTK itself wants Tab for focus
+        // traversal, and left in the default phase it can
+        // swallow the key before this handler ever sees
+        // it (Shift+Tab, which GTK treats differently,
+        // got through; plain Tab did not).
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let step: i64 = if key == gdk::Key::ISO_Left_Tab
+                || (key == gdk::Key::Tab && modifiers.contains(gdk::ModifierType::SHIFT_MASK))
+            {
+                -1
+            } else if key == gdk::Key::Tab {
+                1
+            } else {
+                return glib::Propagation::Proceed;
+            };
+            let (rows, active) = snapshot();
+            let shown: Vec<i64> = rows
+                .iter()
+                .filter(|r| !r.wins.is_empty() || r.id == active)
+                .map(|r| r.id)
+                .collect();
+            if shown.len() > 1 {
+                let cur = ov2.selected.get();
+                let idx = shown.iter().position(|id| *id == cur).unwrap_or(0) as i64;
+                let next = shown[(idx + step).rem_euclid(shown.len() as i64) as usize];
+                if next != cur {
+                    ov2.selected.set(next);
+                    refresh(&ov2);
+                }
+            }
+            glib::Propagation::Stop
+        });
+        ov.window.add_controller(keys);
+    }
     {
         let win = ov.window.clone();
         ov.window.connect_notify_local(Some("visible"), move |_, _| {
@@ -309,6 +380,10 @@ fn build(app: &Application) -> Rc<Overview> {
             }
         });
     }
+    // A session leaves capture buffers and rebuild debris
+    // on the heap; hand the pages back when it closes,
+    // whichever path closed it.
+    ov.window.connect_hide(move |_| crate::trim_heap());
     {
         let backdrop_hit = backdrop.clone();
         let win = ov.window.clone();
@@ -365,11 +440,30 @@ fn refresh(ov: &Rc<Overview>) {
     let active_addr = hypr::active_address();
     rebuild_strip(ov, &shown, &active_addr);
     rebuild_stage(ov, &shown, &active_addr);
+    // The fade sources were for this rebuild only; the
+    // next capture batch brings fresh ones.
+    ov.fades.borrow_mut().clear();
 }
 
+/// After a drop, show the tiling the way Hyprland
+/// actually made it, fast: one rebuild almost at once
+/// (the compositor has applied the move by then), then a
+/// second pass that re-reads the geometry AND always
+/// re-captures. The re-capture is the point: a moved
+/// window and its re-tiled neighbours changed shape, and
+/// their old captures would keep drawing them at the old
+/// proportions until the panel was reopened.
 fn schedule_refresh(ov: &Rc<Overview>) {
     let ov2 = ov.clone();
-    glib::timeout_add_local_once(Duration::from_millis(220), move || refresh(&ov2));
+    glib::timeout_add_local_once(Duration::from_millis(60), move || refresh(&ov2));
+    let ov3 = ov.clone();
+    glib::timeout_add_local_once(Duration::from_millis(450), move || {
+        let (rows, _) = snapshot();
+        if signature_of(&rows) != *ov3.signature.borrow() {
+            refresh(&ov3);
+        }
+        kick_capture(&ov3);
+    });
 }
 
 /// While the panel is open, keep it honest: windows can be
@@ -387,6 +481,7 @@ fn start_poll(ov: Rc<Overview>) {
             let (rows, _) = snapshot();
             if signature_of(&rows) != *ov.signature.borrow() {
                 refresh(&ov);
+                kick_capture(&ov);
             }
         }
         glib::ControlFlow::Continue
@@ -430,7 +525,8 @@ fn kick_capture(ov: &Rc<Overview>) {
                     ov2.aspects
                         .borrow_mut()
                         .insert(addr.clone(), img.width as f64 / img.height.max(1) as f64);
-                    ov2.textures.borrow_mut().insert(addr.clone(), tex);
+                    let old = ov2.textures.borrow_mut().insert(addr.clone(), tex);
+                    ov2.fades.borrow_mut().insert(addr.clone(), old);
                 }
             }
             if !results.is_empty() {
@@ -488,7 +584,17 @@ fn attach_drag_source(ov: &Rc<Overview>, widget: &impl IsA<gtk4::Widget>, addres
         Some(gdk::ContentProvider::for_value(&glib::Value::from(addr.clone())))
     });
     let ov2 = ov.clone();
-    drag.connect_drag_begin(move |_, _| ov2.dragging.set(true));
+    let held = widget.upcast_ref::<gtk4::Widget>().clone();
+    drag.connect_drag_begin(move |src, _| {
+        ov2.dragging.set(true);
+        // The cursor carries the window's own preview, so
+        // the drag feels like holding the window itself
+        // rather than a bare text label.
+        let paintable = gtk4::WidgetPaintable::new(Some(&held));
+        let hot_x = (held.width() / 2).max(1);
+        let hot_y = (held.height() / 2).max(1);
+        src.set_icon(Some(&paintable), hot_x, hot_y);
+    });
     let ov3 = ov.clone();
     drag.connect_drag_end(move |_, _, _| ov3.dragging.set(false));
     widget.add_controller(drag);
@@ -575,8 +681,8 @@ fn rebuild_strip(ov: &Rc<Overview>, rows: &[WsRow], active_addr: &str) {
         let click = GestureClick::new();
         click.set_button(1);
         click.connect_pressed(move |_, _, _, _| {
-            let (rows_now, _) = snapshot();
-            let target = free_workspace_id(&rows_now);
+            let (rows_now, active_now) = snapshot();
+            let target = free_workspace_id(&rows_now, active_now);
             hypr::switch_workspace(target);
             ov2.window.set_visible(false);
         });
@@ -585,8 +691,8 @@ fn rebuild_strip(ov: &Rc<Overview>, rows: &[WsRow], active_addr: &str) {
     {
         let ov2 = ov.clone();
         attach_drop_target(ov, &card, Rc::new(move || {
-            let (rows_now, _) = snapshot();
-            let target = free_workspace_id(&rows_now);
+            let (rows_now, active_now) = snapshot();
+            let target = free_workspace_id(&rows_now, active_now);
             ov2.selected.set(target);
             target
         }));
@@ -612,7 +718,13 @@ fn ws_card(ov: &Rc<Overview>, row: &WsRow, active_addr: &str, mini_w: f64, mini_
         let x = (win.rx * mini_w).clamp(0.0, mini_w - w);
         let y = (win.ry * mini_h).clamp(0.0, mini_h - h);
         let cell: gtk4::Widget = if let Some(tex) = ov.textures.borrow().get(&win.address) {
-            preview::PreviewView::new(tex, w as i32, h as i32, 3.0).upcast()
+            match ov.fades.borrow().get(&win.address) {
+                Some(prev) => {
+                    preview::PreviewView::new_fading(prev.as_ref(), tex, w as i32, h as i32, 3.0)
+                        .upcast()
+                }
+                None => preview::PreviewView::new(tex, w as i32, h as i32, 3.0).upcast(),
+            }
         } else {
             let rect = GtkBox::new(Orientation::Horizontal, 0);
             rect.add_css_class("ov-mini-rect");
@@ -707,7 +819,12 @@ fn win_card(ov: &Rc<Overview>, win: &WinRow, _active_addr: &str) -> GtkBox {
             .copied()
             .unwrap_or(16.0 / 10.0);
         let h = (CARD_W / aspect).clamp(84.0, 250.0);
-        let view = preview::PreviewView::new(&tex, CARD_W as i32, h as i32, 10.0);
+        let view = match ov.fades.borrow().get(&win.address) {
+            Some(prev) => {
+                preview::PreviewView::new_fading(prev.as_ref(), &tex, CARD_W as i32, h as i32, 10.0)
+            }
+            None => preview::PreviewView::new(&tex, CARD_W as i32, h as i32, 10.0),
+        };
         card.append(&view);
     } else {
         // No capture (yet): the window's real geometry with
@@ -764,7 +881,7 @@ fn win_card(ov: &Rc<Overview>, win: &WinRow, _active_addr: &str) -> GtkBox {
 fn overview_css(t: &Theme) -> String {
     format!(
         "
-window.ov-window {{ background: transparent; }}
+window.ov-window {{ background: rgba(5, 7, 11, 0.88); }}
 .ov-scroll {{ background: transparent; }}
 .ov-scroll > viewport {{ background: transparent; }}
 .ov-ws-card {{ background: transparent; border-radius: 14px; padding: 6px; border: 2px solid transparent; }}

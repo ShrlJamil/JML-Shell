@@ -18,6 +18,7 @@
         pub surface: Cell<gdk::RGBA>,
         pub active: Cell<gdk::RGBA>,
         pub on_changed: RefCell<Option<Box<dyn Fn(&QsScale)>>>,
+        pub on_drag_end: RefCell<Option<Box<dyn Fn(&QsScale)>>>,
     }
 
     impl Default for QsScaleInner {
@@ -28,6 +29,7 @@
                 surface: Cell::new(black),
                 active: Cell::new(black),
                 on_changed: RefCell::new(None),
+                on_drag_end: RefCell::new(None),
             }
         }
     }
@@ -158,6 +160,14 @@
                     }
                 }
             });
+            drag.connect_drag_end(|gesture, _, _| {
+                if let Some(w) = gesture
+                    .widget()
+                    .and_then(|w| w.downcast_ref::<QsScale>().cloned())
+                {
+                    w.emit_drag_end();
+                }
+            });
             obj.add_controller(drag);
             let scroll = gtk4::EventControllerScroll::new(
                 gtk4::EventControllerScrollFlags::VERTICAL,
@@ -220,6 +230,20 @@
             if let Some(f) = imp.on_changed.borrow().as_ref() {
                 f(self);
             }
+        }
+
+        fn emit_drag_end(&self) {
+            if let Some(f) = self.imp().on_drag_end.borrow().as_ref() {
+                f(self);
+            }
+        }
+
+        /// Fires once when a pointer drag finishes (not
+        /// for scroll steps or programmatic sets), so
+        /// consumers can commit on release instead of
+        /// applying on every motion tick.
+        pub fn connect_drag_end<F: Fn(&Self) + 'static>(&self, f: F) {
+            *self.imp().on_drag_end.borrow_mut() = Some(Box::new(f));
         }
 
         pub fn connect_value_changed<F: Fn(&Self) + 'static>(&self, f: F) {

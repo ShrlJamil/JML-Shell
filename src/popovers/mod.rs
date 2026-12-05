@@ -23,9 +23,12 @@ thread_local! {
 
 struct Popovers {
     battery_window: ApplicationWindow,
+    battery_anim: Rc<crate::anim::PanelAnim>,
+    battery_pose: crate::anim::PoseWidget,
     battery: Rc<BatteryUi>,
     battery_gen: Cell<u32>,
     clock_window: ApplicationWindow,
+    clock_anim: Rc<crate::anim::PanelAnim>,
     clock: Rc<ClockUi>,
     clock_gen: Cell<u32>,
 }
@@ -57,7 +60,15 @@ struct ClockUi {
 /// card in the bottom-right corner, exactly the tray
 /// flyout's behaviour. Returns the window and the
 /// card to fill.
-fn popover_window(app: &Application, namespace: &str) -> (ApplicationWindow, GtkBox) {
+fn popover_window(
+    app: &Application,
+    namespace: &str,
+) -> (
+    ApplicationWindow,
+    GtkBox,
+    crate::anim::PoseWidget,
+    Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("JML Shell")
@@ -77,17 +88,36 @@ fn popover_window(app: &Application, namespace: &str) -> (ApplicationWindow, Gtk
     backdrop.append(&spacer);
     let card = GtkBox::new(Orientation::Vertical, 0);
     card.add_css_class("pop-card");
-    card.set_halign(gtk4::Align::End);
-    card.set_margin_end(12);
-    card.set_margin_bottom(10);
-    backdrop.append(&card);
+    // The open/close pose wraps the card (see
+    // crate::anim); alignment and margins live on the
+    // wrapper, the card fills it.
+    let pose = crate::anim::PoseWidget::new(&card);
+    pose.set_halign(gtk4::Align::End);
+    pose.set_margin_end(12);
+    pose.set_margin_bottom(10);
+    backdrop.append(&pose);
     window.set_child(Some(&backdrop));
-    {
+    // The animated hide is registered by build() once
+    // the animator exists; until then (and if it never
+    // is) the handlers fall back to a plain hide.
+    let hide_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let hide: Rc<dyn Fn()> = {
         let win = window.clone();
+        let slot = hide_slot.clone();
+        Rc::new(move || {
+            if let Some(h) = slot.borrow().as_ref() {
+                h();
+            } else {
+                win.set_visible(false);
+            }
+        })
+    };
+    {
+        let hide = hide.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
-                win.set_visible(false);
+                hide();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -114,13 +144,13 @@ fn popover_window(app: &Application, namespace: &str) -> (ApplicationWindow, Gtk
                 .map(|b| b.contains_point(&point))
                 .unwrap_or(false);
             if !inside {
-                win.set_visible(false);
+                hide();
             }
         });
         backdrop.add_controller(click);
     }
     window.set_visible(false);
-    (window, card)
+    (window, card, pose, hide_slot)
 }
 
 fn state(app: &Application) -> Rc<Popovers> {
@@ -130,21 +160,50 @@ fn state(app: &Application) -> Rc<Popovers> {
             return pops.clone();
         }
         let pops = Rc::new(build(app));
+        crate::panels::register("popovers", {
+            let battery = pops.battery_anim.clone();
+            let clock = pops.clock_anim.clone();
+            Rc::new(move || {
+                battery.hide();
+                clock.hide();
+            })
+        });
         *slot = Some(pops.clone());
         pops
     })
 }
 
 fn build(app: &Application) -> Popovers {
-    let (battery_window, battery_card) = popover_window(app, "jml-shell-battery-popover");
+    let (battery_window, battery_card, battery_pose, battery_slot) =
+        popover_window(app, "jml-shell-battery-popover");
     let battery = build_battery(&battery_card);
-    let (clock_window, clock_card) = popover_window(app, "jml-shell-clock-popover");
+    let (clock_window, clock_card, clock_pose, clock_slot) =
+        popover_window(app, "jml-shell-clock-popover");
     let clock = build_clock(&clock_card);
+    let battery_anim = crate::anim::PanelAnim::new(battery_window.clone(), {
+        let pose = battery_pose.clone();
+        move |e| pose.set_anim(e)
+    });
+    let clock_anim = crate::anim::PanelAnim::new(clock_window.clone(), {
+        let pose = clock_pose.clone();
+        move |e| pose.set_anim(e)
+    });
+    *battery_slot.borrow_mut() = Some({
+        let anim = battery_anim.clone();
+        Rc::new(move || anim.hide()) as Rc<dyn Fn()>
+    });
+    *clock_slot.borrow_mut() = Some({
+        let anim = clock_anim.clone();
+        Rc::new(move || anim.hide()) as Rc<dyn Fn()>
+    });
     Popovers {
         battery_window,
+        battery_anim,
+        battery_pose,
         battery,
         battery_gen: Cell::new(0),
         clock_window,
+        clock_anim,
         clock,
         clock_gen: Cell::new(0),
     }
@@ -305,15 +364,49 @@ fn refresh_battery(ui: &BatteryUi) {
     ui.design_value.set_text(&design_text);
 }
 
-pub fn toggle_battery(app: &Application) {
-    let pops = state(app);
-    if pops.battery_window.is_visible() {
-        pops.battery_window.set_visible(false);
+/// Centre a popover card on the bar widget that
+/// summoned it: the end margin becomes whatever puts
+/// the card's middle over the anchor's middle, clamped
+/// so the card never leaves the screen. The popover
+/// window spans the same width as the bar window, so
+/// bar coordinates carry straight over.
+fn center_on_anchor(
+    pose: &crate::anim::PoseWidget,
+    anchor: &impl IsA<gtk4::Widget>,
+    bar: &ApplicationWindow,
+) {
+    let Some(bounds) = anchor.compute_bounds(bar) else {
+        return;
+    };
+    let win_w = bar.width();
+    if win_w <= 0 {
         return;
     }
-    pops.clock_window.set_visible(false);
+    let card_w = pose.measure(gtk4::Orientation::Horizontal, -1).1;
+    if card_w <= 0 {
+        return;
+    }
+    let center = bounds.x() + bounds.width() / 2.0;
+    let margin = (win_w as f32 - (center + card_w as f32 / 2.0)).round() as i32;
+    let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
+    pose.set_margin_end(margin);
+}
+
+pub fn toggle_battery(
+    app: &Application,
+    anchor: &impl IsA<gtk4::Widget>,
+    bar: &ApplicationWindow,
+) {
+    let pops = state(app);
+    if pops.battery_anim.is_open() {
+        pops.battery_anim.hide();
+        return;
+    }
+    pops.clock_anim.hide();
+    crate::panels::close_others("popovers");
     refresh_battery(&pops.battery);
-    pops.battery_window.set_visible(true);
+    center_on_anchor(&pops.battery_pose, anchor, bar);
+    pops.battery_anim.show();
     let generation = pops.battery_gen.get() + 1;
     pops.battery_gen.set(generation);
     let win = pops.battery_window.downgrade();
@@ -506,13 +599,14 @@ fn fill_calendar(ui: &ClockUi) {
 
 pub fn toggle_clock(app: &Application) {
     let pops = state(app);
-    if pops.clock_window.is_visible() {
-        pops.clock_window.set_visible(false);
+    if pops.clock_anim.is_open() {
+        pops.clock_anim.hide();
         return;
     }
-    pops.battery_window.set_visible(false);
+    pops.battery_anim.hide();
+    crate::panels::close_others("popovers");
     reset_clock(&pops.clock);
-    pops.clock_window.set_visible(true);
+    pops.clock_anim.show();
     let generation = pops.clock_gen.get() + 1;
     pops.clock_gen.set(generation);
     let win = pops.clock_window.downgrade();

@@ -80,7 +80,18 @@
         }
 
         pub fn set_wallpaper(&self, path: &Path) {
-            let Ok(pixbuf) = gtk4::gdk_pixbuf::Pixbuf::from_file(path) else {
+            // Decode bounded, never full-size: this widget
+            // paints a few hundred logical pixels at most,
+            // but the start menu keeps its texture for the
+            // shell's whole life, so a 5000x5000 wallpaper
+            // used to sit in memory at full size forever.
+            // Four times the display width keeps the cover
+            // crop sharp.
+            let fw = self.imp().fixed_width.get();
+            let cap = if fw > 0 { (fw * 4).max(512) } else { 1024 };
+            let Ok(pixbuf) =
+                gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, cap, cap, true)
+            else {
                 return;
             };
             *self.imp().texture.borrow_mut() = Some(gdk::Texture::for_pixbuf(&pixbuf));

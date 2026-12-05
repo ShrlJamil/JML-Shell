@@ -29,14 +29,24 @@
 // open, close, move, or change focus, and only then is state
 // refreshed. Timers exist for the clock and the status glyphs only.
 
+mod anim;
+mod barcfg;
+mod caps;
+mod capture;
+mod cava;
+mod media;
+mod clipboard;
 mod control_center;
 mod hypr;
 mod ipc;
 mod overview;
+mod panels;
 mod palette;
 mod popovers;
 mod start_menu;
+mod superkey;
 mod search;
+mod squircle;
 mod settings;
 mod theme;
 mod tray;
@@ -59,10 +69,6 @@ use std::rc::Rc;
 
 const APP_ID: &str = "dev.sahruljamil.JMLShell";
 const BAR_HEIGHT: i32 = 48;
-const ICON_SIZE: i32 = 30;
-/// The shell's light foreground; app icons and the bundled glyphs are
-/// both tinted with it so the bar reads as one colour family.
-const TINT: (f32, f32, f32) = (237.0, 237.0, 237.0);
 
 const SHELL_CSS: &str = "
 popover.task-menu { background: transparent; box-shadow: none; }
@@ -78,7 +84,11 @@ window.cc-window { background: transparent; }
 .batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
+button.media-chip-btn { background: #000000; border-radius: 10px; }
+button.media-chip-btn:hover { background: #000000; }
+button.media-chip-btn:active { background: #000000; }
 .side-chip { background: transparent; border-radius: 10px; }
+.caps-label { font-size: 10px; font-weight: 700; }
 .clock-btn { padding: 2px 10px; }
 .cluster-btn { padding: 5px 10px; }
 .task-button { background: transparent; border: none; box-shadow: none; outline: none; padding: 3px 7px 1px 7px; border-radius: 10px; }
@@ -172,10 +182,41 @@ fn main() {
             }
         }
     }
+    // IPC client mode: `jml-shell --capture <mode>` drives
+    // the running shell's screen capture (open, screen,
+    // region, window), bound to the screenshot keys.
+    if let Some(pos) = argv.iter().position(|a| a == "--capture") {
+        let mode = argv.get(pos + 1).map(|s| s.as_str()).unwrap_or("open");
+        match ipc::send_command(&format!("capture {mode}")) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // IPC client mode: `jml-shell --power-menu` asks the
+    // running shell to open its Control Center on the power
+    // page (the SUPER + X bind, formerly QS's power surface).
+    if std::env::args().any(|a| a == "--power-menu") {
+        match ipc::send_command("power-menu") {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // IPC client mode: `jml-shell --settings` asks the
-    // running shell to open (or raise) its Settings window.
-    if std::env::args().any(|a| a == "--settings") {
-        match ipc::send_command("settings") {
+    // running shell to open (or raise) its Settings window;
+    // an optional page argument (`--settings display`) lands
+    // it on that page directly.
+    if let Some(pos) = argv.iter().position(|a| a == "--settings") {
+        let command = match argv.get(pos + 1).filter(|s| !s.starts_with("--")) {
+            Some(page) => format!("settings {page}"),
+            None => "settings".to_string(),
+        };
+        match ipc::send_command(&command) {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("jml-shell: cannot reach the running shell: {e}");
@@ -220,10 +261,22 @@ pub(crate) fn pin_to_primary(window: &ApplicationWindow) {
 /// The start button's icon: the user's own JMLSHELL mark
 /// (white tiles, accent star), rendered from the shipped SVG
 /// at 4x so it stays crisp at button size.
+/// The start mark, Sahrul's own design, recoloured to
+/// the current theme on every call: the tiles take the
+/// mode's foreground pole, white on dark and black on
+/// light, so the mark reads on the bar either way, and
+/// the star takes the palette's seed, the shell's
+/// accent. Callers that stay on screen register a
+/// refresh; the start menu re-asks on every open.
 pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
-    let bytes: &[u8] = include_bytes!("../assets/start-icon.svg");
+    let raw: &[u8] = include_bytes!("../assets/start-icon.svg");
+    let theme = crate::theme::load_theme();
+    let tiles = if theme.dark { "#FFFFFF" } else { "#000000" };
+    let svg = String::from_utf8_lossy(raw)
+        .replace("#FFFFFF", tiles)
+        .replace("#F68E66", &theme.seed.css());
     let stream =
-        gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_static(bytes));
+        gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_owned(svg.into_bytes()));
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,
         96,
@@ -237,6 +290,12 @@ pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
 
 thread_local! {
     static BAR_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
+    /// The bar widgets whose glyphs are baked textures
+    /// (microphone, battery, the status cluster): a
+    /// palette regeneration pokes them through
+    /// refresh_bar_theme so they re-bake under the new
+    /// colours immediately.
+    static BAR_REFRESHERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The bar family's colours, generated from the current
@@ -252,9 +311,22 @@ thread_local! {
 /// regenerates.
 fn bar_css(t: &crate::theme::Theme) -> String {
     let rgba = |c: crate::theme::Rgb, a: f32| format!("rgba({},{},{},{a})", c.0, c.1, c.2);
+    // The Bar page's draft settings ride along in the
+    // generated CSS: background alpha when transparency
+    // is on, and rounded corners in float / island mode.
+    let cfg = crate::barcfg::get();
+    let bar_bg_css = if cfg.transparency {
+        rgba(t.panel_bg, cfg.opacity as f32 / 100.0)
+    } else {
+        t.panel_bg.css()
+    };
+    let bar_radius = match cfg.mode {
+        crate::barcfg::BarMode::Attached => 0,
+        _ => 18,
+    };
     format!(
         "
-window.bar-window {{ background-color: {bar_bg}; }}
+window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
 .tray-card {{ background-color: {bar_bg}; }}
@@ -278,7 +350,8 @@ popover.task-menu > contents {{ background-color: {bar_surface}; }}
 levelbar.osd-level block.filled {{ background-color: {text}; }}
 levelbar.osd-level block.empty {{ background-color: {empty}; }}
 ",
-        bar_bg = t.panel_bg.css(),
+        bar_bg = bar_bg_css,
+        bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         text = t.text.css(),
         muted = t.text_muted.css(),
@@ -304,9 +377,127 @@ pub(crate) fn refresh_bar_theme() {
             provider.load_from_data(&css);
         }
     });
+    BAR_REFRESHERS.with(|list| {
+        for f in list.borrow().iter() {
+            f();
+        }
+    });
+}
+
+/// The live bar's moving parts, registered by build_bar
+/// so the Settings Bar page can reshape the bar without
+/// a restart.
+struct BarUi {
+    window: ApplicationWindow,
+    bar: CenterBox,
+    left: GtkBox,
+    mic: Button,
+    battery: Button,
+    clock: Button,
+    state: Rc<RefCell<State>>,
+    tasks: GtkBox,
+    start_box: GtkBox,
+    center_zone: GtkBox,
+    system_zone: GtkBox,
+    spacer_left: GtkBox,
+    spacer_right: GtkBox,
+}
+
+thread_local! {
+    static BAR_UI: RefCell<Option<BarUi>> = const { RefCell::new(None) };
+}
+
+/// Apply the Bar page's settings to the live bar: the
+/// generated CSS (alpha + corner radius), the layer
+/// anchors and margins for the mode, the height, the
+/// widget visibility toggles, and a task rebuild for
+/// the icon size.
+pub(crate) fn apply_bar_settings() {
+    let cfg = crate::barcfg::get();
+    refresh_bar_theme();
+    BAR_UI.with(|slot| {
+        let slot = slot.borrow();
+        let Some(ui) = slot.as_ref() else {
+            return;
+        };
+        match cfg.mode {
+            crate::barcfg::BarMode::Attached => {
+                ui.window.set_anchor(Edge::Left, true);
+                ui.window.set_anchor(Edge::Right, true);
+                ui.window.set_margin(Edge::Left, 0);
+                ui.window.set_margin(Edge::Right, 0);
+                ui.window.set_margin(Edge::Bottom, 0);
+            }
+            crate::barcfg::BarMode::Float => {
+                ui.window.set_anchor(Edge::Left, true);
+                ui.window.set_anchor(Edge::Right, true);
+                ui.window.set_margin(Edge::Left, 10);
+                ui.window.set_margin(Edge::Right, 10);
+                ui.window.set_margin(Edge::Bottom, 10);
+            }
+            crate::barcfg::BarMode::Island => {
+                ui.window.set_anchor(Edge::Left, false);
+                ui.window.set_anchor(Edge::Right, false);
+                ui.window.set_margin(Edge::Left, 0);
+                ui.window.set_margin(Edge::Right, 0);
+                ui.window.set_margin(Edge::Bottom, 10);
+            }
+        }
+        // Island packs its groups tighter (Sahrul's
+        // call), but the bar's edge margins stay as
+        // they are in every mode, the right cluster
+        // keeps its normal internal spacing, and the
+        // app group gets an empty spacer on both sides
+        // (22px, Island only) so the cluster boundary
+        // still reads: without it the mic sat right
+        // against the last app icon and looked like
+        // one of the apps.
+        let island = cfg.mode == crate::barcfg::BarMode::Island;
+        ui.start_box.set_spacing(if island { 6 } else { 10 });
+        ui.center_zone.set_spacing(if island { 2 } else { 4 });
+        ui.tasks.set_spacing(if island { 2 } else { 4 });
+        let spacer_w = if island { 22 } else { 0 };
+        ui.spacer_left.set_size_request(spacer_w, -1);
+        ui.spacer_right.set_size_request(spacer_w, -1);
+        ui.bar.set_size_request(-1, cfg.height);
+        ui.left.set_visible(cfg.show_workspace);
+        ui.mic.set_visible(cfg.show_mic);
+        ui.battery.set_visible(cfg.show_battery);
+        ui.clock.set_visible(cfg.show_clock);
+        crate::tray::refresh_visibility();
+        crate::media::poke_chip_refresh();
+        refresh(&ui.state, &ui.tasks);
+    });
+}
+
+/// Cheap live previews for the Bar page's sliders:
+/// each touches only the one visible property, so a
+/// drag can run them per motion tick. The full
+/// apply_bar_settings (CSS, anchors, visibility, task
+/// rebuild) runs once when the drag commits.
+pub(crate) fn preview_bar_opacity() {
+    refresh_bar_theme();
+}
+
+pub(crate) fn preview_bar_height() {
+    let cfg = crate::barcfg::get();
+    BAR_UI.with(|slot| {
+        if let Some(ui) = slot.borrow().as_ref() {
+            ui.bar.set_size_request(-1, cfg.height);
+        }
+    });
+}
+
+pub(crate) fn preview_bar_icons() {
+    BAR_UI.with(|slot| {
+        if let Some(ui) = slot.borrow().as_ref() {
+            refresh(&ui.state, &ui.tasks);
+        }
+    });
 }
 
 fn build_bar(app: &Application) {
+    crate::media::start();
     let provider = CssProvider::new();
     provider.load_from_data(&format!(
         "{}\n{}",
@@ -364,6 +555,8 @@ fn build_bar(app: &Application) {
     // mirror image, anchored above this button at the bar's left
     // end; the button toggles it and carries the same open-state
     // highlight as the Control Center pill.
+    clipboard::start();
+    superkey::start();
     let start_menu = start_menu::build_start_menu(app, &state);
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
@@ -383,23 +576,32 @@ fn build_bar(app: &Application) {
     menu_button.set_child(Some(&menu_icon));
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
-    let sm_refresh = start_menu.refresh.clone();
+    panels::register("start-menu", start_menu.hide.clone());
     // One toggle shared by the start button and the IPC handler,
     // so both paths also keep the button's open highlight in sync.
-    let toggle_start_menu: Rc<dyn Fn()> = {
-        let window = sm_window.clone();
-        let refresh = sm_refresh.clone();
-        Rc::new(move || {
-            let show = !window.is_visible();
-            if show {
-                refresh();
-            }
-            window.set_visible(show);
-        })
-    };
+    // The toggle itself lives in the start menu now, where it
+    // drives the open/close animation.
+    let toggle_start_menu: Rc<dyn Fn()> = start_menu.toggle.clone();
     {
         let toggle = toggle_start_menu.clone();
         menu_button.connect_clicked(move |_| toggle());
+    }
+    {
+        // Bare-Super taps toggle the same menu. They
+        // are detected by the shell's own keyboard
+        // watcher: Hyprland never dispatches a bind
+        // whose key is Super itself (proven on real
+        // hardware 2026-12-05, see superkey/mod.rs),
+        // so there is deliberately no compositor bind
+        // for this any more.
+        if let Some(rx) = superkey::taps() {
+            let toggle = toggle_start_menu.clone();
+            glib::MainContext::default().spawn_local(async move {
+                while rx.recv().await.is_ok() {
+                    toggle();
+                }
+            });
+        }
     }
     {
         // The button's open highlight follows the window's real
@@ -437,20 +639,19 @@ fn build_bar(app: &Application) {
     let cc_window = cc.window.clone();
     let cc_refresh = cc.refresh.clone();
     let cc_on_notifs = cc.on_notifs.clone();
+    let cc_toggle = cc.toggle.clone();
+    let cc_is_open = cc.is_open.clone();
     let cluster_refresh = cluster.refresh.clone();
     let cc_window_notify = cc_window.clone();
+    panels::register("control-center", cc.hide.clone());
     cc_button.connect_clicked(move |_| {
-        if cc_window.is_visible() && cc_on_notifs() {
+        if cc_is_open() && cc_on_notifs() {
             // The panel is open on the notifications page: the
             // pill just switches it back to the Control Center.
             cc_refresh();
             return;
         }
-        let show = !cc_window.is_visible();
-        if show {
-            cc_refresh();
-        }
-        cc_window.set_visible(show);
+        cc_toggle();
     });
     {
         // The pill's open highlight follows the window's real
@@ -532,11 +733,18 @@ fn build_bar(app: &Application) {
     let (mic_button, mic_refresh) = build_mic_button();
     mic_refresh();
     system_zone.append(&mic_button);
+    // Caps Lock chip: appears next to the mic while
+    // Caps is engaged (polled from the keyboard LED).
+    let caps_chip = build_caps_chip();
+    system_zone.append(&caps_chip);
     let (battery_widget, battery_refresh) = build_battery_widget();
     battery_refresh();
     {
         let app = app.clone();
-        battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));
+        let anchor = battery_widget.clone();
+        let bar = window.clone();
+        battery_widget
+            .connect_clicked(move |_| popovers::toggle_battery(&app, &anchor, &bar));
     }
     system_zone.append(&battery_widget);
     {
@@ -553,6 +761,25 @@ fn build_bar(app: &Application) {
             glib::ControlFlow::Continue
         });
     }
+    {
+        // refresh_bar_theme pokes these on every palette
+        // regeneration, so the tinted glyphs re-bake with
+        // the new colours at once instead of whenever
+        // their next poll happens to land.
+        BAR_REFRESHERS.with(|list| {
+            let mut list = list.borrow_mut();
+            list.push(mic_refresh.clone());
+            list.push(battery_refresh.clone());
+            list.push(cluster.refresh.clone());
+            let menu_icon2 = menu_icon.clone();
+            let start_refresh: Rc<dyn Fn()> = Rc::new(move || {
+                if let Some(mark) = start_icon_texture() {
+                    menu_icon2.set_paintable(Some(&mark));
+                }
+            });
+            list.push(start_refresh);
+        });
+    }
     system_zone.append(&cc_button);
     system_zone.append(&clock_button);
 
@@ -566,15 +793,68 @@ fn build_bar(app: &Application) {
     center_zone.append(&menu_box);
     center_zone.append(&tasks);
 
+    // Start slot: the workspace widget, then the
+    // media chip (MPRIS) to its right — the placement
+    // Sahrul specified, left of the centred apps.
+    let media_chip = crate::media::build_bar_chip(app, &window);
+    let start_box = GtkBox::new(Orientation::Horizontal, 10);
+    start_box.append(&left_widget.widget);
+    start_box.append(&media_chip);
+    // Empty spacers flanking the centred app group,
+    // widened only in Island mode (see apply_bar_settings).
+    let spacer_left = GtkBox::new(Orientation::Horizontal, 0);
+    spacer_left.set_size_request(0, -1);
+    start_box.append(&spacer_left);
+    let spacer_right = GtkBox::new(Orientation::Horizontal, 0);
+    spacer_right.set_size_request(0, -1);
+    system_zone.prepend(&spacer_right);
+
     let bar = CenterBox::new();
     bar.set_orientation(Orientation::Horizontal);
-    bar.set_start_widget(Some(&left_widget.widget));
+    bar.set_start_widget(Some(&start_box));
     bar.set_center_widget(Some(&center_zone));
     bar.set_end_widget(Some(&system_zone));
     bar.set_margin_start(12);
     bar.set_margin_end(12);
     bar.set_margin_top(4);
     bar.set_margin_bottom(4);
+
+    BAR_UI.with(|slot| {
+        *slot.borrow_mut() = Some(BarUi {
+            window: window.clone(),
+            bar: bar.clone(),
+            left: left_widget.widget.clone(),
+            mic: mic_button.clone(),
+            battery: battery_widget.clone(),
+            clock: clock_button.clone(),
+            state: state.clone(),
+            tasks: tasks.clone(),
+            start_box: start_box.clone(),
+            center_zone: center_zone.clone(),
+            system_zone: system_zone.clone(),
+            spacer_left: spacer_left.clone(),
+            spacer_right: spacer_right.clone(),
+        });
+    });
+    apply_bar_settings();
+    {
+        // Auto-hide while a window is fullscreen (Bar
+        // page toggle): a slow poll of the active
+        // window's fullscreen flag.
+        let win = window.clone();
+        glib::timeout_add_seconds_local(2, move || {
+            let cfg = crate::barcfg::get();
+            if cfg.autohide_fullscreen {
+                let fs = hypr::active_fullscreen();
+                if win.is_visible() == fs {
+                    win.set_visible(!fs);
+                }
+            } else if !win.is_visible() {
+                win.set_visible(true);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     window.set_child(Some(&bar));
     window.present();
@@ -661,7 +941,7 @@ fn build_bar(app: &Application) {
         let hide_gen: Rc<Cell<u32>> = Rc::new(Cell::new(0));
         // The QML OSD's glyphs: the bundled volume and brightness
         // asset sets, swapped by level band, not theme icons.
-        let osd_textures: std::collections::HashMap<&'static str, gdk::Texture> = [
+        const OSD_NAMES: [&str; 7] = [
             "volume-off",
             "volume-low",
             "volume-medium",
@@ -669,10 +949,15 @@ fn build_bar(app: &Application) {
             "brightness-low",
             "brightness-medium",
             "brightness-high",
-        ]
-        .iter()
-        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-        .collect();
+        ];
+        let osd_textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> =
+            Rc::new(RefCell::new(
+                OSD_NAMES
+                    .iter()
+                    .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+                    .collect(),
+            ));
+        let osd_built = Rc::new(Cell::new(tint_key()));
         Rc::new(move |kind: &str| {
             let is_volume = kind.starts_with("volume");
             match kind {
@@ -691,6 +976,14 @@ fn build_bar(app: &Application) {
                 "brightness-down" => cmd_run("brightnessctl", &["set", "5%-"]),
                 _ => return,
             }
+            if osd_built.get() != tint_key() {
+                *osd_textures.borrow_mut() = OSD_NAMES
+                    .iter()
+                    .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+                    .collect();
+                osd_built.set(tint_key());
+            }
+            let osd_textures = osd_textures.borrow();
             let (fraction, muted) = if is_volume {
                 let out = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
                     .unwrap_or_default();
@@ -770,6 +1063,7 @@ fn build_bar(app: &Application) {
     let toggle_ipc = toggle_start_menu.clone();
     let wallpaper_ipc = wallpaper_engine.clone();
     let app_ipc = app.clone();
+    let cc_power_ipc = cc.open_power.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(command) = ipc_rx.recv().await {
             if command == "toggle-start-menu" {
@@ -780,6 +1074,16 @@ fn build_bar(app: &Application) {
                 wallpaper_ipc.set(path);
             } else if command == "settings" {
                 settings::open_settings();
+            } else if let Some(page) = command.strip_prefix("settings ") {
+                settings::open_settings_at(match page {
+                    "display" => "display",
+                    "about" => "about",
+                    _ => "appearance",
+                });
+            } else if let Some(mode) = command.strip_prefix("capture ") {
+                capture::handle(&app_ipc, mode);
+            } else if command == "power-menu" {
+                cc_power_ipc();
             } else if command == "toggle-overview" {
                 overview::toggle(&app_ipc);
             }
@@ -980,6 +1284,9 @@ struct AppEntry {
     generic_name: String,
     exec_string: String,
     keywords: Vec<String>,
+    /// The desktop file's Categories, for the start menu's
+    /// Apps page grouping.
+    categories: Vec<String>,
     icon: gio::Icon,
     info: gio::AppInfo,
 }
@@ -1050,6 +1357,7 @@ fn collect_apps() -> AppDb {
             generic_name: fields.generic_name,
             exec_string: fields.exec_string,
             keywords: fields.keywords,
+            categories: fields.categories,
             icon,
             info,
         });
@@ -1075,6 +1383,7 @@ struct DesktopFields {
     generic_name: String,
     exec_string: String,
     keywords: Vec<String>,
+    categories: Vec<String>,
 }
 
 fn desktop_fields(file_name: &str) -> DesktopFields {
@@ -1121,6 +1430,12 @@ fn desktop_fields(file_name: &str) -> DesktopFields {
                 }
             } else if let Some(value) = t.strip_prefix("Keywords=") {
                 fields.keywords = value
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            } else if let Some(value) = t.strip_prefix("Categories=") {
+                fields.categories = value
                     .split(';')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
@@ -1421,7 +1736,7 @@ fn refresh(state: &Rc<RefCell<State>>, tasks: &GtkBox) {
         let is_active = running && windows.iter().any(|c| c.address == active_address);
 
         let image = task_icon(state, &theme, &key, entry.as_deref());
-        image.set_pixel_size(ICON_SIZE);
+        image.set_pixel_size(crate::barcfg::get().icon_size);
 
         let dot = GtkBox::new(Orientation::Horizontal, 0);
         dot.add_css_class("dot");
@@ -1579,8 +1894,56 @@ fn icon_texture(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Textur
 // ---------- Status cluster ----------
 
 /// One tinted glyph texture from the bundled Quickshell assets.
+/// The colour the shell's glyphs are tinted with: the
+/// theme's own icon colour, so the microphone, battery,
+/// Bluetooth, volume, Wi-Fi and indicator glyphs follow
+/// the wallpaper and the light/dark mode like the rest
+/// of the bar, instead of sitting at a fixed near-white
+/// the way they did when this was a constant.
+fn glyph_tint() -> (f32, f32, f32) {
+    let icon = crate::theme::load_theme().icon;
+    (icon.0 as f32, icon.1 as f32, icon.2 as f32)
+}
+
+/// The pair of theme colours every tinted texture on
+/// the bar depends on: the icon colour for the plain
+/// glyphs, the seed for the accent set. When it moves,
+/// baked texture maps are stale and their owners
+/// rebuild them.
+fn tint_key() -> (crate::theme::Rgb, crate::theme::Rgb) {
+    let t = crate::theme::load_theme();
+    (t.icon, t.seed)
+}
+
 fn asset_texture(name: &str) -> Option<gdk::Texture> {
-    asset_texture_tinted(name, TINT)
+    asset_texture_tinted(name, glyph_tint())
+}
+
+/// A theme symbolic icon (the Wi-Fi set) rasterised and
+/// tinted like the bundled glyphs: left to the icon
+/// theme it would be coloured by the GTK theme, not by
+/// this shell's palette, so the shape comes from the
+/// theme and the colour from the palette, the same
+/// bargain the bundled sets get.
+fn symbolic_texture(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Texture> {
+    let theme = icon_theme();
+    let paintable = theme.lookup_icon(
+        name,
+        &[],
+        64,
+        1,
+        gtk4::TextDirection::None,
+        gtk4::IconLookupFlags::empty(),
+    );
+    let path = paintable.file()?.path()?;
+    let pixbuf =
+        gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 64, 64, true).ok()?;
+    let pixbuf = if pixbuf.has_alpha() {
+        pixbuf
+    } else {
+        pixbuf.add_alpha(false, 0, 0, 0).ok()?
+    };
+    tint_texture(&pixbuf, tint)
 }
 
 /// The same glyph tinted with the palette accent, for states
@@ -1653,7 +2016,7 @@ fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
     )?;
     canvas.fill(0);
     scaled.copy_area(0, 0, sw, sh, &canvas, (BOX - sw) / 2, (BOX - sh) / 2);
-    tint_texture(&canvas, TINT)
+    tint_texture(&canvas, glyph_tint())
 }
 
 fn asset_bytes(name: &str) -> Option<&'static [u8]> {
@@ -1977,14 +2340,23 @@ fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
         "battery-full",
         "battery-charge",
     ];
-    let white: std::collections::HashMap<&'static str, gdk::Texture> = NAMES
-        .iter()
-        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-        .collect();
-    let accent: std::collections::HashMap<&'static str, gdk::Texture> = NAMES
-        .iter()
-        .filter_map(|n| asset_texture_accent(n).map(|t| (*n, t)))
-        .collect();
+    // Both ladders are baked textures, so they live
+    // behind RefCells: when the palette moves, the
+    // refresh rebuilds them under the new colours
+    // instead of leaving the glyphs at the old tint.
+    let plain: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
+        NAMES
+            .iter()
+            .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+            .collect(),
+    ));
+    let accent: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
+        NAMES
+            .iter()
+            .filter_map(|n| asset_texture_accent(n).map(|t| (*n, t)))
+            .collect(),
+    ));
+    let built_key = Rc::new(Cell::new(tint_key()));
 
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -2000,6 +2372,19 @@ fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
                 return;
             };
             widget.set_visible(true);
+            if built_key.get() != tint_key() {
+                *plain.borrow_mut() = NAMES
+                    .iter()
+                    .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+                    .collect();
+                *accent.borrow_mut() = NAMES
+                    .iter()
+                    .filter_map(|n| asset_texture_accent(n).map(|t| (*n, t)))
+                    .collect();
+                built_key.set(tint_key());
+            }
+            let plain = plain.borrow();
+            let accent = accent.borrow();
             let charging = status == "Charging";
             let low = status == "Discharging" && percent <= 15;
             let name: &str = if charging {
@@ -2021,9 +2406,9 @@ fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
                 }
             };
             let texture = if charging || low {
-                accent.get(name).or_else(|| white.get(name))
+                accent.get(name).or_else(|| plain.get(name))
             } else {
-                white.get(name)
+                plain.get(name)
             };
             if let Some(texture) = texture {
                 image.set_paintable(Some(texture));
@@ -2043,6 +2428,31 @@ fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
 /// bundled mic glyph (on / off by the default source's mute),
 /// and a click toggles that mute through wpctl, the same call
 /// the Control Center's audio code makes.
+/// The Caps Lock indicator: a small "CAPS" chip that
+/// is only visible while Caps Lock is on. Polled once
+/// a second from the LED (see crate::caps).
+fn build_caps_chip() -> GtkBox {
+    let chip = GtkBox::new(Orientation::Horizontal, 0);
+    chip.add_css_class("side-chip");
+    chip.set_size_request(-1, 34);
+    chip.set_valign(gtk4::Align::Center);
+    let label = Label::new(Some("CAPS"));
+    label.add_css_class("caps-label");
+    label.set_margin_start(8);
+    label.set_margin_end(8);
+    chip.append(&label);
+    chip.set_visible(crate::caps::is_on());
+    let chip_ref = chip.clone();
+    glib::timeout_add_seconds_local(1, move || {
+        let on = crate::caps::is_on();
+        if chip_ref.is_visible() != on {
+            chip_ref.set_visible(on);
+        }
+        glib::ControlFlow::Continue
+    });
+    chip
+}
+
 fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -2052,16 +2462,26 @@ fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
     let image = Image::new();
     image.set_pixel_size(18);
     button.set_child(Some(&image));
-    let textures: std::collections::HashMap<&'static str, gdk::Texture> = ["mic-on", "mic-off"]
-        .iter()
-        .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-        .collect();
+    let textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
+        ["mic-on", "mic-off"]
+            .iter()
+            .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+            .collect(),
+    ));
+    let built_key = Rc::new(Cell::new(tint_key()));
     let refresh: Rc<dyn Fn()> = Rc::new(move || {
+        if built_key.get() != tint_key() {
+            *textures.borrow_mut() = ["mic-on", "mic-off"]
+                .iter()
+                .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
+                .collect();
+            built_key.set(tint_key());
+        }
         let muted = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
             .map(|out| out.contains("MUTED"))
             .unwrap_or(false);
         let name = if muted { "mic-off" } else { "mic-on" };
-        if let Some(texture) = textures.get(name) {
+        if let Some(texture) = textures.borrow().get(name) {
             image.set_paintable(Some(texture));
         }
     });
@@ -2215,7 +2635,13 @@ fn build_status_cluster() -> StatusCluster {
     widget.append(&bluetooth);
     widget.append(&volume);
 
-    let textures: std::collections::HashMap<&'static str, gdk::Texture> = [
+    // The Bluetooth and volume ladders, and beside them
+    // the Wi-Fi set: the Wi-Fi glyphs' shapes come from
+    // the icon theme's symbolic set, but they are baked
+    // with the palette's icon colour like everything
+    // else in the pill. All of it sits behind RefCells
+    // so a palette move re-bakes the lot.
+    const CLUSTER_NAMES: [&str; 8] = [
         "bluetooth-off",
         "bluetooth-on",
         "bluetooth-signal",
@@ -2224,18 +2650,64 @@ fn build_status_cluster() -> StatusCluster {
         "volume-low",
         "volume-medium",
         "volume-high",
-    ]
-    .iter()
-    .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
-    .collect();
+    ];
+    const WIFI_NAMES: [&str; 7] = [
+        "network-wireless-disabled-symbolic",
+        "network-wireless-offline-symbolic",
+        "network-wireless-signal-excellent-symbolic",
+        "network-wireless-signal-good-symbolic",
+        "network-wireless-signal-ok-symbolic",
+        "network-wireless-signal-weak-symbolic",
+        "network-wireless-signal-none-symbolic",
+    ];
+    let textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
+        CLUSTER_NAMES
+            .iter()
+            .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
+            .collect(),
+    ));
+    let wifi_textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
+        WIFI_NAMES
+            .iter()
+            .filter_map(|n| symbolic_texture(n, glyph_tint()).map(|t| (*n, t)))
+            .collect(),
+    ));
+    let built_key = Rc::new(Cell::new(tint_key()));
 
     let refresh_indicators_main = refresh_indicators.clone();
     let refresh: Rc<dyn Fn()> = Rc::new(move || {
+        if built_key.get() != tint_key() {
+            *textures.borrow_mut() = CLUSTER_NAMES
+                .iter()
+                .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
+                .collect();
+            let tint = glyph_tint();
+            *wifi_textures.borrow_mut() = WIFI_NAMES
+                .iter()
+                .filter_map(|n| symbolic_texture(n, tint).map(|t| (*n, t)))
+                .collect();
+            for (anim, name) in ind_slots.iter().zip([
+                "coffee",
+                "display-mode",
+                "moon",
+                "bell-off",
+            ]) {
+                if let Some(tex) = asset_texture_fitted(name) {
+                    anim.img.set_paintable(Some(&tex));
+                }
+            }
+            built_key.set(tint_key());
+        }
+        let textures = textures.borrow();
+        let wifi_textures = wifi_textures.borrow();
         // Wi-Fi: theme glyph by radio, connection and signal level,
         // dimmed while the radio is off, as in the QML cluster.
         let radio_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
         if !radio_on {
-            wifi.set_icon_name(Some("network-wireless-disabled-symbolic"));
+            match wifi_textures.get("network-wireless-disabled-symbolic") {
+                Some(tex) => wifi.set_paintable(Some(tex)),
+                None => wifi.set_icon_name(Some("network-wireless-disabled-symbolic")),
+            }
             wifi.set_opacity(0.45);
         } else {
             wifi.set_opacity(1.0);
@@ -2256,7 +2728,10 @@ fn build_status_cluster() -> StatusCluster {
                 Some(s) if s > 0 => "network-wireless-signal-weak-symbolic",
                 Some(_) => "network-wireless-signal-none-symbolic",
             };
-            wifi.set_icon_name(Some(glyph));
+            match wifi_textures.get(glyph) {
+                Some(tex) => wifi.set_paintable(Some(tex)),
+                None => wifi.set_icon_name(Some(glyph)),
+            }
         }
 
         // Bluetooth: the glyph itself carries the state.
@@ -2322,6 +2797,17 @@ pub(crate) fn icon_theme() -> gtk4::IconTheme {
     }
 }
 
+/// Hand freed heap pages back to the OS. glibc's allocator
+/// keeps released arenas mapped, so after a known spike (a
+/// wallpaper decode, an overview session) the process keeps
+/// REPORTING the peak long after the memory is free. Called
+/// only at those funnels; it is not a periodic janitor.
+pub(crate) fn trim_heap() {
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 pub(crate) fn cmd_out(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {
@@ -2332,6 +2818,21 @@ pub(crate) fn cmd_out(program: &str, args: &[&str]) -> Option<String> {
 
 pub(crate) fn cmd_run(program: &str, args: &[&str]) {
     let _ = Command::new(program).args(args).output();
+}
+
+/// Fire-and-forget variant of cmd_run for UI-thread
+/// callers that must not wait on the child (the
+/// Control Center slider applies): the child is
+/// spawned detached with its output dropped, so a
+/// slow wpctl or brightnessctl can no longer hitch
+/// the interface.
+pub(crate) fn cmd_spawn(program: &str, args: &[&str]) {
+    let _ = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// The bar's left-end widget: two stacked labels, the active

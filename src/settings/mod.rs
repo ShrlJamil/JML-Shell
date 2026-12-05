@@ -26,6 +26,7 @@ use crate::theme::{load_theme, theme_css};
 
 mod about;
 mod appearance;
+mod bar;
 mod contain_picture;
 
 const SETTINGS_APP_ID: &str = "dev.sahruljamil.JMLShell.Settings";
@@ -34,6 +35,13 @@ thread_local! {
     static SETTINGS_APP: RefCell<Option<Application>> =
         const { RefCell::new(None) };
     static SETTINGS_WIN: RefCell<Option<Window>> =
+        const { RefCell::new(None) };
+    /// The open window's page switcher, so open_settings_at
+    /// can navigate a window that is already open.
+    static SETTINGS_SHOW: RefCell<Option<Rc<dyn Fn(&str)>>> =
+        const { RefCell::new(None) };
+    /// The page a not-yet-built window should land on.
+    static SETTINGS_PENDING: RefCell<Option<&'static str>> =
         const { RefCell::new(None) };
     /// The window carries its own theme provider (the global
     /// one belongs to the Control Center), so a colour-scheme
@@ -59,6 +67,24 @@ const PAGES: &[Page] = &[
     Page { id: "lock-screen", icon: "system-lock-screen", title: "Lock Screen" },
     Page { id: "about", icon: "help-about", title: "About" },
 ];
+
+/// Open the Settings window at a given page, or raise the
+/// one already open and navigate it there. The start menu's
+/// About row lands here directly, at Sahrul's request.
+pub fn open_settings_at(id: &'static str) {
+    let existing = SETTINGS_WIN.with(|slot| slot.borrow().clone());
+    if let Some(win) = existing {
+        SETTINGS_SHOW.with(|slot| {
+            if let Some(show) = slot.borrow().as_ref() {
+                show(id);
+            }
+        });
+        win.present();
+        return;
+    }
+    SETTINGS_PENDING.with(|slot| *slot.borrow_mut() = Some(id));
+    open_settings();
+}
 
 /// Open the Settings window, or raise the one already open.
 pub fn open_settings() {
@@ -272,6 +298,7 @@ fn build_window(app: &Application) -> Window {
             "appearance" => {
                 stack.add_named(&scrolled(&appearance::build()), Some(page.id))
             }
+            "bar" => stack.add_named(&scrolled(&bar::build()), Some(page.id)),
             "about" => stack.add_named(&scrolled(&about::build()), Some(page.id)),
             _ => stack.add_named(&placeholder(page), Some(page.id)),
         };
@@ -288,7 +315,11 @@ fn build_window(app: &Application) -> Window {
         }
         nav_buttons.borrow_mut().push((page.id, btn));
     }
-    show_page("appearance");
+    SETTINGS_SHOW.with(|slot| *slot.borrow_mut() = Some(show_page.clone()));
+    let initial = SETTINGS_PENDING
+        .with(|slot| slot.borrow_mut().take())
+        .unwrap_or("appearance");
+    show_page(initial);
 
     search.connect_search_changed({
         let nav_buttons = nav_buttons.clone();
@@ -311,6 +342,7 @@ fn build_window(app: &Application) -> Window {
     }
     window.connect_close_request(|_| {
         SETTINGS_WIN.with(|slot| *slot.borrow_mut() = None);
+        SETTINGS_SHOW.with(|slot| *slot.borrow_mut() = None);
         gtk4::glib::Propagation::Proceed
     });
 
