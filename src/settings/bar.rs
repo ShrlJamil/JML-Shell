@@ -5,7 +5,7 @@
 //! visibility switches, auto-hide while a window is
 //! fullscreen, and a reset-to-defaults button. Every
 //! control writes through crate::barcfg and applies
-//! live via crate::apply_bar_settings.
+//! live via crate::bar::apply_bar_settings.
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, Label, Orientation, Switch};
@@ -242,7 +242,7 @@ pub fn build() -> GtkBox {
             }
             me.add_css_class("set-seg-active");
             barcfg::update(|c| c.mode = mode);
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         });
     }
     mode_in.append(&seg);
@@ -257,7 +257,7 @@ pub fn build() -> GtkBox {
         cfg.transparency,
         Rc::new(|on| {
             barcfg::update(|c| c.transparency = on);
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         }),
     );
     alpha_in.append(&alpha_row);
@@ -275,7 +275,7 @@ pub fn build() -> GtkBox {
             let guard = guard.clone();
             Rc::new(move |pct| {
                 barcfg::preview(|c| c.opacity = pct.round() as u8);
-                crate::refresh_bar_theme();
+                crate::bar::refresh_bar_theme();
                 if !guard.get() && !sw.is_active() {
                     sw.set_active(true);
                 }
@@ -283,7 +283,7 @@ pub fn build() -> GtkBox {
         },
         Rc::new(|_pct| {
             barcfg::commit();
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         }),
     );
     alpha_in.append(&opacity_row);
@@ -299,11 +299,11 @@ pub fn build() -> GtkBox {
         Rc::new(|pct| format!("{} px", 40 + (pct / 100.0 * 16.0).round() as i32)),
         Rc::new(|pct| {
             barcfg::preview(|c| c.height = 40 + (pct / 100.0 * 16.0).round() as i32);
-            crate::preview_bar_height();
+            crate::bar::preview_bar_height();
         }),
         Rc::new(|_pct| {
             barcfg::commit();
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         }),
     );
     size_in.append(&height_row);
@@ -313,11 +313,11 @@ pub fn build() -> GtkBox {
         Rc::new(|pct| format!("{} px", 20 + (pct / 100.0 * 16.0).round() as i32)),
         Rc::new(|pct| {
             barcfg::preview(|c| c.icon_size = 20 + (pct / 100.0 * 16.0).round() as i32);
-            crate::preview_bar_icons();
+            crate::bar::preview_bar_icons();
         }),
         Rc::new(|_pct| {
             barcfg::commit();
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         }),
     );
     size_in.append(&icon_row);
@@ -342,7 +342,7 @@ pub fn build() -> GtkBox {
             initial,
             Rc::new(move |on| {
                 barcfg::update(|c| setter(c, on));
-                crate::apply_bar_settings();
+                crate::bar::apply_bar_settings();
             }),
         );
         widgets_in.append(&row);
@@ -359,7 +359,7 @@ pub fn build() -> GtkBox {
         cfg.autohide_fullscreen,
         Rc::new(|on| {
             barcfg::update(|c| c.autohide_fullscreen = on);
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
         }),
     );
     behaviour_in.append(&autohide_row);
@@ -392,7 +392,7 @@ pub fn build() -> GtkBox {
         let ui = ui.clone();
         reset_btn.connect_clicked(move |_| {
             barcfg::update(|c| *c = BarCfg::default());
-            crate::apply_bar_settings();
+            crate::bar::apply_bar_settings();
             refresh(&ui, &barcfg::get());
         });
     }

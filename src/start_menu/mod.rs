@@ -28,7 +28,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use crate::{note_launch, note_search_launch, task_icon, AppEntry, State};
+use crate::apps::{note_launch, note_search_launch, AppEntry, State};
+use crate::bar::tasks::task_icon;
 
 pub struct StartMenu {
     pub window: ApplicationWindow,
@@ -682,7 +683,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     logo.set_pixel_size(36);
     logo.set_halign(gtk4::Align::Start);
     logo.set_margin_start(6);
-    if let Some(tex) = crate::start_icon_texture() {
+    if let Some(tex) = crate::assets::start_icon_texture() {
         logo.set_paintable(Some(&tex));
     }
     rail_in.append(&logo);
@@ -1103,7 +1104,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     let refresh_ui = ui.clone();
     let logo_refresh = logo.clone();
     let refresh = Rc::new(move || {
-        if let Some(tex) = crate::start_icon_texture() {
+        if let Some(tex) = crate::assets::start_icon_texture() {
             logo_refresh.set_paintable(Some(&tex));
         }
         refresh_ui.search.set_text("");

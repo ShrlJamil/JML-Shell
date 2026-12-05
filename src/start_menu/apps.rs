@@ -22,7 +22,7 @@ use gtk4::{
     Box as GtkBox, Button, FlowBox, Image, Label, Orientation, ScrolledWindow,
 };
 
-use crate::AppEntry;
+use crate::apps::AppEntry;
 
 /// Group name -> the freedesktop categories that belong to
 /// it, in priority order: the first group an app matches is

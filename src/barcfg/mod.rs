@@ -1,6 +1,6 @@
 //! Bar configuration: the Settings Bar page's state,
 //! persisted in state.json under the "bar" key and
-//! applied live to the bar by crate::apply_bar_settings.
+//! applied live to the bar by crate::bar::apply_bar_settings.
 //! Draft scope (Sahrul approved the full list on
 //! 2026-12-05 and asked for a working draft first):
 //! bar mode (attached / float / island), background
@@ -181,7 +181,7 @@ pub fn commit() {
 
 /// Mutate the configuration, persist it, and keep the
 /// cache in step. Callers follow with
-/// crate::apply_bar_settings() to make it live.
+/// crate::bar::apply_bar_settings() to make it live.
 pub fn update(f: impl FnOnce(&mut BarCfg)) {
     preview(f);
     commit();

@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use crate::{AppEntry, LaunchRec, SearchHistory};
+use crate::apps::{AppEntry, LaunchRec, SearchHistory};
 
 // Scoring constants, AppProvider.qml's own values.
 const CHAR_SCORE: i32 = 10;
