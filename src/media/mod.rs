@@ -552,6 +552,10 @@ use gtk4_layer_shell::LayerShell as _;
 use std::time::Duration;
 
 const CHIP_VIZ_BARS: usize = 3;
+/// Width of the chip title's viewport: the chip's
+/// length cap. Longer titles run as a marquee
+/// inside it instead of stretching the chip.
+const TITLE_VIEW_W: i32 = 112;
 
 fn fmt_time(us: i64) -> String {
     if us <= 0 {
@@ -572,6 +576,49 @@ fn fmt_time(us: i64) -> String {
 /// into a cairo context. With no live cava data every
 /// bar sits at the 2px baseline — the Quickshell
 /// services' resting look.
+/// The chip title in its fixed viewport: a title
+/// that fits stands still, a longer one runs as an
+/// endless marquee (Sahrul's call), repeating after
+/// a gap and clipped at the viewport's edges, at
+/// 42 px/s. White, matching the old label's CSS.
+/// Drawn through a real Pango layout, NOT cairo's
+/// toy text: the toy API has no font fallback, so
+/// Japanese titles came out as tofu boxes while
+/// every GtkLabel (Pango) on the bar rendered them
+/// fine.
+fn draw_title_marquee(
+    area: &DrawingArea,
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    text: &str,
+    start: std::time::Instant,
+) {
+    if text.is_empty() {
+        return;
+    }
+    cr.save().ok();
+    cr.rectangle(0.0, 0.0, w, h);
+    cr.clip();
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    let layout = area.create_pango_layout(Some(text));
+    let (tw, th) = layout.pixel_size();
+    let (tw, y) = (tw as f64, (h - th as f64) / 2.0);
+    pangocairo::functions::update_layout(cr, &layout);
+    if tw <= w {
+        cr.move_to(0.0, y);
+        pangocairo::functions::show_layout(cr, &layout);
+    } else {
+        let cycle = tw + 44.0;
+        let off = (start.elapsed().as_secs_f64() * 42.0) % cycle;
+        for k in 0..2 {
+            cr.move_to(-off + k as f64 * cycle, y);
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+    }
+    cr.restore().ok();
+}
+
 fn draw_bars(cr: &gtk4::cairo::Context, w: f64, h: f64, count: usize, c: crate::theme::Rgb) {
     let (r, g, b) = (
         c.0 as f64 / 255.0,
@@ -598,9 +645,18 @@ fn draw_bars(cr: &gtk4::cairo::Context, w: f64, h: f64, count: usize, c: crate::
             let idx = (i * data.len() / count).min(data.len() - 1);
             data[idx]
         };
+        // A little gain on the spectrum before it
+        // is drawn (Sahrul's call): the third-band
+        // averages sit low, so the bars barely moved
+        // on quiet passages. 1.4x, clamped at full.
+        let v = (v * 1.4).min(1.0);
+        // Mirrored around the strip's middle: the
+        // bar grows both ways from the centre line,
+        // so no edge of it sits still as a floor the
+        // way the bottom-anchored bars did.
         let bh = (2.0 + v as f64 * (h - 3.0)).min(h);
         let x = i as f64 * (bw + gap);
-        let y = h - bh;
+        let y = (h - bh) / 2.0;
         let rad = (bw / 2.0).min(bh / 2.0);
         cr.new_sub_path();
         cr.arc(x + rad, y + rad, rad, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
@@ -611,16 +667,32 @@ fn draw_bars(cr: &gtk4::cairo::Context, w: f64, h: f64, count: usize, c: crate::
             3.0 * std::f64::consts::FRAC_PI_2,
             0.0,
         );
-        cr.line_to(x + bw, h);
-        cr.line_to(x, h);
+        cr.arc(
+            x + bw - rad,
+            y + bh - rad,
+            rad,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            x + rad,
+            y + bh - rad,
+            rad,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        );
         cr.close_path();
         let _ = cr.fill();
     }
 }
 
 struct ChipParts {
+    row: GtkBox,
     button: Button,
-    title: Label,
+    title_area: DrawingArea,
+    title_text: Rc<RefCell<String>>,
+    title_start: Rc<Cell<std::time::Instant>>,
+    viz: DrawingArea,
     playing: Rc<Cell<bool>>,
     card: crate::squircle::SquircleCard,
     art_area: DrawingArea,
@@ -638,8 +710,12 @@ fn refresh_chip(parts: &ChipParts) {
             } else {
                 p.title.clone()
             };
-            if parts.title.text() != text {
-                parts.title.set_text(&text);
+            if *parts.title_text.borrow() != text {
+                *parts.title_text.borrow_mut() = text;
+                // A new title restarts the marquee
+                // from its beginning.
+                parts.title_start.set(std::time::Instant::now());
+                parts.title_area.queue_draw();
             }
             parts.playing.set(p.status == Playback::Playing);
             // Cover art follows the track: load on
@@ -666,6 +742,47 @@ fn refresh_chip(parts: &ChipParts) {
 /// between the workspace widget and the centred apps
 /// (the placement Sahrul specified). Hidden while no
 /// player exists. Clicking toggles the player popover.
+/// Reflow the bar chip for the bar's orientation:
+/// on a vertical bar the art and the spectrum stack
+/// and the title (which lives in the player popover)
+/// hides, so the chip fits the bar's narrow width.
+pub fn apply_orientation() {
+    let vertical = crate::barcfg::get().vertical();
+    CHIP_PARTS.with(|slot| {
+        let Some(parts) = slot.borrow().as_ref().cloned() else {
+            return;
+        };
+        parts.row.set_orientation(if vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        });
+        parts.title_area.set_visible(!vertical);
+        // A taller strip on the vertical bar gives
+        // the mirrored bars a longer throw; the
+        // horizontal chip is only 40 tall, so its
+        // strip stays 18 there.
+        parts
+            .viz
+            .set_size_request(18, if vertical { 24 } else { 18 });
+        if vertical {
+            // Side margins 6+6 around the 28px art
+            // make the card 40 wide, the same width
+            // the other buttons' backgrounds span on
+            // a vertical bar.
+            parts.row.set_margin_start(6);
+            parts.row.set_margin_end(6);
+            parts.row.set_margin_top(6);
+            parts.row.set_margin_bottom(6);
+        } else {
+            parts.row.set_margin_start(6);
+            parts.row.set_margin_end(10);
+            parts.row.set_margin_top(3);
+            parts.row.set_margin_bottom(3);
+        }
+    });
+}
+
 pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -673,20 +790,25 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     button.set_valign(gtk4::Align::Center);
     button.set_visible(false);
     button.set_cursor_from_name(Some("pointer"));
+    // The same height as the other bar buttons'
+    // backgrounds (the CC and clock buttons pin
+    // themselves to 34), so the island stops
+    // towering over its neighbours.
+    button.set_size_request(-1, 34);
     // Island layout, left to right: cover art, the
     // title, then the 3-bar spectrum on the right —
     // even 8px spacing between the three items. The
-    // island nearly fills the bar's height (32px art
-    // + 4px margins = 40 of 48), leaving a small gap
-    // above and below, as Sahrul asked.
+    // island's height matches the other bar buttons'
+    // backgrounds (the CC and clock buttons are 34):
+    // 28px art + 3px margins above and below.
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.set_margin_start(6);
     row.set_margin_end(10);
-    row.set_margin_top(4);
-    row.set_margin_bottom(4);
+    row.set_margin_top(3);
+    row.set_margin_bottom(3);
     let art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
     let art_area = DrawingArea::new();
-    art_area.set_size_request(32, 32);
+    art_area.set_size_request(28, 28);
     art_area.set_valign(gtk4::Align::Center);
     art_area.set_visible(false);
     {
@@ -709,13 +831,24 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
         });
     }
     row.append(&art_area);
-    let title = Label::new(None);
-    title.add_css_class("media-chip-title");
-    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    title.set_max_width_chars(24);
-    title.set_xalign(0.0);
-    title.set_valign(gtk4::Align::Center);
-    row.append(&title);
+    // The title is drawn in a fixed-width viewport:
+    // it is the chip's only variable-length part, so
+    // the viewport is the chip's length cap, and a
+    // title too long for it runs as an endless
+    // marquee instead of stretching the chip.
+    let title_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let title_start = Rc::new(Cell::new(std::time::Instant::now()));
+    let title_area = DrawingArea::new();
+    title_area.set_size_request(TITLE_VIEW_W, 20);
+    title_area.set_valign(gtk4::Align::Center);
+    {
+        let text_c = title_text.clone();
+        let start_c = title_start.clone();
+        title_area.set_draw_func(move |area, cr, w, h| {
+            draw_title_marquee(area, cr, w as f64, h as f64, &text_c.borrow(), start_c.get())
+        });
+    }
+    row.append(&title_area);
     let viz = DrawingArea::new();
     viz.set_size_request(18, 18);
     viz.set_valign(gtk4::Align::Center);
@@ -732,8 +865,12 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     button.set_child(Some(&card));
 
     let parts = Rc::new(ChipParts {
+        viz: viz.clone(),
+        row: row.clone(),
         button: button.clone(),
-        title,
+        title_area: title_area.clone(),
+        title_text,
+        title_start,
         playing: Rc::new(Cell::new(false)),
         card,
         art_area,
@@ -760,6 +897,23 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
             crate::cava::reconcile();
             refresh_chip(&parts_c);
             glib::ControlFlow::Continue
+        });
+    }
+    // Marquee tick: redraw the title viewport at
+    // ~30fps while the chip is on screen. Cheap —
+    // one clipped text pass — and the draw itself
+    // stands still when the title fits.
+    {
+        let area_c = title_area.clone();
+        title_area.connect_map(move |_| {
+            let area_c = area_c.clone();
+            glib::timeout_add_local(Duration::from_millis(33), move || {
+                if !area_c.is_mapped() {
+                    return glib::ControlFlow::Break;
+                }
+                area_c.queue_draw();
+                glib::ControlFlow::Continue
+            });
         });
     }
     // Spectrum tick, only while the chip is on screen.
@@ -804,6 +958,8 @@ struct PopUi {
     window: ApplicationWindow,
     anim: Rc<crate::anim::PanelAnim>,
     pose: crate::anim::PoseWidget,
+    backdrop: GtkBox,
+    spacer: GtkBox,
     app_label: Label,
     title: Label,
     artist: Label,
@@ -953,6 +1109,7 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
     card.set_margin_top(12);
     card.set_margin_bottom(12);
     let pose = crate::anim::PoseWidget::new(&card);
+    pose.set_anchor(0.25, 1.0);
     pose.set_halign(gtk4::Align::Start);
     pose.set_margin_start(12);
     pose.set_margin_bottom(10);
@@ -1011,6 +1168,7 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
     title.add_css_class("media-title");
     title.set_xalign(0.0);
     title.set_wrap(true);
+    title.set_wrap_mode(gtk4::pango::WrapMode::Char);
     title.set_lines(2);
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     meta.append(&title);
@@ -1018,6 +1176,7 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
     artist.add_css_class("media-dim");
     artist.set_xalign(0.0);
     artist.set_wrap(true);
+    artist.set_wrap_mode(gtk4::pango::WrapMode::Char);
     artist.set_lines(2);
     artist.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     meta.append(&artist);
@@ -1123,6 +1282,8 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
         window,
         anim,
         pose,
+        backdrop,
+        spacer,
         app_label,
         title,
         artist,
@@ -1225,16 +1386,67 @@ pub fn toggle_popover(
     }
     crate::panels::close_others("media");
     refresh_pop(&ui);
-    // Centre the card over the chip (mirror of the
-    // popovers' end-margin math, on the start side).
-    if let Some(bounds) = anchor.compute_bounds(bar) {
-        let win_w = bar.width();
-        let card_w = ui.pose.measure(Orientation::Horizontal, -1).1;
-        if win_w > 0 && card_w > 0 {
-            let center = bounds.x() + bounds.width() / 2.0;
-            let margin = (center - card_w as f32 / 2.0).round() as i32;
-            let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
-            ui.pose.set_margin_start(margin);
+    // Seat the card against the bar's current edge:
+    // the chip lives in the start zone, so the card
+    // hugs that side, centred on the chip along the
+    // bar's long axis.
+    {
+        use crate::barcfg::BarPos as P;
+        let pos = crate::barcfg::get().position;
+        match pos {
+            P::Top => ui.backdrop.reorder_child_after(&ui.spacer, Some(&ui.pose)),
+            _ => ui.backdrop.reorder_child_after(&ui.pose, Some(&ui.spacer)),
+        }
+        ui.spacer.set_vexpand(!pos.vertical());
+        match pos {
+            P::Bottom | P::Top => {
+                ui.pose.set_halign(gtk4::Align::Start);
+                ui.pose.set_margin_end(0);
+                if pos == P::Top {
+                    ui.pose.set_margin_top(10);
+                    ui.pose.set_margin_bottom(0);
+                    ui.pose.set_anchor(0.25, 0.0);
+                } else {
+                    ui.pose.set_margin_bottom(10);
+                    ui.pose.set_margin_top(0);
+                    ui.pose.set_anchor(0.25, 1.0);
+                }
+                // Centre the card over the chip (mirror
+                // of the popovers' end-margin math, on
+                // the start side).
+                if let Some(bounds) = anchor.compute_bounds(bar) {
+                    let win_w = bar.width();
+                    let card_w = ui.pose.measure(Orientation::Horizontal, -1).1;
+                    if win_w > 0 && card_w > 0 {
+                        let center = bounds.x() + bounds.width() / 2.0;
+                        let margin = (center - card_w as f32 / 2.0).round() as i32;
+                        let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
+                        ui.pose.set_margin_start(margin);
+                    }
+                }
+            }
+            P::Left | P::Right => {
+                let left = pos == P::Left;
+                ui.pose.set_halign(if left {
+                    gtk4::Align::Start
+                } else {
+                    gtk4::Align::End
+                });
+                ui.pose.set_margin_start(if left { 12 } else { 0 });
+                ui.pose.set_margin_end(if left { 0 } else { 12 });
+                ui.pose.set_margin_bottom(0);
+                ui.pose.set_anchor(if left { 0.0 } else { 1.0 }, 0.25);
+                if let Some(bounds) = anchor.compute_bounds(bar) {
+                    let win_h = bar.height();
+                    let card_h = ui.pose.measure(Orientation::Vertical, -1).1;
+                    if win_h > 0 && card_h > 0 {
+                        let center = bounds.y() + bounds.height() / 2.0;
+                        let margin = (center - card_h as f32 / 2.0).round() as i32;
+                        let margin = margin.clamp(8, (win_h - card_h - 8).max(8));
+                        ui.pose.set_margin_top(margin);
+                    }
+                }
+            }
         }
     }
     {

@@ -25,10 +25,15 @@ struct Popovers {
     battery_window: ApplicationWindow,
     battery_anim: Rc<crate::anim::PanelAnim>,
     battery_pose: crate::anim::PoseWidget,
+    battery_backdrop: GtkBox,
+    battery_spacer: GtkBox,
     battery: Rc<BatteryUi>,
     battery_gen: Cell<u32>,
     clock_window: ApplicationWindow,
     clock_anim: Rc<crate::anim::PanelAnim>,
+    clock_pose: crate::anim::PoseWidget,
+    clock_backdrop: GtkBox,
+    clock_spacer: GtkBox,
     clock: Rc<ClockUi>,
     clock_gen: Cell<u32>,
 }
@@ -65,6 +70,8 @@ fn popover_window(
     namespace: &str,
 ) -> (
     ApplicationWindow,
+    GtkBox,
+    GtkBox,
     GtkBox,
     crate::anim::PoseWidget,
     Rc<RefCell<Option<Rc<dyn Fn()>>>>,
@@ -150,7 +157,32 @@ fn popover_window(
         backdrop.add_controller(click);
     }
     window.set_visible(false);
-    (window, card, pose, hide_slot)
+    (window, card, backdrop, spacer, pose, hide_slot)
+}
+
+/// Seat a popover card against the bar, wherever
+/// the bar currently stands: the end-zone cards
+/// (battery, clock) hug the corner their widgets
+/// live in, flipping with the bar's edge, and the
+/// pop grows out of that corner.
+fn place_popover(backdrop: &GtkBox, spacer: &GtkBox, pose: &crate::anim::PoseWidget) {
+    use crate::barcfg::BarPos as P;
+    match crate::barcfg::get().position {
+        P::Top => backdrop.reorder_child_after(spacer, Some(pose)),
+        _ => backdrop.reorder_child_after(pose, Some(spacer)),
+    }
+    let (halign, ms, me, mt, mb, ax, ay) = match crate::barcfg::get().position {
+        P::Bottom => (gtk4::Align::End, 0, 12, 0, 10, 0.85, 1.0),
+        P::Top => (gtk4::Align::End, 0, 12, 10, 0, 0.85, 0.0),
+        P::Left => (gtk4::Align::Start, 12, 0, 0, 10, 0.0, 0.85),
+        P::Right => (gtk4::Align::End, 0, 12, 0, 10, 1.0, 0.85),
+    };
+    pose.set_halign(halign);
+    pose.set_margin_start(ms);
+    pose.set_margin_end(me);
+    pose.set_margin_top(mt);
+    pose.set_margin_bottom(mb);
+    pose.set_anchor(ax, ay);
 }
 
 fn state(app: &Application) -> Rc<Popovers> {
@@ -174,11 +206,16 @@ fn state(app: &Application) -> Rc<Popovers> {
 }
 
 fn build(app: &Application) -> Popovers {
-    let (battery_window, battery_card, battery_pose, battery_slot) =
+    let (battery_window, battery_card, battery_backdrop, battery_spacer, battery_pose, battery_slot) =
         popover_window(app, "jml-shell-battery-popover");
     let battery = build_battery(&battery_card);
-    let (clock_window, clock_card, clock_pose, clock_slot) =
+    let (clock_window, clock_card, clock_backdrop, clock_spacer, clock_pose, clock_slot) =
         popover_window(app, "jml-shell-clock-popover");
+    // Both cards hug the right edge at a fixed margin,
+    // so both pop from near their bottom-right, like
+    // their widgets.
+    battery_pose.set_anchor(0.85, 1.0);
+    clock_pose.set_anchor(0.85, 1.0);
     let clock = build_clock(&clock_card);
     let battery_anim = crate::anim::PanelAnim::new(battery_window.clone(), {
         let pose = battery_pose.clone();
@@ -200,10 +237,15 @@ fn build(app: &Application) -> Popovers {
         battery_window,
         battery_anim,
         battery_pose,
+        battery_backdrop,
+        battery_spacer,
         battery,
         battery_gen: Cell::new(0),
         clock_window,
         clock_anim,
+        clock_pose,
+        clock_backdrop,
+        clock_spacer,
         clock,
         clock_gen: Cell::new(0),
     }
@@ -364,39 +406,7 @@ fn refresh_battery(ui: &BatteryUi) {
     ui.design_value.set_text(&design_text);
 }
 
-/// Centre a popover card on the bar widget that
-/// summoned it: the end margin becomes whatever puts
-/// the card's middle over the anchor's middle, clamped
-/// so the card never leaves the screen. The popover
-/// window spans the same width as the bar window, so
-/// bar coordinates carry straight over.
-fn center_on_anchor(
-    pose: &crate::anim::PoseWidget,
-    anchor: &impl IsA<gtk4::Widget>,
-    bar: &ApplicationWindow,
-) {
-    let Some(bounds) = anchor.compute_bounds(bar) else {
-        return;
-    };
-    let win_w = bar.width();
-    if win_w <= 0 {
-        return;
-    }
-    let card_w = pose.measure(gtk4::Orientation::Horizontal, -1).1;
-    if card_w <= 0 {
-        return;
-    }
-    let center = bounds.x() + bounds.width() / 2.0;
-    let margin = (win_w as f32 - (center + card_w as f32 / 2.0)).round() as i32;
-    let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
-    pose.set_margin_end(margin);
-}
-
-pub fn toggle_battery(
-    app: &Application,
-    anchor: &impl IsA<gtk4::Widget>,
-    bar: &ApplicationWindow,
-) {
+pub fn toggle_battery(app: &Application) {
     let pops = state(app);
     if pops.battery_anim.is_open() {
         pops.battery_anim.hide();
@@ -405,7 +415,16 @@ pub fn toggle_battery(
     pops.clock_anim.hide();
     crate::panels::close_others("popovers");
     refresh_battery(&pops.battery);
-    center_on_anchor(&pops.battery_pose, anchor, bar);
+    // No centring on the button here on purpose: the
+    // card sits at a fixed margin from the bar's edge
+    // (place_popover seats it for the current edge),
+    // exactly like the clock popover. It used to be
+    // centred on the battery button at every open,
+    // which made it land in a different place each
+    // time — the button itself moves as the caps chip,
+    // the mic icon and the percentage text change the
+    // right-hand cluster's width.
+    place_popover(&pops.battery_backdrop, &pops.battery_spacer, &pops.battery_pose);
     pops.battery_anim.show();
     let generation = pops.battery_gen.get() + 1;
     pops.battery_gen.set(generation);
@@ -606,6 +625,7 @@ pub fn toggle_clock(app: &Application) {
     pops.battery_anim.hide();
     crate::panels::close_others("popovers");
     reset_clock(&pops.clock);
+    place_popover(&pops.clock_backdrop, &pops.clock_spacer, &pops.clock_pose);
     pops.clock_anim.show();
     let generation = pops.clock_gen.get() + 1;
     pops.clock_gen.set(generation);

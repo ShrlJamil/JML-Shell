@@ -8,12 +8,16 @@
 //! live via crate::bar::apply_bar_settings.
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, Label, Orientation, Switch};
+use gtk4::{Box as GtkBox, Button, DropDown, Label, Orientation, StringList, Switch};
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::barcfg::{self, BarCfg, BarMode};
+use crate::barcfg::{self, BarCfg, BarMode, BarPos};
 use crate::control_center::qs_scale::QsScale;
+
+/// The position dropdown's order: index in this
+/// array is the dropdown's selected index.
+const POSITIONS: [BarPos; 4] = [BarPos::Bottom, BarPos::Top, BarPos::Left, BarPos::Right];
 
 fn section_label(text: &str) -> Label {
     let l = Label::new(Some(text));
@@ -64,6 +68,31 @@ fn switch_row(label: &str, initial: bool, on_change: Rc<dyn Fn(bool)>) -> (GtkBo
     (row, sw)
 }
 
+/// A compact toggle chip for the widget-visibility
+/// grid: the label and a small switch inside a
+/// sunken, rounded chip, two of which share a row,
+/// so the six visibility toggles take three rows
+/// instead of six.
+fn chip_switch(label: &str, initial: bool, on_change: Rc<dyn Fn(bool)>) -> (GtkBox, Switch) {
+    let chip = GtkBox::new(Orientation::Horizontal, 8);
+    chip.add_css_class("set-chip");
+    chip.set_size_request(-1, 40);
+    let lab = Label::new(Some(label));
+    lab.add_css_class("set-row-value");
+    lab.set_valign(gtk4::Align::Center);
+    lab.set_margin_start(12);
+    chip.append(&lab);
+    chip.append(&spacer());
+    let sw = Switch::new();
+    sw.add_css_class("set-chip-switch");
+    sw.set_valign(gtk4::Align::Center);
+    sw.set_margin_end(10);
+    sw.set_active(initial);
+    sw.connect_active_notify(move |sw| on_change(sw.is_active()));
+    chip.append(&sw);
+    (chip, sw)
+}
+
 /// A label + QsScale + value readout row. The scale
 /// speaks percent; the readout maps percent to the
 /// setting's units.
@@ -83,6 +112,7 @@ fn slider_row(
     row.append(&lab);
     let theme = crate::theme::load_theme();
     let scale = QsScale::new();
+    scale.set_scroll_enabled(false);
     scale.set_colors(theme.panel_surface, theme.active);
     scale.set_hexpand(true);
     scale.set_valign(gtk4::Align::Center);
@@ -140,9 +170,125 @@ fn slider_row(
     (row, scale, value, readout)
 }
 
-fn seg_button(label: &str) -> Button {
-    let btn = Button::with_label(label);
-    btn.add_css_class("set-seg-btn");
+/// One furniture block in the miniature bar: a
+/// plain box painted by a .set-mini-* class.
+fn furn(w: i32, h: i32, cls: &str, extra: Option<&str>) -> GtkBox {
+    let b = GtkBox::new(Orientation::Horizontal, 0);
+    b.add_css_class(cls);
+    if let Some(e) = extra {
+        b.add_css_class(e);
+    }
+    b.set_size_request(w, h);
+    b.set_valign(gtk4::Align::Center);
+    b
+}
+
+/// The miniature bar's three zones, laid out like
+/// the real bar: the two-line workspace widget on
+/// the left, the start button and app squares in
+/// the centre, and the tray, Control Center pill
+/// and two-line clock on the right.
+fn mini_realbar(mode: BarMode) -> GtkBox {
+    let bar = GtkBox::new(Orientation::Horizontal, 6);
+    bar.add_css_class("set-mini-realbar");
+    match mode {
+        BarMode::Float => bar.add_css_class("float"),
+        BarMode::Island => bar.add_css_class("island"),
+        BarMode::Attached => {}
+    }
+    bar.set_size_request(-1, 22);
+    // Left: Workspace N over the window title.
+    let left = GtkBox::new(Orientation::Vertical, 2);
+    left.set_margin_start(7);
+    left.set_valign(gtk4::Align::Center);
+    left.append(&furn(13, 4, "set-mini-line", None));
+    left.append(&furn(19, 3, "set-mini-line", Some("dim")));
+    bar.append(&left);
+    bar.append(&spacer());
+    // Centre: the start button's 2x2 grid, then apps.
+    let centre = GtkBox::new(Orientation::Horizontal, 4);
+    centre.set_valign(gtk4::Align::Center);
+    let grid = gtk4::Grid::new();
+    grid.set_row_spacing(1);
+    grid.set_column_spacing(1);
+    grid.set_valign(gtk4::Align::Center);
+    for r in 0..2 {
+        for c in 0..2 {
+            grid.attach(&furn(3, 3, "set-mini-line", None), c, r, 1, 1);
+        }
+    }
+    centre.append(&grid);
+    for i in 0..3 {
+        centre.append(&furn(
+            8,
+            8,
+            "set-mini-app",
+            if i == 0 { Some("on") } else { None },
+        ));
+    }
+    bar.append(&centre);
+    bar.append(&spacer());
+    // Right: tray square, the CC pill, and the
+    // one-line clock (hour bright, minutes dim).
+    let right = GtkBox::new(Orientation::Horizontal, 4);
+    right.set_margin_end(7);
+    right.set_valign(gtk4::Align::Center);
+    right.append(&furn(5, 5, "set-mini-line", Some("dim")));
+    right.append(&furn(15, 7, "set-mini-chip", None));
+    let clock = GtkBox::new(Orientation::Horizontal, 3);
+    clock.set_valign(gtk4::Align::Center);
+    clock.append(&furn(11, 4, "set-mini-line", None));
+    clock.append(&furn(11, 4, "set-mini-line", Some("dim")));
+    right.append(&clock);
+    bar.append(&right);
+    bar
+}
+
+/// The stage is the screen in miniature: a sunken
+/// area with the bar at its foot, placed the way
+/// the mode really places it. Attached spans the
+/// full width flush with square corners, Float
+/// insets on every side with rounded corners, and
+/// Island shrinks to a centred segment.
+fn mini_stage(mode: BarMode) -> GtkBox {
+    let stage = GtkBox::new(Orientation::Vertical, 0);
+    stage.add_css_class("set-mini-stage");
+    stage.set_size_request(-1, 68);
+    let fill = GtkBox::new(Orientation::Vertical, 0);
+    fill.set_vexpand(true);
+    stage.append(&fill);
+    let bar = mini_realbar(mode);
+    match mode {
+        BarMode::Attached => {}
+        BarMode::Float => {
+            bar.set_margin_start(6);
+            bar.set_margin_end(6);
+            bar.set_margin_bottom(6);
+        }
+        BarMode::Island => {
+            bar.set_margin_start(34);
+            bar.set_margin_end(34);
+            bar.set_margin_bottom(5);
+        }
+    }
+    stage.append(&bar);
+    stage
+}
+
+/// One selectable bar-mode card: the miniature
+/// screen above the mode's name. The chosen card
+/// wears the accent ring (.set-mode-card-on).
+fn mode_option_card(mode: BarMode, name: &str) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("set-mode-card");
+    btn.set_hexpand(true);
+    let v = GtkBox::new(Orientation::Vertical, 10);
+    v.append(&mini_stage(mode));
+    let lab = Label::new(Some(name));
+    lab.add_css_class("set-mode-name");
+    lab.set_halign(gtk4::Align::Center);
+    v.append(&lab);
+    btn.set_child(Some(&v));
     btn
 }
 
@@ -150,7 +296,8 @@ fn seg_button(label: &str) -> Button {
 /// page's controls, refreshed from the stored config.
 struct Ui {
     guard: Rc<Cell<bool>>,
-    mode_btns: Vec<(BarMode, Button)>,
+    pos_dropdown: DropDown,
+    mode_cards: Vec<(BarMode, Button)>,
     transparency_switch: Switch,
     opacity_scale: QsScale,
     opacity_value: Label,
@@ -173,11 +320,14 @@ fn refresh(ui: &Ui, cfg: &BarCfg) {
     // handlers; the guard keeps the opacity slider's
     // auto-enable from firing while the page repaints.
     ui.guard.set(true);
-    for (mode, btn) in &ui.mode_btns {
+    ui.pos_dropdown.set_selected(
+        POSITIONS.iter().position(|p| *p == cfg.position).unwrap_or(0) as u32,
+    );
+    for (mode, btn) in &ui.mode_cards {
         if *mode == cfg.mode {
-            btn.add_css_class("set-seg-active");
+            btn.add_css_class("set-mode-card-on");
         } else {
-            btn.remove_css_class("set-seg-active");
+            btn.remove_css_class("set-mode-card-on");
         }
     }
     ui.transparency_switch.set_active(cfg.transparency);
@@ -215,38 +365,60 @@ pub fn build() -> GtkBox {
     page.set_margin_top(14);
     page.set_margin_bottom(26);
 
-    // ---------- Mode ----------
-    let mode_card = card();
-    let mode_in = card_inner(&mode_card);
-    mode_in.append(&section_label("Bar Mode"));
-    let seg = GtkBox::new(Orientation::Horizontal, 4);
-    seg.add_css_class("set-seg");
-    seg.set_halign(gtk4::Align::Start);
-    let mode_btns: Vec<(BarMode, Button)> = vec![
-        (BarMode::Attached, seg_button("Attached")),
-        (BarMode::Float, seg_button("Float")),
-        (BarMode::Island, seg_button("Island")),
-    ];
-    for (mode, btn) in &mode_btns {
-        if *mode == cfg.mode {
-            btn.add_css_class("set-seg-active");
+    // ---------- Position ----------
+    // The section sits in the same raised card as
+    // the page's other sections so it reads as one
+    // piece with them, and the dropdown stretches
+    // the card's full width.
+    let pos_card = card();
+    let pos_in = card_inner(&pos_card);
+    pos_in.append(&section_label("Position"));
+    let pos_model = StringList::new(&["Bottom", "Top", "Left", "Right"]);
+    let pos_dropdown = DropDown::new(Some(pos_model), None::<gtk4::Expression>);
+    pos_dropdown.add_css_class("set-dropdown");
+    pos_dropdown.set_hexpand(true);
+    pos_dropdown.set_selected(
+        POSITIONS.iter().position(|p| *p == cfg.position).unwrap_or(0) as u32,
+    );
+    pos_dropdown.connect_selected_notify(move |dd| {
+        if let Some(pos) = POSITIONS.get(dd.selected() as usize) {
+            if barcfg::get().position != *pos {
+                let pos = *pos;
+                barcfg::update(|c| c.position = pos);
+                crate::bar::apply_bar_settings();
+            }
         }
-        seg.append(btn);
+    });
+    pos_in.append(&pos_dropdown);
+    page.append(&pos_card);
+
+    // ---------- Mode ----------
+    page.append(&section_label("Bar Mode"));
+    let mode_row = GtkBox::new(Orientation::Horizontal, 10);
+    let mode_cards: Vec<(BarMode, Button)> = vec![
+        (BarMode::Attached, mode_option_card(BarMode::Attached, "Attached")),
+        (BarMode::Float, mode_option_card(BarMode::Float, "Float")),
+        (BarMode::Island, mode_option_card(BarMode::Island, "Island")),
+    ];
+    for (mode, btn) in &mode_cards {
+        if *mode == cfg.mode {
+            btn.add_css_class("set-mode-card-on");
+        }
+        mode_row.append(btn);
     }
-    for (mode, btn) in &mode_btns {
-        let all: Vec<Button> = mode_btns.iter().map(|(_, b)| b.clone()).collect();
+    for (mode, btn) in &mode_cards {
+        let all: Vec<Button> = mode_cards.iter().map(|(_, b)| b.clone()).collect();
         let mode = *mode;
         btn.connect_clicked(move |me| {
             for b in &all {
-                b.remove_css_class("set-seg-active");
+                b.remove_css_class("set-mode-card-on");
             }
-            me.add_css_class("set-seg-active");
+            me.add_css_class("set-mode-card-on");
             barcfg::update(|c| c.mode = mode);
             crate::bar::apply_bar_settings();
         });
     }
-    mode_in.append(&seg);
-    page.append(&mode_card);
+    page.append(&mode_row);
 
     // ---------- Transparency ----------
     let alpha_card = card();
@@ -335,9 +507,13 @@ pub fn build() -> GtkBox {
         ("Battery", cfg.show_battery, Rc::new(|c, on| c.show_battery = on)),
         ("Clock", cfg.show_clock, Rc::new(|c, on| c.show_clock = on)),
     ];
+    let grid = gtk4::Grid::new();
+    grid.set_row_spacing(8);
+    grid.set_column_spacing(8);
+    grid.set_column_homogeneous(true);
     let mut widget_switches: Vec<Switch> = Vec::new();
-    for (label, initial, setter) in toggles {
-        let (row, sw) = switch_row(
+    for (i, (label, initial, setter)) in toggles.into_iter().enumerate() {
+        let (chip, sw) = chip_switch(
             label,
             initial,
             Rc::new(move |on| {
@@ -345,9 +521,10 @@ pub fn build() -> GtkBox {
                 crate::bar::apply_bar_settings();
             }),
         );
-        widgets_in.append(&row);
+        grid.attach(&chip, (i % 2) as i32, (i / 2) as i32, 1, 1);
         widget_switches.push(sw);
     }
+    widgets_in.append(&grid);
     page.append(&widgets_card);
 
     // ---------- Behaviour ----------
@@ -367,8 +544,9 @@ pub fn build() -> GtkBox {
 
     // ---------- Reset ----------
     let ui = Rc::new(Ui {
+        pos_dropdown,
         guard,
-        mode_btns,
+        mode_cards,
         transparency_switch,
         opacity_scale,
         opacity_value,

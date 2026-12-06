@@ -35,9 +35,47 @@ impl BarMode {
     }
 }
 
+/// Which screen edge the bar sits on. Left and
+/// Right make the bar vertical: its zones stack and
+/// its text items take their stacked forms.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BarPos {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl BarPos {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BarPos::Bottom => "bottom",
+            BarPos::Top => "top",
+            BarPos::Left => "left",
+            BarPos::Right => "right",
+        }
+    }
+
+    fn from_str(s: &str) -> BarPos {
+        match s {
+            "top" => BarPos::Top,
+            "left" => BarPos::Left,
+            "right" => BarPos::Right,
+            _ => BarPos::Bottom,
+        }
+    }
+
+    /// True for the side edges, where the bar runs
+    /// vertically.
+    pub fn vertical(&self) -> bool {
+        matches!(self, BarPos::Left | BarPos::Right)
+    }
+}
+
 #[derive(Clone)]
 pub struct BarCfg {
     pub mode: BarMode,
+    pub position: BarPos,
     pub transparency: bool,
     /// Bar background opacity, percent (only used
     /// while transparency is on).
@@ -59,6 +97,7 @@ impl Default for BarCfg {
     fn default() -> Self {
         BarCfg {
             mode: BarMode::Attached,
+            position: BarPos::Bottom,
             transparency: false,
             opacity: 55,
             height: 48,
@@ -92,6 +131,9 @@ fn load() -> BarCfg {
     }
     if let Some(s) = bar["mode"].as_str() {
         cfg.mode = BarMode::from_str(s);
+    }
+    if let Some(s) = bar["position"].as_str() {
+        cfg.position = BarPos::from_str(s);
     }
     let bool_of = |key: &str, slot: &mut bool| {
         if let Some(v) = bar[key].as_bool() {
@@ -131,6 +173,7 @@ fn save(cfg: &BarCfg) {
         .unwrap_or_else(|| serde_json::json!({}));
     root["bar"] = serde_json::json!({
         "mode": cfg.mode.as_str(),
+        "position": cfg.position.as_str(),
         "transparency": cfg.transparency,
         "opacity": cfg.opacity,
         "height": cfg.height,
@@ -156,6 +199,14 @@ pub fn get() -> BarCfg {
         }
         slot.as_ref().unwrap().clone()
     })
+}
+
+impl BarCfg {
+    /// True while the bar stands on a side edge and
+    /// its layout runs vertically.
+    pub fn vertical(&self) -> bool {
+        self.position.vertical()
+    }
 }
 
 /// Mutate the cached configuration WITHOUT touching

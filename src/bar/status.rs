@@ -25,6 +25,11 @@ pub(crate) struct StatusCluster {
     pub(crate) widget: GtkBox,
     pub(crate) refresh: Rc<dyn Fn()>,
     pub(crate) refresh_indicators: Rc<dyn Fn()>,
+    /// The Bluetooth and volume glyphs, whose gap
+    /// margins the bar re-aims when it turns vertical
+    /// (see apply_bar_settings).
+    pub(crate) bluetooth: Image,
+    pub(crate) volume: Image,
 }
 
 /// One pill indicator's animation state: where its slot
@@ -494,6 +499,10 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
     ));
     let built_key = Rc::new(Cell::new(tint_key()));
 
+    // Handles for the bar's orientation pass, cloned
+    // before the refresh closure takes the originals.
+    let bluetooth_out = bluetooth.clone();
+    let volume_out = volume.clone();
     let refresh_indicators_main = refresh_indicators.clone();
     let refresh: Rc<dyn Fn()> = Rc::new(move || {
         if built_key.get() != tint_key() {
@@ -606,27 +615,21 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
         widget,
         refresh,
         refresh_indicators,
+        bluetooth: bluetooth_out,
+        volume: volume_out,
     }
 }
 
-pub(crate) fn update_clock_pair(time: &Label, date: &Label) {
+pub(crate) fn update_clock(hour: &Label, min: &Label) {
     let now = glib::DateTime::now_local().expect("local time");
-    time.set_text(&now.format("%H:%M").expect("format clock"));
-    // Day and month names are mapped by hand in English (the
-    // shell's UI language for now): glib formats in the process
-    // locale, which is not guaranteed to match either.
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    // glib counts Monday as 1 through Sunday as 7; the table
-    // starts at Sunday.
-    let dow = (now.day_of_week() % 7) as usize;
-    let month = (now.month() - 1).clamp(0, 11) as usize;
-    date.set_text(&format!(
-        "{}, {} {}",
-        DAYS[dow],
-        now.day_of_month(),
-        MONTHS[month]
-    ));
+    hour.set_text(&now.format("%H").expect("format hour"));
+    // The colon rides on the minute label so the
+    // pair reads as one time horizontally; stacked
+    // on a vertical bar it stays off, where a colon
+    // would just dangle under the hour.
+    if crate::barcfg::get().vertical() {
+        min.set_text(&now.format("%M").expect("format minute"));
+    } else {
+        min.set_text(&now.format(":%M").expect("format minute"));
+    }
 }

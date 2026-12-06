@@ -40,10 +40,10 @@ use crate::{
     pin_to_primary, settings, start_menu, superkey, tray, wallpaper, SHELL_CSS,
 };
 use crate::hypr::{Client, HyprEvent};
-use left::{build_left_widget, update_left};
+use left::{build_left_widget, update_left, LeftWidget};
 use status::{
     build_battery_widget, build_caps_chip, build_mic_button, build_status_cluster,
-    update_clock_pair,
+    update_clock,
 };
 use tasks::refresh;
 
@@ -89,11 +89,11 @@ window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; 
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
 .tray-card {{ background-color: {bar_bg}; }}
-.clock-time {{ color: {text}; }}
+.bar-clock-hour {{ color: {text}; font-size: 16px; font-weight: 700; }}
+.bar-clock-min {{ color: {text}; font-size: 16px; font-weight: 700; }}
 .ws-name {{ color: {text}; }}
 .batt-pct {{ color: {text}; }}
-.win-title-sm {{ color: {muted}; }}
-.clock-date {{ color: {muted}; }}
+.win-title-sm {{ color: {text}; }}
 .tray-menu-row label {{ color: {text}; }}
 .osd-label {{ color: {text}; }}
 .flat-btn:hover {{ background: {hover}; }}
@@ -113,7 +113,6 @@ levelbar.osd-level block.empty {{ background-color: {empty}; }}
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         text = t.text.css(),
-        muted = t.text_muted.css(),
         hover = rgba(t.text, 0.12),
         pressed = rgba(t.text, 0.18),
         task_hover = rgba(t.text, 0.10),
@@ -150,6 +149,12 @@ struct BarUi {
     window: ApplicationWindow,
     bar: CenterBox,
     left: GtkBox,
+    left_full: LeftWidget,
+    cc_pill: GtkBox,
+    cc_bluetooth: Image,
+    cc_volume: Image,
+    clock_box: GtkBox,
+    clock_min: Label,
     mic: Button,
     battery: Button,
     clock: Button,
@@ -160,6 +165,9 @@ struct BarUi {
     system_zone: GtkBox,
     spacer_left: GtkBox,
     spacer_right: GtkBox,
+    zone_group: gtk4::SizeGroup,
+    zone_push: GtkBox,
+    menu_button: Button,
 }
 
 thread_local! {
@@ -179,29 +187,163 @@ pub(crate) fn apply_bar_settings() {
         let Some(ui) = slot.as_ref() else {
             return;
         };
-        match cfg.mode {
-            crate::barcfg::BarMode::Attached => {
-                ui.window.set_anchor(Edge::Left, true);
-                ui.window.set_anchor(Edge::Right, true);
-                ui.window.set_margin(Edge::Left, 0);
-                ui.window.set_margin(Edge::Right, 0);
-                ui.window.set_margin(Edge::Bottom, 0);
-            }
-            crate::barcfg::BarMode::Float => {
-                ui.window.set_anchor(Edge::Left, true);
-                ui.window.set_anchor(Edge::Right, true);
-                ui.window.set_margin(Edge::Left, 10);
-                ui.window.set_margin(Edge::Right, 10);
-                ui.window.set_margin(Edge::Bottom, 10);
-            }
-            crate::barcfg::BarMode::Island => {
-                ui.window.set_anchor(Edge::Left, false);
-                ui.window.set_anchor(Edge::Right, false);
-                ui.window.set_margin(Edge::Left, 0);
-                ui.window.set_margin(Edge::Right, 0);
-                ui.window.set_margin(Edge::Bottom, 10);
+        // Anchors and margins for the mode on the
+        // edge the position names: Attached flush,
+        // Float inset on every side, Island released
+        // along the bar's long axis so it shrinks to
+        // a centred segment.
+        {
+            use crate::barcfg::BarMode as M;
+            use crate::barcfg::BarPos as P;
+            let edge_m = if cfg.mode == M::Attached { 0 } else { 10 };
+            let side_m = if cfg.mode == M::Float { 10 } else { 0 };
+            let span = cfg.mode != M::Island;
+            match cfg.position {
+                P::Bottom | P::Top => {
+                    let bottom = cfg.position == P::Bottom;
+                    ui.window.set_anchor(Edge::Left, span);
+                    ui.window.set_anchor(Edge::Right, span);
+                    ui.window.set_anchor(Edge::Bottom, bottom);
+                    ui.window.set_anchor(Edge::Top, !bottom);
+                    ui.window.set_margin(Edge::Left, side_m);
+                    ui.window.set_margin(Edge::Right, side_m);
+                    ui.window
+                        .set_margin(if bottom { Edge::Bottom } else { Edge::Top }, edge_m);
+                    ui.window
+                        .set_margin(if bottom { Edge::Top } else { Edge::Bottom }, 0);
+                }
+                P::Left | P::Right => {
+                    let left = cfg.position == P::Left;
+                    ui.window.set_anchor(Edge::Top, span);
+                    ui.window.set_anchor(Edge::Bottom, span);
+                    ui.window.set_anchor(Edge::Left, left);
+                    ui.window.set_anchor(Edge::Right, !left);
+                    ui.window.set_margin(Edge::Top, side_m);
+                    ui.window.set_margin(Edge::Bottom, side_m);
+                    ui.window
+                        .set_margin(if left { Edge::Left } else { Edge::Right }, edge_m);
+                    ui.window
+                        .set_margin(if left { Edge::Right } else { Edge::Left }, 0);
+                }
             }
         }
+        // Orientation: the whole bar reflows along
+        // its edge. The CenterBox and every zone flip
+        // together, the clock pair stacks, the
+        // battery and the Control Center pill stack,
+        // and the workspace widget shrinks to its
+        // number (see left::update_left).
+        let vertical = cfg.vertical();
+        let orient = if vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
+        ui.bar.set_orientation(orient);
+        if vertical {
+            ui.bar.set_size_request(cfg.height, -1);
+            ui.bar.set_margin_start(4);
+            ui.bar.set_margin_end(4);
+            ui.bar.set_margin_top(12);
+            ui.bar.set_margin_bottom(12);
+        } else {
+            ui.bar.set_margin_start(12);
+            ui.bar.set_margin_end(12);
+            ui.bar.set_margin_top(4);
+            ui.bar.set_margin_bottom(4);
+        }
+        ui.start_box.set_orientation(orient);
+        ui.zone_group.set_mode(if vertical {
+            gtk4::SizeGroupMode::Vertical
+        } else {
+            gtk4::SizeGroupMode::Horizontal
+        });
+        ui.zone_push.set_hexpand(!vertical);
+        ui.zone_push.set_vexpand(vertical);
+        ui.menu_button.set_hexpand(vertical);
+        ui.center_zone.set_orientation(orient);
+        ui.tasks.set_orientation(orient);
+        ui.system_zone.set_orientation(orient);
+        // A CenterBox hands each side zone the whole
+        // region on its side of the centre, and the
+        // zone's own alignment along the bar's axis
+        // decides where its cluster sits inside that
+        // region. The system zone was built valign
+        // Centre (its cross axis while horizontal);
+        // turned vertical that same centre alignment
+        // floats the whole right-hand cluster in the
+        // middle of its region instead of letting it
+        // land on the bar's end. The alignment has to
+        // flip with the axis: End when vertical, back
+        // to Centre when horizontal. The start zone
+        // mirrors it (Start / Fill).
+        ui.system_zone.set_valign(if vertical {
+            gtk4::Align::End
+        } else {
+            gtk4::Align::Center
+        });
+        ui.start_box.set_valign(if vertical {
+            gtk4::Align::Start
+        } else {
+            gtk4::Align::Fill
+        });
+        ui.clock_box.set_orientation(orient);
+        if vertical {
+            ui.clock_min.set_margin_start(0);
+            ui.clock_min.set_margin_top(3);
+        } else {
+            ui.clock_min.set_margin_start(0);
+            ui.clock_min.set_margin_top(0);
+        }
+        if let Some(child) = ui.battery.child() {
+            if let Ok(inner) = child.downcast::<GtkBox>() {
+                inner.set_orientation(orient);
+                // The percentage text is gone from
+                // the bar in every orientation now:
+                // the icon alone carries the charge,
+                // and the popover keeps the full
+                // figures for whoever wants them.
+                let mut w = inner.first_child();
+                while let Some(c) = w {
+                    if c.downcast_ref::<Label>().is_some() {
+                        c.set_visible(false);
+                    }
+                    w = c.next_sibling();
+                }
+            }
+        }
+        ui.cc_pill.set_orientation(orient);
+        // The pill's inter-glyph gaps ride on
+        // margin_start, a logical left margin that
+        // does not rotate with the box. Turned
+        // vertical, that left margin shoves the
+        // Bluetooth and volume glyphs off the Wi-Fi
+        // glyph's axis by half the gap. Move the gap
+        // onto margin_top there, and put it back on
+        // margin_start when horizontal.
+        let (gap_start, gap_top) = if vertical { (0, 6) } else { (6, 0) };
+        ui.cc_bluetooth.set_margin_start(gap_start);
+        ui.cc_bluetooth.set_margin_top(gap_top);
+        ui.cc_volume.set_margin_start(gap_start);
+        ui.cc_volume.set_margin_top(gap_top);
+        if let Some(ind) = ui.cc_pill.first_child() {
+            if let Ok(inner) = ind.downcast::<GtkBox>() {
+                inner.set_orientation(orient);
+            }
+        }
+        // The left widget keeps its badge in both
+        // orientations; only the text column beside
+        // it comes and goes, and the widget centres
+        // itself when the column is gone.
+        ui.left_full.column.set_visible(!vertical);
+        ui.left_full.widget.set_halign(if vertical {
+            gtk4::Align::Center
+        } else {
+            gtk4::Align::Start
+        });
+        update_left(&ui.state, &ui.left_full);
+        crate::tray::apply_position();
+        crate::media::apply_orientation();
         // Island packs its groups tighter (Sahrul's
         // call), but the bar's edge margins stay as
         // they are in every mode, the right cluster
@@ -216,9 +358,15 @@ pub(crate) fn apply_bar_settings() {
         ui.center_zone.set_spacing(if island { 2 } else { 4 });
         ui.tasks.set_spacing(if island { 2 } else { 4 });
         let spacer_w = if island { 22 } else { 0 };
-        ui.spacer_left.set_size_request(spacer_w, -1);
-        ui.spacer_right.set_size_request(spacer_w, -1);
-        ui.bar.set_size_request(-1, cfg.height);
+        if cfg.vertical() {
+            ui.spacer_left.set_size_request(-1, spacer_w);
+            ui.spacer_right.set_size_request(-1, spacer_w);
+            ui.bar.set_size_request(cfg.height, -1);
+        } else {
+            ui.spacer_left.set_size_request(spacer_w, -1);
+            ui.spacer_right.set_size_request(spacer_w, -1);
+            ui.bar.set_size_request(-1, cfg.height);
+        }
         ui.left.set_visible(cfg.show_workspace);
         ui.mic.set_visible(cfg.show_mic);
         ui.battery.set_visible(cfg.show_battery);
@@ -242,7 +390,11 @@ pub(crate) fn preview_bar_height() {
     let cfg = crate::barcfg::get();
     BAR_UI.with(|slot| {
         if let Some(ui) = slot.borrow().as_ref() {
-            ui.bar.set_size_request(-1, cfg.height);
+            if cfg.vertical() {
+                ui.bar.set_size_request(cfg.height, -1);
+            } else {
+                ui.bar.set_size_request(-1, cfg.height);
+            }
         }
     });
 }
@@ -332,6 +484,13 @@ pub(crate) fn build_bar(app: &Application) {
         menu_icon.set_icon_name(Some("view-app-grid-symbolic"));
     }
     menu_icon.set_pixel_size(24);
+    // In a vertical bar the start button must
+    // stretch across its box or its glyph sits left
+    // of the app column's axis; in a horizontal bar
+    // the same stretch would eat the centre zone's
+    // slack and shove the apps aside. The expand is
+    // therefore driven per orientation from
+    // apply_bar_settings, not set here.
     menu_button.set_child(Some(&menu_icon));
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
@@ -441,20 +600,23 @@ pub(crate) fn build_bar(app: &Application) {
     // registered.
     let tray = tray::build_tray(app, &window);
 
-    // The clock ends the bar, Windows style: time over date,
-    // two lines at the far right, after the Control Center
-    // pill.
-    let clock_box = GtkBox::new(Orientation::Vertical, 0);
+    // The clock ends the bar, Windows style: one line
+    // at the far right, after the Control Center pill,
+    // with no colon and no date. The hour is bright and
+    // the minutes muted, the tone difference alone
+    // separates them, and both digits run large. The
+    // vertical bar will stack this same pair instead;
+    // the date lives in the calendar popover.
+    let clock_box = GtkBox::new(Orientation::Horizontal, 0);
     clock_box.set_valign(gtk4::Align::Center);
-    let clock_time = Label::new(None);
-    clock_time.add_css_class("clock-time");
-    clock_time.set_halign(gtk4::Align::End);
-    let clock_date = Label::new(None);
-    clock_date.add_css_class("clock-date");
-    clock_date.set_halign(gtk4::Align::End);
-    update_clock_pair(&clock_time, &clock_date);
-    clock_box.append(&clock_time);
-    clock_box.append(&clock_date);
+    let clock_hour = Label::new(None);
+    clock_hour.add_css_class("bar-clock-hour");
+    let clock_min = Label::new(None);
+    clock_min.add_css_class("bar-clock-min");
+    clock_min.set_margin_start(0);
+    update_clock(&clock_hour, &clock_min);
+    clock_box.append(&clock_hour);
+    clock_box.append(&clock_min);
     // The clock rides in a button like the other right-side
     // widgets, so its hover background matches theirs; a
     // click opens the calendar popover.
@@ -465,12 +627,12 @@ pub(crate) fn build_bar(app: &Application) {
     clock_button.set_child(Some(&clock_box));
     clock_button.set_size_request(-1, 34);
     {
-        let time_ref = clock_time.downgrade();
-        let date_ref = clock_date.downgrade();
+        let hour_ref = clock_hour.downgrade();
+        let min_ref = clock_min.downgrade();
         glib::timeout_add_seconds_local(1, move || {
-            match (time_ref.upgrade(), date_ref.upgrade()) {
-                (Some(t), Some(d)) => {
-                    update_clock_pair(&t, &d);
+            match (hour_ref.upgrade(), min_ref.upgrade()) {
+                (Some(h), Some(m)) => {
+                    update_clock(&h, &m);
                     glib::ControlFlow::Continue
                 }
                 _ => glib::ControlFlow::Break,
@@ -483,7 +645,14 @@ pub(crate) fn build_bar(app: &Application) {
         clock_button.connect_clicked(move |_| popovers::toggle_clock(&app));
     }
 
-    let system_zone = GtkBox::new(Orientation::Horizontal, 8);
+    // Spacing 0 (Sahrul's call, every mode and
+    // orientation): the right-hand widgets sit
+    // directly against each other, their own button
+    // padding is the only air between glyphs. The
+    // clock's distance to the bar's edge is not
+    // spacing — it comes from the bar's own end
+    // margin — so it survives this untouched.
+    let system_zone = GtkBox::new(Orientation::Horizontal, 0);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&tray.button);
     // Microphone, then battery, then the Control Center pill:
@@ -500,10 +669,7 @@ pub(crate) fn build_bar(app: &Application) {
     battery_refresh();
     {
         let app = app.clone();
-        let anchor = battery_widget.clone();
-        let bar = window.clone();
-        battery_widget
-            .connect_clicked(move |_| popovers::toggle_battery(&app, &anchor, &bar));
+        battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));
     }
     system_zone.append(&battery_widget);
     {
@@ -567,6 +733,21 @@ pub(crate) fn build_bar(app: &Application) {
     let spacer_right = GtkBox::new(Orientation::Horizontal, 0);
     spacer_right.set_size_request(0, -1);
     system_zone.prepend(&spacer_right);
+    // The centre group only lands on the bar's true
+    // centre when the two side zones are the same
+    // size, so a size group ties the start box and
+    // the system zone to the wider of the two (its
+    // mode follows the bar's orientation, set in
+    // apply_bar_settings). The system zone then has
+    // slack to absorb: this expanding spacer at its
+    // head soaks it up and keeps the cluster hugging
+    // the bar's end edge instead of drifting inward.
+    let zone_push = GtkBox::new(Orientation::Horizontal, 0);
+    zone_push.set_hexpand(true);
+    system_zone.prepend(&zone_push);
+    let zone_group = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
+    zone_group.add_widget(&start_box);
+    zone_group.add_widget(&system_zone);
 
     let bar = CenterBox::new();
     bar.set_orientation(Orientation::Horizontal);
@@ -583,6 +764,12 @@ pub(crate) fn build_bar(app: &Application) {
             window: window.clone(),
             bar: bar.clone(),
             left: left_widget.widget.clone(),
+            left_full: left_widget.clone(),
+            cc_pill: cluster.widget.clone(),
+            cc_bluetooth: cluster.bluetooth.clone(),
+            cc_volume: cluster.volume.clone(),
+            clock_box: clock_box.clone(),
+            clock_min: clock_min.clone(),
             mic: mic_button.clone(),
             battery: battery_widget.clone(),
             clock: clock_button.clone(),
@@ -593,6 +780,9 @@ pub(crate) fn build_bar(app: &Application) {
             system_zone: system_zone.clone(),
             spacer_left: spacer_left.clone(),
             spacer_right: spacer_right.clone(),
+            zone_group,
+            zone_push,
+            menu_button: menu_button.clone(),
         });
     });
     apply_bar_settings();

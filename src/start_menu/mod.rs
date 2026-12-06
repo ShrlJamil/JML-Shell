@@ -92,6 +92,9 @@ struct Ui {
     wp_picture: crate::squircle::SquirclePicture,
     wp_panel: Overlay,
     card_bg: crate::squircle::SquircleBackdrop,
+    backdrop: GtkBox,
+    backdrop_spacer: GtkBox,
+    backdrop_tail: GtkBox,
 }
 
 fn clear(box_: &GtkBox) {
@@ -645,6 +648,30 @@ pub(crate) mod cover_picture;
 
 mod files;
 
+/// Seat the menu card against the bar's current
+/// edge: centred along the bar's long axis, hugging
+/// the bar's side, popping from the side the bar
+/// stands on.
+fn place_sm(ui: &Rc<Ui>) {
+    use crate::barcfg::BarPos as P;
+    let card = &ui.card_bg;
+    let (top_vexpand, tail_vexpand, halign, ms, me, mt, mb, ax, ay) =
+        match crate::barcfg::get().position {
+            P::Bottom => (true, false, gtk4::Align::Center, 0, 0, 0, 10, 0.5, 1.0),
+            P::Top => (false, true, gtk4::Align::Center, 0, 0, 10, 0, 0.5, 0.0),
+            P::Left => (true, true, gtk4::Align::Start, 12, 0, 0, 0, 0.0, 0.5),
+            P::Right => (true, true, gtk4::Align::End, 0, 12, 0, 0, 1.0, 0.5),
+        };
+    ui.backdrop_spacer.set_vexpand(top_vexpand);
+    ui.backdrop_tail.set_vexpand(tail_vexpand);
+    card.set_halign(halign);
+    card.set_margin_start(ms);
+    card.set_margin_end(me);
+    card.set_margin_top(mt);
+    card.set_margin_bottom(mb);
+    card.set_anchor(ax, ay);
+}
+
 pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartMenu {
     let window = ApplicationWindow::builder()
         .application(app)
@@ -915,6 +942,12 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     backdrop_spacer.set_vexpand(true);
     backdrop.append(&backdrop_spacer);
     backdrop.append(&card_bg);
+    // A second, normally-collapsed spacer under the
+    // card: place_sm expands it to move the card to
+    // the top or the vertical middle when the bar
+    // stands elsewhere.
+    let backdrop_tail = GtkBox::new(Orientation::Vertical, 0);
+    backdrop.append(&backdrop_tail);
     window.set_child(Some(&backdrop));
     {
         // A press anywhere outside the card closes the menu.
@@ -961,6 +994,9 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         wp_picture,
         wp_panel,
         card_bg,
+        backdrop,
+        backdrop_spacer,
+        backdrop_tail,
     });
 
     // Quick Access rows, two to a line: the XDG user dirs.
@@ -1166,10 +1202,12 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     let toggle: Rc<dyn Fn()> = {
         let a = anim.clone();
         let refresh = refresh.clone();
+        let ui_t = ui.clone();
         Rc::new(move || {
             if a.is_open() {
                 a.hide();
             } else {
+                place_sm(&ui_t);
                 crate::panels::close_others("start-menu");
                 refresh();
                 a.show();

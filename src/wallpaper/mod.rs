@@ -149,7 +149,21 @@ impl WallpaperEngine {
             }
         }
         let mut views = self.views.borrow_mut();
-        views.retain(|(name, _, _)| wanted.iter().any(|(w, _)| w == name));
+        // Destroy, never just drop: the application
+        // keeps its windows alive on its own list, so
+        // a wallpaper window whose reference left this
+        // Vec without destroy() stayed mapped forever
+        // — mirror experiments piled four fullscreen
+        // surfaces onto one output that way, each
+        // holding ~18 MB of surface buffers plus its
+        // last texture.
+        views.retain(|(name, window, _)| {
+            let keep = wanted.iter().any(|(w, _)| w == name);
+            if !keep {
+                window.destroy();
+            }
+            keep
+        });
         for (name, monitor) in &wanted {
             if views.iter().any(|(n, _, _)| n == name) {
                 continue;

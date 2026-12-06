@@ -101,6 +101,10 @@ mod backdrop_inner {
         /// shrunk), 1 is at rest. Driven by the start
         /// menu's MenuAnim.
         pub anim: Cell<f32>,
+        /// Where the pop pose scales from, as a
+        /// fraction of the card: set by the start
+        /// menu per bar position.
+        pub anchor: Cell<(f32, f32)>,
     }
 
     #[glib::object_subclass]
@@ -140,21 +144,22 @@ mod backdrop_inner {
             let obj = self.obj();
             let (w, h) = (obj.width() as f64, obj.height() as f64);
             // The open/close pose wraps everything the
-            // card paints: fade, a 28 px rise, and a
-            // whisper of scale about the bottom centre,
-            // above where the start button sits.
+            // card paints: the shared pop from
+            // crate::anim — a scale about the bottom
+            // centre, bracketed by save / restore so no
+            // offscreen group is involved (see the anim
+            // module docs for why).
             let e = self.anim.get();
-            let posed = e < 0.999;
+            let posed = e < 0.999 && w > 0.0 && h > 0.0;
             if posed {
-                snapshot.push_opacity(e as f64);
-                let s = 0.985 + 0.015 * e as f64;
-                let rise = (1.0 - e as f64) * 28.0;
-                let cx = (w / 2.0) as f32;
-                let transform = gtk4::gsk::Transform::new()
-                    .translate(&gtk4::graphene::Point::new(cx, (h + rise) as f32))
-                    .scale(s as f32, s as f32)
-                    .translate(&gtk4::graphene::Point::new(-cx, -(h as f32)));
-                snapshot.transform(Some(&transform));
+                snapshot.save();
+                let a = self.anchor.get();
+                snapshot.transform(Some(&crate::anim::pop_transform(
+                    w,
+                    h,
+                    e as f64,
+                    (a.0 as f64, a.1 as f64),
+                )));
             }
             if w > 0.0 && h > 0.0 {
                 if let (Some(bg), Some(rail)) = (self.bg.get(), self.rail.get()) {
@@ -188,12 +193,10 @@ mod backdrop_inner {
                 obj.snapshot_child(child, snapshot);
             }
             if posed {
-                // One pop only: transform() edits the
-                // opacity group's own state rather than
-                // pushing a level of its own — a second
-                // pop underflows GTK's snapshot stack
-                // and aborts the process (proven live).
-                snapshot.pop();
+                // Matches the save() above; restore()
+                // only unwinds the transform state, it
+                // does not touch the node stack.
+                snapshot.restore();
             }
         }
     }
@@ -208,6 +211,7 @@ mod backdrop_inner {
         pub fn new(child: &impl IsA<gtk4::Widget>, radius: f32) -> Self {
             let obj: Self = glib::Object::new();
             obj.imp().radius.set(radius);
+            obj.imp().anchor.set((0.5, 1.0));
             let widget = child.as_ref().clone();
             widget.set_parent(&obj);
             *obj.imp().child.borrow_mut() = Some(widget.upcast::<gtk4::Widget>());
@@ -217,6 +221,10 @@ mod backdrop_inner {
         pub fn set_anim(&self, e: f32) {
             self.imp().anim.set(e);
             self.queue_draw();
+        }
+
+        pub fn set_anchor(&self, x: f32, y: f32) {
+            self.imp().anchor.set((x, y));
         }
 
         pub fn set_colors(&self, theme: &Theme) {

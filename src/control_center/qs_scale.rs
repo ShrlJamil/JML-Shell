@@ -19,6 +19,7 @@
         pub active: Cell<gdk::RGBA>,
         pub on_changed: RefCell<Option<Box<dyn Fn(&QsScale)>>>,
         pub on_drag_end: RefCell<Option<Box<dyn Fn(&QsScale)>>>,
+        pub scroll_enabled: Cell<bool>,
     }
 
     impl Default for QsScaleInner {
@@ -30,6 +31,7 @@
                 active: Cell::new(black),
                 on_changed: RefCell::new(None),
                 on_drag_end: RefCell::new(None),
+                scroll_enabled: Cell::new(true),
             }
         }
     }
@@ -177,6 +179,11 @@
                     .widget()
                     .and_then(|w| w.downcast_ref::<QsScale>().cloned())
                 {
+                    if !w.imp().scroll_enabled.get() {
+                        // Wheel passes through to the page:
+                        // the value only moves by dragging.
+                        return gtk4::glib::Propagation::Proceed;
+                    }
                     let step = if dy < 0.0 { 5.0 } else { -5.0 };
                     w.set_value(w.value() + step);
                     return gtk4::glib::Propagation::Stop;
@@ -242,6 +249,14 @@
         /// for scroll steps or programmatic sets), so
         /// consumers can commit on release instead of
         /// applying on every motion tick.
+        /// Whether the mouse wheel may step the value
+        /// (default: yes). Pages that sit in a scrolled
+        /// view turn this off so wheeling over a slider
+        /// scrolls the page instead of the value.
+        pub fn set_scroll_enabled(&self, enabled: bool) {
+            self.imp().scroll_enabled.set(enabled);
+        }
+
         pub fn connect_drag_end<F: Fn(&Self) + 'static>(&self, f: F) {
             *self.imp().on_drag_end.borrow_mut() = Some(Box::new(f));
         }

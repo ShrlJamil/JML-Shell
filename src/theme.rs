@@ -282,10 +282,26 @@ levelbar.set-level block.empty {{ background-color: transparent; border: none; }
 .set-wp-active, .set-wp-active:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {active}; }}
 .set-wp-name {{ font-size: 11px; color: {muted}; }}
 .set-mode-emblem {{ background-color: {sunken}; border-radius: 999px; }}
+.set-mode-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 14px 12px 12px; }}
+.set-mode-card:hover {{ background-color: {surface}; box-shadow: inset 0 0 0 2px {hover}; }}
+.set-mode-card-on, .set-mode-card-on:hover {{ background-color: {surface}; box-shadow: inset 0 0 0 2px {active}; }}
+.set-mini-stage {{ background-color: {selbg}; border-radius: 10px; }}
+.set-mini-realbar {{ background-color: {panel_bg}; border-top-left-radius: 0px; border-top-right-radius: 0px; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }}
+.set-mini-realbar.float {{ border-radius: 7px; }}
+.set-mini-realbar.island {{ border-radius: 7px; }}
+.set-mini-line {{ background-color: {text}; border-radius: 2px; }}
+.set-mini-line.dim {{ background-color: {text_a55}; }}
+.set-mini-app {{ background-color: {text_a55}; border-radius: 2px; }}
+.set-mini-app.on {{ background-color: {text}; }}
+.set-mini-chip {{ background-color: {text_a55}; border-radius: 999px; }}
+.set-mode-name {{ font-size: 13px; font-weight: 600; color: {text}; }}
 .set-seg {{ background-color: {sunken}; border-radius: 999px; padding: 4px; }}
 .set-seg-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 6px 16px; color: {text}; font-size: 13px; font-weight: 600; }}
 .set-seg-btn:hover {{ background-color: {hover}; }}
 .set-seg-active, .set-seg-active:hover {{ background-color: {active}; color: {on_active}; }}
+.set-chip {{ background-color: {sunken}; border-radius: 10px; }}
+switch.set-chip-switch {{ min-width: 32px; min-height: 19px; }}
+switch.set-chip-switch slider {{ min-width: 13px; min-height: 13px; }}
 switch {{ background-color: {sunken}; border: none; box-shadow: none; }}
 switch:checked {{ background-color: {active}; }}
 switch slider {{ background-color: {muted}; border: none; box-shadow: none; }}
@@ -296,6 +312,9 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-pal-active, .set-pal-active:hover {{ box-shadow: 0 0 0 2px {panel_bg}, 0 0 0 5px {active}; }}
 .set-browse {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; }}
 .set-browse:hover {{ background-color: {surface}; }}
+.set-pill {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 9px; padding: 6px 13px; font-size: 12.5px; }}
+.set-pill:hover {{ background-color: {hover}; }}
+.set-pill-active, .set-pill-active:hover {{ background-color: {active}; color: {on_active}; font-weight: 600; }}
 .set-dropdown > button {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 7px 10px; font-size: 13px; }}
 .set-dropdown popover {{ background-color: transparent; }}
 .set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }}
@@ -329,6 +348,10 @@ switch:checked slider {{ background-color: {on_active}; }}
         selbg = format!(
             "rgba({},{},{},0.30)",
             t.active.0, t.active.1, t.active.2
+        ),
+        text_a55 = format!(
+            "rgba({},{},{},0.55)",
+            t.text.0, t.text.1, t.text.2
         ),
         sep = format!(
             "rgba({},{},{},0.08)",

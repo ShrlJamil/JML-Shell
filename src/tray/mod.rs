@@ -73,6 +73,10 @@ struct Shared {
     menu_box: Box,
     flyout_pose: crate::anim::PoseWidget,
     menu_pose: crate::anim::PoseWidget,
+    flyout_backdrop: Box,
+    flyout_spacer: Box,
+    menu_backdrop: Box,
+    menu_spacer: Box,
     anim: Rc<crate::anim::PanelAnim>,
     /// Set once the flyout has been laid out for real;
     /// align_cards trusts allocated widths from then
@@ -87,6 +91,61 @@ struct Shared {
 /// against the bar window at open time, when the bar is laid
 /// out and the button is visible.
 fn align_cards(shared: &Shared) {
+    // Seat both cards against the bar's current
+    // edge first (the tray lives in the end zone,
+    // so its cards hug that corner, like the
+    // battery and clock popovers); the centring on
+    // the chevron below only applies while the bar
+    // runs horizontally.
+    {
+        use crate::barcfg::BarPos as P;
+        let pos = crate::barcfg::get().position;
+        for (backdrop, spacer, pose) in [
+            (&shared.flyout_backdrop, &shared.flyout_spacer, &shared.flyout_pose),
+            (&shared.menu_backdrop, &shared.menu_spacer, &shared.menu_pose),
+        ] {
+            match pos {
+                P::Top => backdrop.reorder_child_after(spacer, Some(pose)),
+                _ => backdrop.reorder_child_after(pose, Some(spacer)),
+            }
+            let (ax, ay) = match pos {
+                P::Bottom => (0.7, 1.0),
+                P::Top => (0.7, 0.0),
+                P::Left => (0.0, 0.85),
+                P::Right => (1.0, 0.85),
+            };
+            pose.set_anchor(ax, ay);
+            match pos {
+                P::Top => {
+                    pose.set_margin_top(10);
+                    pose.set_margin_bottom(0);
+                }
+                _ => {
+                    pose.set_margin_bottom(10);
+                    pose.set_margin_top(0);
+                }
+            }
+            match pos {
+                P::Left => {
+                    pose.set_halign(gtk4::Align::Start);
+                    pose.set_margin_start(12);
+                    pose.set_margin_end(0);
+                }
+                P::Right => {
+                    pose.set_halign(gtk4::Align::End);
+                    pose.set_margin_end(12);
+                    pose.set_margin_start(0);
+                }
+                _ => {
+                    pose.set_halign(gtk4::Align::End);
+                    pose.set_margin_start(0);
+                }
+            }
+        }
+        if pos.vertical() {
+            return;
+        }
+    }
     let Some(bounds) = shared.button.compute_bounds(&shared.bar_window) else {
         return;
     };
@@ -387,6 +446,7 @@ fn popup_window(
     ApplicationWindow,
     Box,
     Box,
+    Box,
     crate::anim::PoseWidget,
     Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 ) {
@@ -413,6 +473,7 @@ fn popup_window(
     // crate::anim); alignment and margins live on the
     // wrapper, the card fills it.
     let pose = crate::anim::PoseWidget::new(&card);
+    pose.set_anchor(0.7, 1.0);
     pose.set_halign(gtk4::Align::End);
     pose.set_margin_end(12);
     pose.set_margin_bottom(10);
@@ -472,7 +533,7 @@ fn popup_window(
         backdrop.add_controller(click);
     }
     window.set_visible(false);
-    (window, card, backdrop, pose, hide_slot)
+    (window, card, backdrop, spacer, pose, hide_slot)
 }
 
 // ---------- the watcher ----------
@@ -713,6 +774,28 @@ pub fn refresh_visibility() {
     });
 }
 
+thread_local! {
+    static CHEVRON: RefCell<Option<Image>> = const { RefCell::new(None) };
+}
+
+/// Point the tray chevron out of the bar's edge:
+/// the flyout opens away from the bar, so the
+/// chevron aims where the panel will appear.
+pub fn apply_position() {
+    use crate::barcfg::BarPos;
+    let name = match crate::barcfg::get().position {
+        BarPos::Bottom => "pan-up-symbolic",
+        BarPos::Top => "pan-down-symbolic",
+        BarPos::Left => "pan-end-symbolic",
+        BarPos::Right => "pan-start-symbolic",
+    };
+    CHEVRON.with(|slot| {
+        if let Some(img) = slot.borrow().as_ref() {
+            img.set_icon_name(Some(name));
+        }
+    });
+}
+
 pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -721,11 +804,13 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     button.set_size_request(-1, 34);
     let chevron = Image::from_icon_name("pan-up-symbolic");
     chevron.set_pixel_size(16);
+    CHEVRON.with(|slot| *slot.borrow_mut() = Some(chevron.clone()));
     button.set_child(Some(&chevron));
     button.set_tooltip_text(Some("Show hidden icons"));
     button.set_visible(false);
 
-    let (window, card, _, flyout_pose, flyout_slot) = popup_window(app, "jml-shell-tray");
+    let (window, card, flyout_backdrop, flyout_spacer, flyout_pose, flyout_slot) =
+        popup_window(app, "jml-shell-tray");
     let flow = gtk4::FlowBox::new();
     flow.set_max_children_per_line(4);
     flow.set_min_children_per_line(1);
@@ -734,7 +819,8 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     flow.set_row_spacing(2);
     card.append(&flow);
 
-    let (menu_window, menu_card, _, menu_pose, _) = popup_window(app, "jml-shell-tray-menu");
+    let (menu_window, menu_card, menu_backdrop, menu_spacer, menu_pose, _) =
+        popup_window(app, "jml-shell-tray-menu");
     let menu_box = Box::new(Orientation::Vertical, 2);
     menu_card.append(&menu_box);
 
@@ -759,6 +845,10 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
         menu_box,
         flyout_pose,
         menu_pose,
+        flyout_backdrop,
+        flyout_spacer,
+        menu_backdrop,
+        menu_spacer,
         anim: anim.clone(),
         real_widths: Cell::new(false),
         bar_window: bar_window.clone(),

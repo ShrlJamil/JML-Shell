@@ -651,6 +651,9 @@ struct Ui {
     window: ApplicationWindow,
     anim: Rc<crate::anim::PanelAnim>,
     card_bg: crate::squircle::SquircleCard,
+    pose: crate::anim::PoseWidget,
+    backdrop: GtkBox,
+    backdrop_spacer: GtkBox,
     stack: Stack,
     pager: Stack,
     dot_notif: GtkBox,
@@ -1870,6 +1873,8 @@ fn toggle_mirror(ui: &Rc<Ui>) {
         y: i64,
         scale: f64,
         mirror_of: String,
+        ws: i64,
+        focused: bool,
     }
     let mons: Vec<Mon> = arr
         .iter()
@@ -1890,6 +1895,8 @@ fn toggle_mirror(ui: &Rc<Ui>) {
                 y: m["y"].as_i64().unwrap_or(0),
                 scale: m["scale"].as_f64().unwrap_or(1.0),
                 mirror_of,
+                ws: m["activeWorkspace"]["id"].as_i64().unwrap_or(1),
+                focused: m["focused"].as_bool().unwrap_or(false),
             })
         })
         .collect();
@@ -1908,11 +1915,18 @@ fn toggle_mirror(ui: &Rc<Ui>) {
         )
     };
     let any_mirror = mons.iter().any(|m| !m.mirror_of.is_empty());
+    let focused_name = mons
+        .iter()
+        .find(|m| m.focused)
+        .map(|m| m.name.clone())
+        .unwrap_or_default();
     let mut lua = String::new();
     if any_mirror {
-        // Fallback restore (no snapshot in this shell): lay the
-        // outputs side by side at y=0, like DisplayService's
-        // booted-mirrored path.
+        // Layout restore: lay the outputs side by side
+        // at y=0, like DisplayService's booted-mirrored
+        // path. The workspace restore is separate —
+        // scheduled below from the snapshot taken when
+        // mirroring was switched on.
         let mut cursor: i64 = 0;
         for m in &mons {
             lua.push_str(&spec(m, cursor, 0, ""));
@@ -1932,6 +1946,10 @@ fn toggle_mirror(ui: &Rc<Ui>) {
             .iter()
             .find(|m| m.name != source.name)
             .unwrap_or(&mons[1]);
+        // Snapshot the target's workspace: un-mirroring
+        // later puts it back there instead of landing
+        // on a fresh empty workspace (Sahrul's ask).
+        save_mirror_snapshot(&target.name, target.ws);
         for m in &mons {
             let mirror = if m.name == target.name {
                 source.name.as_str()
@@ -1943,7 +1961,90 @@ fn toggle_mirror(ui: &Rc<Ui>) {
         }
     }
     cmd_run("hyprctl", &["eval", &lua]);
+    if any_mirror {
+        // Give the new layout a moment to land, then
+        // put the un-mirrored output back on the
+        // workspace it had before mirroring.
+        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+            restore_mirror_workspace(&focused_name);
+        });
+    }
     later(ui.clone(), 800, false);
+}
+
+/// Persist the mirrored output's workspace at
+/// mirror-on, in state.json under "mirror_restore"
+/// (merge-written like every other key there).
+pub(crate) fn save_mirror_snapshot(name: &str, ws: i64) {
+    let path = crate::state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut root = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    root["mirror_restore"] = serde_json::json!({ "monitor": name, "workspace": ws });
+    if let Ok(text) = serde_json::to_string_pretty(&root) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// Read the snapshot back and clear it, so a stale
+/// one can never fire twice.
+fn take_mirror_snapshot() -> Option<(String, i64)> {
+    let path = crate::state_json_path();
+    let mut root = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
+    let snap = root.get("mirror_restore")?.clone();
+    let name = snap["monitor"].as_str()?.to_string();
+    let ws = snap["workspace"].as_i64()?;
+    if let Some(obj) = root.as_object_mut() {
+        obj.remove("mirror_restore");
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&root) {
+        let _ = std::fs::write(&path, text);
+    }
+    Some((name, ws))
+}
+
+/// After an un-mirror: if the output that was
+/// mirrored is not showing the workspace it had
+/// before mirroring, focus that workspace (which
+/// shows it on its owning output) and hand focus
+/// back to the output the user was on.
+pub(crate) fn restore_mirror_workspace(focused_name: &str) {
+    let Some((name, ws)) = take_mirror_snapshot() else {
+        return;
+    };
+    let Some(out) = cmd_out("hyprctl", &["monitors", "-j"]) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
+        return;
+    };
+    let Some(arr) = v.as_array() else { return };
+    let current = arr
+        .iter()
+        .find(|m| m["name"].as_str() == Some(name.as_str()))
+        .and_then(|m| m["activeWorkspace"]["id"].as_i64());
+    if current == Some(ws) {
+        return; // already back where it belongs
+    }
+    // hl.dsp.* calls only BUILD a dispatcher table;
+    // nothing happens until hl.dispatch() runs it
+    // (that is why a bare hl.dsp.focus eval silently
+    // did nothing here). The workspace focus also
+    // recreates the workspace if mirroring let an
+    // empty one be destroyed.
+    let mut lua = format!("hl.dispatch(hl.dsp.focus({{ workspace = {ws} }}))");
+    if !focused_name.is_empty() && focused_name != name {
+        lua.push_str(&format!(
+            "\nhl.dispatch(hl.dsp.focus({{ monitor = \"{focused_name}\" }}))"
+        ));
+    }
+    cmd_run("hyprctl", &["eval", &lua]);
 }
 
 fn start_bt_scan(ui: &Rc<Ui>) {
@@ -2526,6 +2627,31 @@ fn start_notification_server(
     }
 }
 
+/// Seat the panel against the bar's current edge:
+/// the Control Center lives in the bar's end zone,
+/// so its card hugs that corner on every edge and
+/// the pop grows out of it.
+fn place_cc(ui: &Rc<Ui>) {
+    use crate::barcfg::BarPos as P;
+    let pose = &ui.pose;
+    match crate::barcfg::get().position {
+        P::Top => ui.backdrop.reorder_child_after(&ui.backdrop_spacer, Some(pose)),
+        _ => ui.backdrop.reorder_child_after(pose, Some(&ui.backdrop_spacer)),
+    }
+    let (halign, ms, me, mt, mb, ax, ay) = match crate::barcfg::get().position {
+        P::Bottom => (gtk4::Align::End, 0, 12, 0, 10, 0.82, 1.0),
+        P::Top => (gtk4::Align::End, 0, 12, 10, 0, 0.82, 0.0),
+        P::Left => (gtk4::Align::Start, 12, 0, 0, 10, 0.0, 0.82),
+        P::Right => (gtk4::Align::End, 0, 12, 0, 10, 1.0, 0.82),
+    };
+    pose.set_halign(halign);
+    pose.set_margin_start(ms);
+    pose.set_margin_end(me);
+    pose.set_margin_top(mt);
+    pose.set_margin_bottom(mb);
+    pose.set_anchor(ax, ay);
+}
+
 pub fn build_control_center(app: &Application) -> ControlCenter {
     // The Power page's hold-to-confirm uses the long-press gesture;
     // qs holds for 1000 ms.
@@ -3040,6 +3166,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     // crate::anim); the margins and alignment live on
     // the wrapper, the card fills it.
     let pose = crate::anim::PoseWidget::new(&panel);
+    pose.set_anchor(0.82, 1.0);
     pose.set_margin_end(12);
     pose.set_margin_bottom(10);
     pose.set_halign(gtk4::Align::End);
@@ -3098,6 +3225,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         stack,
         pager,
         card_bg: panel.clone(),
+        pose: pose.clone(),
+        backdrop: backdrop.clone(),
+        backdrop_spacer: backdrop_spacer.clone(),
         dot_notif,
         dot_cc,
         provider,
@@ -3472,6 +3602,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     anim.hide();
                     return;
                 }
+                place_cc(&power_ui);
                 crate::panels::close_others("control-center");
                 refresh_full(&power_refresh);
                 show_pager_page(&power_ui, "cc");
@@ -3486,6 +3617,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 if anim.is_open() {
                     anim.hide();
                 } else {
+                    place_cc(&ui_t);
                     crate::panels::close_others("control-center");
                     refresh_full(&ui_t);
                     // Every open starts from the main

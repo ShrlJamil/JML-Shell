@@ -36,6 +36,7 @@ mod assets;
 mod barcfg;
 mod caps;
 mod capture;
+mod display;
 mod cava;
 mod media;
 mod clipboard;
@@ -72,14 +73,15 @@ popover.task-menu > contents { border: 1px solid rgba(255,255,255,0.09); border-
 window.sm-window { background: transparent; }
 window.cc-window { background: transparent; }
 .clock-time { font-size: 12.5px; font-weight: 600; }
-.ws-name { font-size: 11px; font-weight: 700; }
+.ws-name { font-size: 13px; font-weight: 700; }
+.win-title-sm.ws-desktop { font-weight: 700; }
 .win-title-sm { font-size: 10.5px; }
 .clock-date { font-size: 10.5px; }
 .batt-pct { font-size: 13.5px; font-weight: 600; }
 .batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
-button.media-chip-btn { background: #000000; border-radius: 10px; }
+button.media-chip-btn { background: #000000; border-radius: 10px; padding: 0; }
 button.media-chip-btn:hover { background: #000000; }
 button.media-chip-btn:active { background: #000000; }
 .side-chip { background: transparent; border-radius: 10px; }
@@ -107,6 +109,17 @@ levelbar.osd-level block.empty { border-radius: 3px; border: none; }
 ";
 
 fn main() {
+    // Allocator diet, set before GTK starts allocating:
+    // cap glibc's per-thread arenas at two and lower the
+    // trim threshold, so freed heap is returned to the OS
+    // instead of being held as arena slack. The shell's
+    // steady-state RSS used to sit ~20 MB above its live
+    // set purely from retained free pages; this plus the
+    // periodic trim below keeps it near the live set.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+    }
     // IPC client mode: `jml-shell --toggle-start-menu` forwards
     // the command to the running shell and exits, so a keybind
     // can drive the menu without starting a second shell.
@@ -221,6 +234,15 @@ fn main() {
     }
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(bar::build_bar);
+    // Once a minute, hand any heap pages the transient
+    // work (panel opens, decodes, icon loads) left behind
+    // back to the OS. Cheap when there is little to trim,
+    // and it stops the slow post-use RSS plateau from
+    // sticking around for the rest of the session.
+    glib::timeout_add_seconds_local(60, || {
+        trim_heap();
+        glib::ControlFlow::Continue
+    });
     app.run();
 }
 
