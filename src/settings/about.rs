@@ -127,8 +127,10 @@ fn card(
     inner.set_margin_top(12);
     inner.set_margin_bottom(12);
     let head = GtkBox::new(Orientation::Horizontal, 7);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(15);
+    // The DISPLAY card's glyph is bundled as display-mode;
+    // the other cards keep their theme icons.
+    let asset = if icon == "video-display" { "display-mode" } else { icon };
+    let img = super::glyph_icon(asset, icon, 15, true);
     img.add_css_class("set-empty-icon");
     head.append(&img);
     let lab = Label::new(Some(label));

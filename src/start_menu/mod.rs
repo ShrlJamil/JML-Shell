@@ -103,13 +103,23 @@ fn clear(box_: &GtkBox) {
     }
 }
 
-fn set_nav_state(btn: &Button, img: &Image, on: bool) {
+fn set_nav_state(btn: &Button, img: &Image, name: &str, on: bool) {
     if on {
         btn.add_css_class("sm-nav-active");
-        img.remove_css_class("qs-ic-muted");
     } else {
         btn.remove_css_class("sm-nav-active");
-        img.add_css_class("qs-ic-muted");
+    }
+    // The bundled glyphs bake their tint into the texture, so
+    // the active state swaps the paintable instead of a CSS
+    // colour. Re-asking here also keeps the rail fresh across
+    // palette moves, because set_page runs on every open.
+    let tex = if on {
+        crate::assets::asset_texture(name)
+    } else {
+        crate::assets::asset_texture_tinted(name, muted_tint())
+    };
+    if let Some(tex) = tex {
+        img.set_paintable(Some(&tex));
     }
 }
 
@@ -120,10 +130,10 @@ fn set_nav_state(btn: &Button, img: &Image, on: bool) {
 /// the search entry currently holds.
 fn set_page(ui: &Rc<Ui>, page: SmPage) {
     *ui.page.borrow_mut() = page;
-    set_nav_state(&ui.nav_search_btn, &ui.nav_search_img, page == SmPage::Search);
-    set_nav_state(&ui.nav_files_btn, &ui.nav_files_img, page == SmPage::Files);
-    set_nav_state(&ui.nav_apps_btn, &ui.nav_apps_img, page == SmPage::Apps);
-    set_nav_state(&ui.nav_clip_btn, &ui.nav_clip_img, page == SmPage::Clipboard);
+    set_nav_state(&ui.nav_search_btn, &ui.nav_search_img, "sm-search", page == SmPage::Search);
+    set_nav_state(&ui.nav_files_btn, &ui.nav_files_img, "sm-files", page == SmPage::Files);
+    set_nav_state(&ui.nav_apps_btn, &ui.nav_apps_img, "sm-apps", page == SmPage::Apps);
+    set_nav_state(&ui.nav_clip_btn, &ui.nav_clip_img, "sm-clipboard", page == SmPage::Clipboard);
     match page {
         SmPage::Search => {
             ui.search.set_placeholder_text(Some("Search anything..."));
@@ -330,10 +340,13 @@ fn rebuild_recent(ui: &Rc<Ui>) {
             .gicon()
             .or_else(|| Some(gio::content_type_get_icon(&info.mime_type())));
         let img = match icon {
-            Some(icon) => Image::from_gicon(&icon),
-            None => Image::from_icon_name("text-x-generic-symbolic"),
+            Some(icon) => crate::assets::app_icon_image(&icon, 28),
+            None => {
+                let img = Image::from_icon_name("text-x-generic-symbolic");
+                img.set_pixel_size(28);
+                img
+            }
         };
-        img.set_pixel_size(28);
         img.set_valign(gtk4::Align::Center);
         row.append(&img);
         let texts = GtkBox::new(Orientation::Vertical, 1);
@@ -569,6 +582,31 @@ fn update_wallpaper(ui: &Rc<Ui>) {
     }
 }
 
+/// The theme's muted text colour as a glyph tint, for the
+/// rail's inactive rows and the search pill: the bundled
+/// glyphs bake their colour into the texture, so the muted
+/// state is a second bake, not a CSS colour.
+fn muted_tint() -> (f32, f32, f32) {
+    let m = crate::theme::load_theme().text_muted;
+    (m.0 as f32, m.1 as f32, m.2 as f32)
+}
+
+/// One bundled start-menu glyph as an image: the full icon
+/// tint, or the muted tint for inactive and decorative seats.
+fn glyph_img(name: &str, size: i32, muted: bool) -> Image {
+    let img = Image::new();
+    img.set_pixel_size(size);
+    let tex = if muted {
+        crate::assets::asset_texture_tinted(name, muted_tint())
+    } else {
+        crate::assets::asset_texture(name)
+    };
+    if let Some(tex) = tex {
+        img.set_paintable(Some(&tex));
+    }
+    img
+}
+
 /// One rail nav row, returned with its icon so callers can
 /// move the active state between rows. Search, Files, Apps
 /// and Settings are wired; About opens Settings at its
@@ -584,11 +622,7 @@ fn nav_row(icon: &str, label: &str, active: bool) -> (Button, Image) {
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.set_margin_start(12);
     row.set_margin_end(12);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(20);
-    if !active {
-        img.add_css_class("qs-ic-muted");
-    }
+    let img = glyph_img(icon, 20, !active);
     row.append(&img);
     let l = Label::new(Some(label));
     l.add_css_class("sm-nav-label");
@@ -600,7 +634,7 @@ fn nav_row(icon: &str, label: &str, active: bool) -> (Button, Image) {
 
 /// One Quick Access card: place icon and name, arrow at the
 /// right, opening the folder in the file manager.
-fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
+fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> (Button, Image) {
     let btn = Button::new();
     btn.add_css_class("sm-qarow");
     btn.set_focusable(false);
@@ -609,8 +643,7 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.set_margin_start(14);
     row.set_margin_end(14);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(20);
+    let img = glyph_img(icon, 20, false);
     img.set_valign(gtk4::Align::Center);
     row.append(&img);
     let l = Label::new(Some(label));
@@ -632,7 +665,7 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> Button {
         open_path(path.clone());
         request_hide();
     });
-    btn
+    (btn, img)
 }
 
 /// The wallpaper panel's picture, drawn cover-fit by hand.
@@ -716,15 +749,15 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     rail_in.append(&logo);
     let nav = GtkBox::new(Orientation::Vertical, 4);
     nav.set_margin_top(30);
-    let (search_nav, search_nav_img) = nav_row("system-search-symbolic", "Search", true);
+    let (search_nav, search_nav_img) = nav_row("sm-search", "Search", true);
     nav.append(&search_nav);
-    let (files_nav, files_nav_img) = nav_row("folder-symbolic", "Files", false);
+    let (files_nav, files_nav_img) = nav_row("sm-files", "Files", false);
     nav.append(&files_nav);
-    let (apps_nav, apps_nav_img) = nav_row("view-app-grid-symbolic", "Apps", false);
+    let (apps_nav, apps_nav_img) = nav_row("sm-apps", "Apps", false);
     nav.append(&apps_nav);
-    let (clip_nav, clip_nav_img) = nav_row("edit-paste-symbolic", "Clipboard", false);
+    let (clip_nav, clip_nav_img) = nav_row("sm-clipboard", "Clipboard", false);
     nav.append(&clip_nav);
-    let settings_row = nav_row("preferences-system-symbolic", "Settings", false).0;
+    let settings_row = nav_row("sm-settings", "Settings", false).0;
     {
         let window = window.clone();
         settings_row.connect_clicked(move |_| {
@@ -733,7 +766,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         });
     }
     nav.append(&settings_row);
-    let about_row = nav_row("help-about-symbolic", "About", false).0;
+    let about_row = nav_row("sm-about", "About", false).0;
     {
         let window = window.clone();
         about_row.connect_clicked(move |_| {
@@ -772,13 +805,16 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     rail_in.append(&chip);
 
     // ---------- body: search + pages ----------
+    // Bundled-glyph images whose baked tints the open refresh
+    // re-asks, so a palette move recolours them like the rail
+    // logo: (image, asset name, muted bake).
+    let mut glyph_refresh: Vec<(Image, &'static str, bool)> = Vec::new();
     let search = Entry::new();
     search.add_css_class("sm-search");
     search.set_placeholder_text(Some("Search anything..."));
     search.set_hexpand(true);
-    let search_icon = Image::from_icon_name("system-search-symbolic");
-    search_icon.set_pixel_size(18);
-    search_icon.add_css_class("qs-ic-muted");
+    let search_icon = glyph_img("sm-search", 18, true);
+    glyph_refresh.push((search_icon.clone(), "sm-search", true));
     search_icon.set_margin_start(16);
     search_icon.set_margin_end(10);
     let pill = GtkBox::new(Orientation::Horizontal, 0);
@@ -1002,41 +1038,37 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     // Quick Access rows, two to a line: the XDG user dirs.
     {
         let places: Vec<(&str, &str, PathBuf)> = vec![
-            ("user-home-symbolic", "Home", glib::home_dir()),
+            ("qa-home", "Home", glib::home_dir()),
             (
-                "folder-documents-symbolic",
+                "qa-documents",
                 "Documents",
                 special_dir(glib::UserDirectory::Documents, "Documents"),
             ),
             (
-                "folder-download-symbolic",
+                "qa-downloads",
                 "Downloads",
                 special_dir(glib::UserDirectory::Downloads, "Downloads"),
             ),
             (
-                "folder-pictures-symbolic",
+                "qa-pictures",
                 "Pictures",
                 special_dir(glib::UserDirectory::Pictures, "Pictures"),
             ),
             (
-                "folder-music-symbolic",
+                "qa-music",
                 "Music",
                 special_dir(glib::UserDirectory::Music, "Music"),
             ),
             (
-                "folder-videos-symbolic",
+                "qa-videos",
                 "Videos",
                 special_dir(glib::UserDirectory::Videos, "Videos"),
             ),
         ];
         for (i, (icon, label, path)) in places.iter().enumerate() {
-            qa_grid.attach(
-                &qa_row(&ui, icon, label, path.clone()),
-                (i % 2) as i32,
-                (i / 2) as i32,
-                1,
-                1,
-            );
+            let (row_btn, row_img) = qa_row(&ui, icon, label, path.clone());
+            glyph_refresh.push((row_img, *icon, false));
+            qa_grid.attach(&row_btn, (i % 2) as i32, (i / 2) as i32, 1, 1);
         }
     }
 
@@ -1139,9 +1171,20 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
 
     let refresh_ui = ui.clone();
     let logo_refresh = logo.clone();
+    let glyph_refresh = Rc::new(glyph_refresh);
     let refresh = Rc::new(move || {
         if let Some(tex) = crate::assets::start_icon_texture() {
             logo_refresh.set_paintable(Some(&tex));
+        }
+        for (img, name, muted) in glyph_refresh.iter() {
+            let tex = if *muted {
+                crate::assets::asset_texture_tinted(name, muted_tint())
+            } else {
+                crate::assets::asset_texture(name)
+            };
+            if let Some(tex) = tex {
+                img.set_paintable(Some(&tex));
+            }
         }
         refresh_ui.search.set_text("");
         set_page(&refresh_ui, SmPage::Search);

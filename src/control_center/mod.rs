@@ -111,7 +111,7 @@ fn notify_persistent(now: [bool; 4]) {
 // Bundled glyphs (the Quickshell project's svgrepo assets), tinted
 // ---------------------------------------------------------------------
 
-fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
+pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
     let bytes: &[u8] = match name {
         "settings" => include_bytes!("../../assets/settings-1-svgrepo-com.svg"),
         "power" => include_bytes!("../../assets/power-material-svgrepo-com.svg"),
@@ -293,7 +293,7 @@ struct Sys {
     pp_ok: bool,
     dnd: bool,
     uptime: u64,
-    caffeine: Option<Child>,
+    caffeine: bool,
     record: Option<Child>,
     record_file: String,
     record_started: Option<Instant>,
@@ -303,7 +303,7 @@ struct Sys {
 /// Spawn a long-lived helper whose lifetime is bound to the shell:
 /// the child gets PR_SET_PDEATHSIG so it dies with us (the QML
 /// shell's Process semantics — a shell restart or crash must not
-/// leave a caffeine lock or a recorder running behind).
+/// leave a recorder running behind).
 fn spawn_child(program: &str, args: &[&str]) -> Option<Child> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(program);
@@ -320,6 +320,17 @@ fn spawn_child(program: &str, args: &[&str]) -> Option<Child> {
         });
     }
     cmd.spawn().ok()
+}
+
+/// Runs one Power page action. The Lock entry carries the
+/// sentinel program "jml-lock": it starts this shell's own lock
+/// process instead of an external program.
+fn run_power_action(cmd: &[&str]) {
+    if cmd.first() == Some(&"jml-lock") {
+        crate::lock::spawn_lock();
+    } else if !cmd.is_empty() {
+        spawn_detached(cmd[0], &cmd[1..]);
+    }
 }
 
 fn spawn_detached(program: &str, args: &[&str]) {
@@ -626,6 +637,22 @@ fn save_dnd(on: bool) {
     // (the start menu's launch counts live there too).
     let mut value = read_json(&path).unwrap_or(serde_json::json!({}));
     value["dnd"] = serde_json::json!(on);
+    let _ = std::fs::write(path, value.to_string());
+}
+
+fn load_caffeine() -> bool {
+    read_json(&dnd_path())
+        .and_then(|v| v["idle_caffeine"].as_bool())
+        .unwrap_or(false)
+}
+
+fn save_caffeine(on: bool) {
+    let path = dnd_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut value = read_json(&path).unwrap_or(serde_json::json!({}));
+    value["idle_caffeine"] = serde_json::json!(on);
     let _ = std::fs::write(path, value.to_string());
 }
 
@@ -1613,7 +1640,7 @@ fn refresh_widgets(ui: &Ui) {
 
     // Quick tiles.
     let recording = sys.record.is_some();
-    set_tile(ui, "caffeine", sys.caffeine.is_some(), "coffee");
+    set_tile(ui, "caffeine", sys.caffeine, "coffee");
     set_tile(ui, "mirror", sys.mirror, "display-mode");
     if let Some(tile) = ui.tiles.get("mirror") {
         tile.btn.set_opacity(if sys.can_mirror { 1.0 } else { 0.4 });
@@ -1650,7 +1677,7 @@ fn refresh_widgets(ui: &Ui) {
     {
         let now = {
             let s = ui.sys.borrow();
-            (s.caffeine.is_some(), s.mirror, s.night, s.dnd)
+            (s.caffeine, s.mirror, s.night, s.dnd)
         };
         let changed = PERSISTENT_SENT.with(|c| {
             let was = c.get();
@@ -1748,25 +1775,8 @@ fn toggle_dark(ui: &Rc<Ui>) {
 fn toggle_caffeine(ui: &Rc<Ui>) {
     {
         let mut sys = ui.sys.borrow_mut();
-        if let Some(mut child) = sys.caffeine.take() {
-            let _ = child.kill();
-            std::thread::spawn(move || {
-                let mut child = child;
-                let _ = child.wait();
-            });
-        } else {
-            sys.caffeine = spawn_child(
-                "systemd-inhibit",
-                &[
-                    "--what=idle:sleep",
-                    "--who=JML Shell",
-                    "--why=Caffeine active",
-                    "--mode=block",
-                    "sleep",
-                    "infinity",
-                ],
-            );
-        }
+        sys.caffeine = !sys.caffeine;
+        save_caffeine(sys.caffeine);
     }
     refresh_widgets(ui);
 }
@@ -2065,7 +2075,7 @@ fn stop_bt_scan(ui: &Rc<Ui>) {
 // ---------------------------------------------------------------------
 
 const POWER_ACTIONS: [(&str, &str, &[&str]); 6] = [
-    ("Lock", "lock", &["hyprlock"]),
+    ("Lock", "lock", &["jml-lock"]),
     ("Hibernate", "moon-sleep", &["systemctl", "hibernate"]),
     ("Logout", "logout", &["hyprctl", "dispatch", "exit"]),
     ("Shutdown", "power", &["systemctl", "poweroff"]),
@@ -2167,6 +2177,54 @@ fn notif_remove(store: &NotifStore, id: u32) -> bool {
     list.len() != before
 }
 
+// ---------- Notification sounds ----------
+
+/// Where a bundled notification sound is extracted so pw-play
+/// can open it: the player takes a file path, so the embedded
+/// bytes are written out once (and again if their size changes).
+fn notif_sound_file(asset: &str) -> Option<std::path::PathBuf> {
+    let bytes = crate::assets::asset_bytes(asset)?;
+    let dir = std::path::PathBuf::from(format!("{}/.cache/jml-shell/sounds", home()));
+    let file = dir.join(format!("{asset}.wav"));
+    let fresh = std::fs::metadata(&file)
+        .map(|m| m.len() == bytes.len() as u64)
+        .unwrap_or(false);
+    if !fresh {
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(&file, bytes).ok()?;
+    }
+    Some(file)
+}
+
+/// Play the sound for an incoming notification. Focus (DND)
+/// mode silences sounds along with banners, an app's own
+/// suppress-sound hint is honoured, and an app-supplied sound
+/// file wins over the bundled pair. Low urgency stays silent;
+/// critical takes the brighter bundled sound, normal the
+/// softer one.
+fn play_notif_sound(hints: &std::collections::HashMap<String, glib::Variant>) {
+    if load_dnd() {
+        return;
+    }
+    if hints.get("suppress-sound").and_then(|v| v.get::<bool>()) == Some(true) {
+        return;
+    }
+    if let Some(path) = hints.get("sound-file").and_then(|v| v.get::<String>()) {
+        if std::path::Path::new(&path).exists() {
+            spawn_detached("pw-play", &[&path]);
+        }
+        return;
+    }
+    let urgency = hints.get("urgency").and_then(|v| v.get::<u8>()).unwrap_or(1);
+    if urgency == 0 {
+        return;
+    }
+    let asset = if urgency >= 2 { "notif-critical" } else { "notif" };
+    if let Some(file) = notif_sound_file(asset) {
+        spawn_detached("pw-play", &[&file.to_string_lossy()]);
+    }
+}
+
 // ---------- Notification banners ----------
 
 /// The transient banner stack: cards in a small layer window
@@ -2241,6 +2299,7 @@ impl Banners {
         );
         let card = GtkBox::new(Orientation::Horizontal, 0);
         card.add_css_class("qs-notif");
+        card.add_css_class("qs-banner");
         let disc = gtk4::CenterBox::new();
         disc.add_css_class("qs-circle");
         disc.set_size_request(40, 40);
@@ -2283,12 +2342,14 @@ impl Banners {
         app_label.add_css_class("qs-csub");
         app_label.set_halign(gtk4::Align::Start);
         app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        app_label.set_max_width_chars(38);
         middle.append(&app_label);
         let summary = Label::new(Some(&n.summary));
         summary.add_css_class("qs-ctitle");
         summary.set_halign(gtk4::Align::Start);
         summary.set_wrap(true);
         summary.set_lines(2);
+        summary.set_max_width_chars(38);
         summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         middle.append(&summary);
         if !n.body.is_empty() {
@@ -2297,6 +2358,7 @@ impl Banners {
             body.set_halign(gtk4::Align::Start);
             body.set_wrap(true);
             body.set_lines(2);
+            body.set_max_width_chars(38);
             body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             middle.append(&body);
         }
@@ -2547,6 +2609,7 @@ fn start_notification_server(
                         }
                     }
                     changed();
+                    play_notif_sound(&hints);
                     on_notify(
                         id,
                         if expire_timeout > 0 {
@@ -3215,6 +3278,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
 
     let mut sys = Sys {
         dnd: load_dnd(),
+        caffeine: load_caffeine(),
         ..Default::default()
     };
     refresh_basics(&mut sys);
@@ -3474,10 +3538,8 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
         lp.connect_pressed(move |_, _, _| {
             anim.hide();
-            if !cmd.is_empty() {
-                let args: Vec<&str> = cmd[1..].iter().map(|s| s.as_str()).collect();
-                spawn_detached(&cmd[0], &args);
-            }
+            let full: Vec<&str> = cmd.iter().map(|s| s.as_str()).collect();
+            run_power_action(&full);
         });
         btn.add_controller(lp);
         let gc = gtk4::GestureClick::new();
@@ -3566,10 +3628,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 return glib::Propagation::Proceed;
             };
             ui2.anim.hide();
-            if !cmd.is_empty() {
-                let args: Vec<&str> = cmd[1..].to_vec();
-                spawn_detached(cmd[0], &args);
-            }
+            run_power_action(cmd);
             glib::Propagation::Stop
         });
         ui.window.add_controller(keys);

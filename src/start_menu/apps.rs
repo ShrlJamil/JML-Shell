@@ -230,8 +230,7 @@ fn tile(entry: &Rc<AppEntry>, on_launch: &Rc<dyn Fn(Rc<AppEntry>)>) -> Button {
     btn.set_focusable(false);
     btn.set_tooltip_text(Some(&entry.name));
     let vbox = GtkBox::new(Orientation::Vertical, 6);
-    let img = Image::from_gicon(&entry.icon);
-    img.set_pixel_size(36);
+    let img = crate::assets::app_icon_image(&entry.icon, 36);
     vbox.append(&img);
     let label = Label::new(Some(&entry.name));
     label.add_css_class("sm-apptile-label");

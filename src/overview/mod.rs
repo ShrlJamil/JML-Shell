@@ -196,9 +196,7 @@ fn app_icon(class: &str, size: i32) -> Image {
     for name in [class, &class.to_lowercase()] {
         if !name.is_empty() && theme.has_icon(name) {
             let icon = gtk4::gio::ThemedIcon::new(name);
-            let img = Image::from_gicon(&icon);
-            img.set_pixel_size(size);
-            return img;
+            return crate::assets::app_icon_image(&icon, size);
         }
     }
     let img = Image::from_icon_name("application-x-executable");

@@ -52,7 +52,7 @@ use view::WallpaperView;
 
 // ---------- state ----------
 
-fn saved_path() -> Option<PathBuf> {
+pub(crate) fn saved_path() -> Option<PathBuf> {
     let text = std::fs::read_to_string(crate::state_json_path()).ok()?;
     let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let raw = value.get("wallpaper")?.as_str()?;

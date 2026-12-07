@@ -541,9 +541,26 @@ fn build_clock(card: &GtkBox) -> Rc<ClockUi> {
     ui
 }
 
+/// The popover's clock line in the form the Clock
+/// & Date page chose: 24-hour, or 12-hour with the
+/// AM/PM marker.
+fn popover_time(now: &glib::DateTime) -> String {
+    if super::status::clock_prefs().h24 {
+        now.format("%H:%M").expect("format clock").to_string()
+    } else {
+        let h = now.format("%I").expect("format hour");
+        format!(
+            "{}:{} {}",
+            h.trim_start_matches('0'),
+            now.format("%M").expect("format minute"),
+            now.format("%p").expect("format ampm")
+        )
+    }
+}
+
 fn refresh_clock(ui: &ClockUi) {
     let now = glib::DateTime::now_local().expect("local time");
-    ui.time.set_text(&now.format("%H:%M").expect("format clock"));
+    ui.time.set_text(&popover_time(&now));
     // glib counts Monday as 1 through Sunday as 7.
     let weekday = WEEKDAYS_FULL[(now.day_of_week() - 1) as usize];
     let month = MONTHS_FULL[(now.month() - 1) as usize];
@@ -573,7 +590,13 @@ fn fill_calendar(ui: &ClockUi) {
     let (year, month) = ui.shown.get();
     ui.title
         .set_text(&format!("{} {year}", MONTHS_FULL[(month - 1) as usize]));
-    for (col, name) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+    let sunday_first = super::status::clock_prefs().week_sunday;
+    let headers: [&str; 7] = if sunday_first {
+        ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    } else {
+        ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    };
+    for (col, name) in headers.iter().enumerate() {
         let label = Label::new(Some(name));
         label.add_css_class("pop-dow");
         label.set_size_request(30, 20);
@@ -583,8 +606,14 @@ fn fill_calendar(ui: &ClockUi) {
     let Ok(first) = glib::DateTime::new(&tz, year, month, 1, 0, 0, 0.0) else {
         return;
     };
-    // Monday-first columns: Monday is day 1 for glib.
-    let offset = (first.day_of_week() - 1) as i32;
+    // Monday-first columns: Monday is day 1 for
+    // glib; a Sunday-first week wraps Sunday (7)
+    // back to column 0.
+    let offset = if sunday_first {
+        (first.day_of_week() % 7) as i32
+    } else {
+        (first.day_of_week() - 1) as i32
+    };
     let days_in_month = first
         .add_months(1)
         .and_then(|d| d.add_days(-1))
@@ -645,8 +674,7 @@ pub fn toggle_clock(app: &Application) {
             ui.day_seen.set(today);
             reset_clock(&ui);
         } else {
-            ui.time
-                .set_text(&now.format("%H:%M").expect("format clock"));
+            ui.time.set_text(&popover_time(&now));
         }
         glib::ControlFlow::Continue
     });

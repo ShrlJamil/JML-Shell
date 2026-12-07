@@ -28,6 +28,11 @@ mod about;
 mod appearance;
 mod bar;
 mod display;
+mod lock;
+mod icons;
+mod sound;
+mod clock;
+mod quick;
 mod contain_picture;
 
 const SETTINGS_APP_ID: &str = "dev.sahruljamil.JMLShell.Settings";
@@ -58,15 +63,15 @@ struct Page {
 }
 
 const PAGES: &[Page] = &[
-    Page { id: "quick-settings", icon: "preferences-system", title: "Quick Settings" },
-    Page { id: "appearance", icon: "preferences-desktop-theme", title: "Appearance" },
-    Page { id: "display", icon: "video-display", title: "Display" },
-    Page { id: "bar", icon: "preferences-system-windows", title: "Bar" },
-    Page { id: "media", icon: "multimedia-volume-control", title: "Media" },
-    Page { id: "icons", icon: "preferences-desktop-icons", title: "Icons" },
-    Page { id: "clock-date", icon: "preferences-system-time", title: "Clock & Date" },
-    Page { id: "lock-screen", icon: "system-lock-screen", title: "Lock Screen" },
-    Page { id: "about", icon: "help-about", title: "About" },
+    Page { id: "quick-settings", icon: "set-quick", title: "Quick Settings" },
+    Page { id: "appearance", icon: "set-appearance", title: "Appearance" },
+    Page { id: "display", icon: "display-mode", title: "Display" },
+    Page { id: "bar", icon: "set-bar", title: "Bar" },
+    Page { id: "sound", icon: "set-media", title: "Sound" },
+    Page { id: "icons", icon: "set-icons", title: "Icons" },
+    Page { id: "clock-date", icon: "set-clock", title: "Clock & Date" },
+    Page { id: "lock-screen", icon: "set-lock", title: "Lock Screen" },
+    Page { id: "about", icon: "sm-about", title: "About" },
 ];
 
 /// Open the Settings window at a given page, or raise the
@@ -159,6 +164,35 @@ fn scrolled(child: &impl IsA<gtk4::Widget>) -> ScrolledWindow {
     sw
 }
 
+/// The theme's muted text colour as a glyph tint, matching
+/// the colour the CSS used to give the muted theme icons.
+fn muted_tint() -> (f32, f32, f32) {
+    let m = crate::theme::load_theme().text_muted;
+    (m.0 as f32, m.1 as f32, m.2 as f32)
+}
+
+/// One settings glyph: the bundled asset of that name when
+/// one exists, baked in the seat's colour (the plain icon
+/// colour, or muted where the CSS muted the theme icon),
+/// and the icon theme's glyph otherwise, so seats without a
+/// bundled glyph keep their theme icon. The CSS class stays
+/// on either way; it colours the fallback and is inert on a
+/// baked paintable.
+fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
+    let img = Image::new();
+    img.set_pixel_size(size);
+    let tex = if muted {
+        crate::assets::asset_texture_tinted(asset, muted_tint())
+    } else {
+        crate::assets::asset_texture(asset)
+    };
+    match tex {
+        Some(tex) => img.set_paintable(Some(&tex)),
+        None => img.set_icon_name(Some(fallback)),
+    }
+    img
+}
+
 fn nav_row(page: &Page) -> Button {
     let btn = Button::new();
     btn.add_css_class("set-nav");
@@ -166,8 +200,7 @@ fn nav_row(page: &Page) -> Button {
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.set_margin_start(12);
     row.set_margin_end(12);
-    let img = Image::from_icon_name(page.icon);
-    img.set_pixel_size(18);
+    let img = glyph_icon(page.icon, page.icon, 18, false);
     img.add_css_class("set-nav-icon");
     row.append(&img);
     let label = Label::new(Some(page.title));
@@ -182,8 +215,7 @@ fn placeholder(page: &Page) -> GtkBox {
     let b = GtkBox::new(Orientation::Vertical, 8);
     b.set_halign(gtk4::Align::Center);
     b.set_valign(gtk4::Align::Center);
-    let img = Image::from_icon_name(page.icon);
-    img.set_pixel_size(44);
+    let img = glyph_icon(page.icon, page.icon, 44, true);
     img.add_css_class("set-empty-icon");
     b.append(&img);
     let name = Label::new(Some(page.title));
@@ -302,6 +334,11 @@ fn build_window(app: &Application) -> Window {
             "bar" => stack.add_named(&scrolled(&bar::build()), Some(page.id)),
             "display" => stack.add_named(&scrolled(&display::build()), Some(page.id)),
             "about" => stack.add_named(&scrolled(&about::build()), Some(page.id)),
+            "lock-screen" => stack.add_named(&scrolled(&lock::build()), Some(page.id)),
+            "icons" => stack.add_named(&scrolled(&icons::build()), Some(page.id)),
+            "sound" => stack.add_named(&scrolled(&sound::build()), Some(page.id)),
+            "clock-date" => stack.add_named(&scrolled(&clock::build()), Some(page.id)),
+            "quick-settings" => stack.add_named(&scrolled(&quick::build()), Some(page.id)),
             _ => stack.add_named(&placeholder(page), Some(page.id)),
         };
         let btn = nav_row(page);

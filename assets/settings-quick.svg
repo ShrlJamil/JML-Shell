@@ -1,0 +1,6 @@
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path fill="#000000" fill-rule="evenodd" d="M7 3.5 H17 a4 4 0 0 1 4 4 V16.5 a4 4 0 0 1 -4 4 H7 a4 4 0 0 1 -4 -4 V7.5 a4 4 0 0 1 4 -4 Z M6.8 7 h10.4 a0.8 0.8 0 0 1 0 1.6 H6.8 a0.8 0.8 0 0 1 0 -1.6 Z M6.8 11.2 h10.4 a0.8 0.8 0 0 1 0 1.6 H6.8 a0.8 0.8 0 0 1 0 -1.6 Z M6.8 15.4 h10.4 a0.8 0.8 0 0 1 0 1.6 H6.8 a0.8 0.8 0 0 1 0 -1.6 Z"/>
+<circle cx="14.5" cy="7.8" r="1.55" fill="#000000"/>
+<circle cx="9.5" cy="12" r="1.55" fill="#000000"/>
+<circle cx="13.5" cy="16.2" r="1.55" fill="#000000"/>
+</svg>

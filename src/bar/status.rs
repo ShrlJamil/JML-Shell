@@ -620,16 +620,191 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
     }
 }
 
-pub(crate) fn update_clock(hour: &Label, min: &Label) {
+/// The Clock & Date settings, read from state on
+/// every use, so a flip on the settings page lands
+/// on the bar and the calendar popover within a
+/// second, with no restart and no refresh plumbing.
+pub(crate) struct ClockPrefs {
+    pub h24: bool,
+    pub seconds: bool,
+    pub show_date: bool,
+    pub week_sunday: bool,
+}
+
+pub(crate) fn clock_prefs() -> ClockPrefs {
+    let root = std::fs::read_to_string(state_json_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let get = |key: &str, default: bool| {
+        root.as_ref()
+            .and_then(|v| v.get(key).and_then(|x| x.as_bool()))
+            .unwrap_or(default)
+    };
+    ClockPrefs {
+        h24: get("clock_24h", true),
+        seconds: get("clock_seconds", false),
+        show_date: get("clock_show_date", false),
+        week_sunday: root
+            .as_ref()
+            .and_then(|v| v.get("clock_week_start").and_then(|x| x.as_str()))
+            == Some("sunday"),
+    }
+}
+
+pub(crate) fn update_clock(hour: &Label, min: &Label, sec: &Label, date: &Label) {
     let now = glib::DateTime::now_local().expect("local time");
-    hour.set_text(&now.format("%H").expect("format hour"));
+    let prefs = clock_prefs();
+    let vertical = crate::barcfg::get().vertical();
+    if prefs.h24 {
+        hour.set_text(&now.format("%H").expect("format hour"));
+    } else {
+        let h = now.format("%I").expect("format hour");
+        hour.set_text(h.trim_start_matches('0'));
+    }
     // The colon rides on the minute label so the
     // pair reads as one time horizontally; stacked
     // on a vertical bar it stays off, where a colon
-    // would just dangle under the hour.
-    if crate::barcfg::get().vertical() {
-        min.set_text(&now.format("%M").expect("format minute"));
+    // would just dangle under the hour. In 12-hour
+    // mode the AM/PM marker rides the last visible
+    // segment, so seconds shown reads 5:32:54 PM,
+    // never 5:32 PM:54.
+    let show_sec = prefs.seconds && !vertical;
+    let ampm = if prefs.h24 {
+        String::new()
     } else {
+        format!(" {}", now.format("%p").expect("format ampm"))
+    };
+    if vertical {
+        min.set_text(&now.format("%M").expect("format minute"));
+    } else if show_sec {
         min.set_text(&now.format(":%M").expect("format minute"));
+    } else {
+        min.set_text(&format!(
+            ":{}{}",
+            now.format("%M").expect("format minute"),
+            ampm
+        ));
     }
+    sec.set_visible(show_sec);
+    if show_sec {
+        sec.set_text(&format!(
+            ":{}{}",
+            now.format("%S").expect("format second"),
+            ampm
+        ));
+    }
+    let show_date = prefs.show_date && !vertical;
+    date.set_visible(show_date);
+    if show_date {
+        date.set_text(&now.format("%a %-d %b").expect("format date"));
+    }
+}
+
+// ---------- Low battery alerts ----------
+
+/// Percentage lines for the low battery alerts: a critical
+/// notification at the first line and a modal dialog at the
+/// second. Each fires once per drop below its line and re-arms
+/// after the battery charges or climbs back above the line
+/// plus a few points of hysteresis, so hovering near a line
+/// cannot retrigger the alert on every poll. A shell started
+/// below a line alerts right away instead of waiting for a
+/// crossing that already happened.
+const LOW_BATT_NOTIFY: i32 = 20;
+const LOW_BATT_MODAL: i32 = 10;
+
+fn low_battery_modal(app: &gtk4::Application, percent: i32) {
+    let window = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title("Baterai")
+        .resizable(false)
+        .build();
+    window.add_css_class("batt-window");
+    let card = GtkBox::new(Orientation::Vertical, 0);
+    card.add_css_class("batt-card");
+    if let Some(tex) = crate::assets::asset_texture("battery-1") {
+        let disc = gtk4::CenterBox::new();
+        disc.add_css_class("batt-disc");
+        disc.set_size_request(64, 64);
+        disc.set_halign(gtk4::Align::Center);
+        let img = Image::from_paintable(Some(&tex));
+        img.set_pixel_size(32);
+        disc.set_center_widget(Some(&img));
+        card.append(&disc);
+    }
+    let title = Label::new(Some("Baterai hampir habis"));
+    title.add_css_class("batt-title");
+    title.set_halign(gtk4::Align::Center);
+    title.set_margin_top(16);
+    card.append(&title);
+    let text = Label::new(Some(&format!(
+        "Baterai tinggal {percent} persen dan laptop bisa mati sebentar lagi. Sambungkan pengisi daya sekarang."
+    )));
+    text.add_css_class("batt-body");
+    text.set_wrap(true);
+    text.set_max_width_chars(40);
+    text.set_justify(gtk4::Justification::Center);
+    text.set_halign(gtk4::Align::Center);
+    text.set_margin_top(8);
+    card.append(&text);
+    let close = Button::with_label("Tutup");
+    close.add_css_class("batt-btn");
+    close.set_halign(gtk4::Align::Center);
+    close.set_margin_top(22);
+    let win2 = window.clone();
+    close.connect_clicked(move |_| win2.destroy());
+    card.append(&close);
+    window.set_child(Some(&card));
+    window.present();
+}
+
+/// Watch the battery for the two alert lines, once now and
+/// then on the battery widget's own 30 second cadence.
+pub(crate) fn start_battery_alerts(app: &gtk4::Application) {
+    let app = app.clone();
+    let fired = Rc::new(RefCell::new((false, false)));
+    let check: Rc<dyn Fn()> = {
+        let fired = fired.clone();
+        Rc::new(move || {
+            let Some((percent, status)) = read_battery() else {
+                return;
+            };
+            let discharging = status == "Discharging";
+            let (mut fired_notify, mut fired_modal) = *fired.borrow();
+            if !discharging || percent > LOW_BATT_NOTIFY + 5 {
+                fired_notify = false;
+            }
+            if !discharging || percent > LOW_BATT_MODAL + 5 {
+                fired_modal = false;
+            }
+            if discharging {
+                if percent <= LOW_BATT_MODAL && !fired_modal {
+                    fired_modal = true;
+                    fired_notify = true;
+                    low_battery_modal(&app, percent);
+                } else if percent <= LOW_BATT_NOTIFY && !fired_notify {
+                    fired_notify = true;
+                    crate::cmd_spawn(
+                        "notify-send",
+                        &[
+                            "-u",
+                            "critical",
+                            "-a",
+                            "JML Shell",
+                            "Baterai lemah",
+                            &format!(
+                                "Baterai tinggal {percent} persen. Sebaiknya sambungkan pengisi daya."
+                            ),
+                        ],
+                    );
+                }
+            }
+            *fired.borrow_mut() = (fired_notify, fired_modal);
+        })
+    };
+    check();
+    glib::timeout_add_seconds_local(30, move || {
+        check();
+        glib::ControlFlow::Continue
+    });
 }

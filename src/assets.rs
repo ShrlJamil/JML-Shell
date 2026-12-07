@@ -41,8 +41,9 @@ pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
-/// An app icon's texture in its own colours, exactly as the
-/// icon theme ships it. (The colours were faded toward grey
+/// An app icon's texture: the icon theme's own colours,
+/// or blended toward the theme's accent when the Icons
+/// page's tint is on. (The colours were faded toward grey
 /// for a while; the user asked for the icons as they are.)
 pub(crate) fn icon_texture(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<gdk::Texture> {
     let paintable = theme.lookup_by_gicon(
@@ -54,7 +55,80 @@ pub(crate) fn icon_texture(theme: &gtk4::IconTheme, icon: &gio::Icon) -> Option<
     );
     let path = paintable.file()?.path()?;
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 64, 64, true).ok()?;
+    let pixbuf = if app_icon_tint() {
+        tint_pixbuf(&pixbuf)
+    } else {
+        pixbuf
+    };
     Some(gdk::Texture::for_pixbuf(&pixbuf))
+}
+
+/// Whether the Icons page's accent tint for app
+/// icons is on, read from the shell's state file.
+pub(crate) fn app_icon_tint() -> bool {
+    let path = glib::home_dir().join(".config/jml-shell/state.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["icons_tint_accent"].as_bool())
+        .unwrap_or(false)
+}
+
+/// Blend a pixbuf toward the theme's accent seed,
+/// alpha untouched: every app icon keeps its shape
+/// and picks up the accent's hue.
+fn tint_pixbuf(pixbuf: &gtk4::gdk_pixbuf::Pixbuf) -> gtk4::gdk_pixbuf::Pixbuf {
+    let seed = crate::theme::load_theme().seed;
+    let accent = [seed.0 as u32, seed.1 as u32, seed.2 as u32];
+    let w = pixbuf.width();
+    let h = pixbuf.height();
+    let n = pixbuf.n_channels() as usize;
+    let stride = pixbuf.rowstride() as usize;
+    let src = unsafe { pixbuf.pixels() };
+    let mut out = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let o = y * stride + x * n;
+            for (c, slot) in out[o..o + n].iter_mut().enumerate() {
+                *slot = if c < 3 {
+                    ((src[o + c] as u32 * 62 + accent[c] * 38) / 100) as u8
+                } else {
+                    src[o + c]
+                };
+            }
+        }
+    }
+    gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(out),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        pixbuf.has_alpha(),
+        8,
+        w,
+        h,
+        stride as i32,
+    )
+}
+
+/// An app icon as a widget at a display size: the
+/// theme's live gicon rendering normally, the tinted
+/// bake when the tint is on, so the bar, the start
+/// menu and the overview agree.
+pub(crate) fn app_icon_image(
+    icon: &impl glib::object::IsA<gio::Icon>,
+    size: i32,
+) -> gtk4::Image {
+    use glib::object::Cast as _;
+    let icon: &gio::Icon = icon.upcast_ref();
+    if app_icon_tint() {
+        if let Some(tex) = icon_texture(&crate::icon_theme(), icon) {
+            let img = gtk4::Image::from_paintable(Some(&tex));
+            img.set_pixel_size(size);
+            return img;
+        }
+    }
+    let img = gtk4::Image::from_gicon(icon);
+    img.set_pixel_size(size);
+    img
 }
 
 /// One tinted glyph texture from the bundled Quickshell assets.
@@ -185,6 +259,8 @@ pub(crate) fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
 
 pub(crate) fn asset_bytes(name: &str) -> Option<&'static [u8]> {
     let bytes: &[u8] = match name {
+        "notif" => include_bytes!("../assets/notification.wav"),
+        "notif-critical" => include_bytes!("../assets/notification-critical.wav"),
         "bluetooth-off" => include_bytes!("../assets/bluetooth-off-svgrepo-com.svg"),
         "bluetooth-on" => include_bytes!("../assets/bluetooth-on-svgrepo-com.svg"),
         "bluetooth-signal" => include_bytes!("../assets/bluetooth-signal-svgrepo-com.svg"),
@@ -214,6 +290,27 @@ pub(crate) fn asset_bytes(name: &str) -> Option<&'static [u8]> {
         "display-mode" => include_bytes!("../assets/display-mode.svg"),
         "mic-on" => include_bytes!("../assets/mic-on.svg"),
         "mic-off" => include_bytes!("../assets/mic-off.svg"),
+        "sm-search" => include_bytes!("../assets/search-svgrepo-com.svg"),
+        "sm-files" => include_bytes!("../assets/folder-open-svgrepo-com.svg"),
+        "sm-apps" => include_bytes!("../assets/app-store-add-svgrepo-com.svg"),
+        "sm-clipboard" => include_bytes!("../assets/clipboard-svgrepo-com.svg"),
+        "sm-settings" => include_bytes!("../assets/settings-1-svgrepo-com.svg"),
+        "sm-about" => include_bytes!("../assets/about-filled-svgrepo-com.svg"),
+        "qa-home" => include_bytes!("../assets/home-svgrepo-com.svg"),
+        "qa-documents" => include_bytes!("../assets/documents-svgrepo-com.svg"),
+        "qa-downloads" => include_bytes!("../assets/download-svgrepo-com.svg"),
+        "qa-pictures" => include_bytes!("../assets/camera-alt-1-svgrepo-com.svg"),
+        "qa-music" => include_bytes!("../assets/music-svgrepo-com.svg"),
+        "qa-videos" => include_bytes!("../assets/video-svgrepo-com.svg"),
+        "set-quick" => include_bytes!("../assets/settings-quick.svg"),
+        "set-appearance" => include_bytes!("../assets/settings-appearance.svg"),
+        "set-bar" => include_bytes!("../assets/settings-bar.svg"),
+        "set-icons" => include_bytes!("../assets/settings-icons.svg"),
+        "set-media" => include_bytes!("../assets/settings-media.svg"),
+        "set-clock" => include_bytes!("../assets/settings-clock.svg"),
+        "set-lock" => include_bytes!("../assets/lock-svgrepo-com.svg"),
+        "picker" => include_bytes!("../assets/picker-svgrepo-com.svg"),
+        "weather-night" => include_bytes!("../assets/weather-clear-night.svg"),
         _ => return None,
     };
     Some(bytes)

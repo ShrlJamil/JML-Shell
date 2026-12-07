@@ -129,6 +129,14 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-ptitle {{ font-size: 16px; font-weight: 600; color: {text}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
 .qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
+.qs-banner {{ max-width: 368px; }}
+.batt-window {{ background: transparent; }}
+.batt-card {{ background-color: {surface}; border-radius: 28px; padding: 28px 28px 24px; }}
+.batt-disc {{ background-color: {sunken}; border-radius: 999px; }}
+.batt-title {{ font-size: 17px; font-weight: 700; color: {text}; }}
+.batt-body {{ font-size: 13px; color: {muted}; }}
+.batt-btn {{ background-image: none; background-color: {active}; color: {on_active}; border: none; box-shadow: none; border-radius: 999px; padding: 10px 26px; font-size: 13px; font-weight: 600; }}
+.batt-btn:hover {{ background-color: {active_hover}; }}
 .qs-notif .qs-hsub, .qs-notif .qs-csub {{ min-height: 17px; }}
 .qs-x {{ font-size: 15px; color: {muted}; }}
 .qs-dot {{ background-image: none; background-color: {muted}; opacity: 0.45; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
@@ -264,6 +272,7 @@ popover.menu modelbutton label {{ color: {text}; }}
 .set-nav {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 0; }}
 .set-nav:hover {{ background-color: {hover}; }}
 .set-nav-active, .set-nav-active:hover {{ background-color: {raised}; }}
+.set-pack-on, .set-pack-on:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {active}; }}
 .set-nav-label {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
 .set-nav-icon {{ color: {icon}; }}
 .set-section {{ font-size: 13px; font-weight: 700; color: {text}; }}

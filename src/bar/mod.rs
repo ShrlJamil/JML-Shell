@@ -43,7 +43,7 @@ use crate::hypr::{Client, HyprEvent};
 use left::{build_left_widget, update_left, LeftWidget};
 use status::{
     build_battery_widget, build_caps_chip, build_mic_button, build_status_cluster,
-    update_clock,
+    start_battery_alerts, update_clock,
 };
 use tasks::refresh;
 
@@ -179,6 +179,22 @@ thread_local! {
 /// anchors and margins for the mode, the height, the
 /// widget visibility toggles, and a task rebuild for
 /// the icon size.
+/// Re-render the bar's task icons from the current
+/// icon theme: the Settings Icons page calls this
+/// after switching packs, and the IconTheme changed
+/// signal lands here too, so a theme change made
+/// anywhere re-bakes the bar's cached app icons.
+pub(crate) fn refresh_app_icons() {
+    BAR_UI.with(|slot| {
+        let slot = slot.borrow();
+        let Some(ui) = slot.as_ref() else {
+            return;
+        };
+        ui.state.borrow().icon_textures.borrow_mut().clear();
+        refresh(&ui.state, &ui.tasks);
+    });
+}
+
 pub(crate) fn apply_bar_settings() {
     let cfg = crate::barcfg::get();
     refresh_bar_theme();
@@ -600,13 +616,15 @@ pub(crate) fn build_bar(app: &Application) {
     // registered.
     let tray = tray::build_tray(app, &window);
 
-    // The clock ends the bar, Windows style: one line
-    // at the far right, after the Control Center pill,
-    // with no colon and no date. The hour is bright and
-    // the minutes muted, the tone difference alone
-    // separates them, and both digits run large. The
-    // vertical bar will stack this same pair instead;
-    // the date lives in the calendar popover.
+    // The clock ends the bar, Windows style: one
+    // line at the far right, after the Control
+    // Center pill. The colon rides on the minute
+    // label so the pair reads as one time; the
+    // Clock & Date page can add a date in front and
+    // seconds behind, and switch the pair to the
+    // 12-hour form. The vertical bar stacks the
+    // plain pair instead; the full date lives in
+    // the calendar popover.
     let clock_box = GtkBox::new(Orientation::Horizontal, 0);
     clock_box.set_valign(gtk4::Align::Center);
     let clock_hour = Label::new(None);
@@ -614,9 +632,18 @@ pub(crate) fn build_bar(app: &Application) {
     let clock_min = Label::new(None);
     clock_min.add_css_class("bar-clock-min");
     clock_min.set_margin_start(0);
-    update_clock(&clock_hour, &clock_min);
+    let clock_date = Label::new(None);
+    clock_date.add_css_class("bar-clock-min");
+    clock_date.set_margin_end(8);
+    clock_date.set_visible(false);
+    let clock_sec = Label::new(None);
+    clock_sec.add_css_class("bar-clock-min");
+    clock_sec.set_visible(false);
+    update_clock(&clock_hour, &clock_min, &clock_sec, &clock_date);
+    clock_box.append(&clock_date);
     clock_box.append(&clock_hour);
     clock_box.append(&clock_min);
+    clock_box.append(&clock_sec);
     // The clock rides in a button like the other right-side
     // widgets, so its hover background matches theirs; a
     // click opens the calendar popover.
@@ -629,10 +656,17 @@ pub(crate) fn build_bar(app: &Application) {
     {
         let hour_ref = clock_hour.downgrade();
         let min_ref = clock_min.downgrade();
+        let sec_ref = clock_sec.downgrade();
+        let date_ref = clock_date.downgrade();
         glib::timeout_add_seconds_local(1, move || {
-            match (hour_ref.upgrade(), min_ref.upgrade()) {
-                (Some(h), Some(m)) => {
-                    update_clock(&h, &m);
+            match (
+                hour_ref.upgrade(),
+                min_ref.upgrade(),
+                sec_ref.upgrade(),
+                date_ref.upgrade(),
+            ) {
+                (Some(h), Some(m), Some(s), Some(d)) => {
+                    update_clock(&h, &m, &s, &d);
                     glib::ControlFlow::Continue
                 }
                 _ => glib::ControlFlow::Break,
@@ -667,6 +701,7 @@ pub(crate) fn build_bar(app: &Application) {
     system_zone.append(&caps_chip);
     let (battery_widget, battery_refresh) = build_battery_widget();
     battery_refresh();
+    start_battery_alerts(app);
     {
         let app = app.clone();
         battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));
@@ -1009,6 +1044,9 @@ pub(crate) fn build_bar(app: &Application) {
     // --toggle-start-menu, which lands here.
     let (ipc_tx, ipc_rx) = async_channel::unbounded::<String>();
     ipc::serve(ipc_tx);
+    crate::lock::watch_logind();
+    crate::idle::start();
+    crate::icon_theme().connect_changed(|_| refresh_app_icons());
     let toggle_ipc = toggle_start_menu.clone();
     let wallpaper_ipc = wallpaper_engine.clone();
     let app_ipc = app.clone();
@@ -1031,6 +1069,8 @@ pub(crate) fn build_bar(app: &Application) {
                 });
             } else if let Some(mode) = command.strip_prefix("capture ") {
                 capture::handle(&app_ipc, mode);
+            } else if command == "lock" {
+                crate::lock::spawn_lock();
             } else if command == "power-menu" {
                 cc_power_ipc();
             } else if command == "toggle-overview" {

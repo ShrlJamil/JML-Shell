@@ -84,8 +84,9 @@ fn open_keyboards() -> Vec<std::fs::File> {
     out
 }
 
-/// hyprlock holds the session: a tap there must not
-/// queue a menu toggle for after the unlock.
+/// A lock process holds the session (hyprlock, or this shell's
+/// own --lock process): a tap there must not queue a menu
+/// toggle for after the unlock.
 fn locked() -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
@@ -99,6 +100,13 @@ fn locked() -> bool {
         if let Ok(comm) = std::fs::read_to_string(format!("/proc/{s}/comm")) {
             if comm.trim() == "hyprlock" {
                 return true;
+            }
+            if comm.trim() == "jml-shell" {
+                if let Ok(cmd) = std::fs::read_to_string(format!("/proc/{s}/cmdline")) {
+                    if cmd.split('\0').any(|a| a == "--lock") {
+                        return true;
+                    }
+                }
             }
         }
     }

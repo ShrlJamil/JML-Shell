@@ -231,8 +231,7 @@ fn build_palette(ui: &Rc<Ui>) {
     pick.add_css_class("set-closebtn");
     pick.set_size_request(30, 30);
     pick.set_tooltip_text(Some("Pick a color from the wallpaper"));
-    let pick_img = Image::from_icon_name("color-picker");
-    pick_img.set_pixel_size(15);
+    let pick_img = super::glyph_icon("picker", "color-picker", 15, false);
     pick.set_child(Some(&pick_img));
     {
         let ui = ui.clone();
@@ -827,8 +826,7 @@ pub fn build() -> GtkBox {
     // into a wide pill.
     emblem.set_hexpand(false);
     emblem.set_vexpand(false);
-    let emblem_img = Image::from_icon_name("weather-clear-night");
-    emblem_img.set_pixel_size(16);
+    let emblem_img = super::glyph_icon("weather-night", "weather-clear-night", 16, false);
     emblem_img.add_css_class("set-nav-icon");
     emblem_img.set_halign(gtk4::Align::Center);
     emblem_img.set_valign(gtk4::Align::Center);
@@ -886,8 +884,7 @@ pub fn build() -> GtkBox {
     right.append(&preview_title);
     let path_row = GtkBox::new(Orientation::Horizontal, 6);
     path_row.set_halign(gtk4::Align::Center);
-    let folder_img = Image::from_icon_name("folder");
-    folder_img.set_pixel_size(14);
+    let folder_img = super::glyph_icon("sm-files", "folder", 14, false);
     folder_img.add_css_class("set-nav-icon");
     path_row.append(&folder_img);
     let preview_path = Label::new(Some(""));

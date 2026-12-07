@@ -43,6 +43,7 @@ mod clipboard;
 mod control_center;
 mod hypr;
 mod ipc;
+mod idle;
 mod overview;
 mod panels;
 mod palette;
@@ -53,6 +54,7 @@ mod squircle;
 mod settings;
 mod theme;
 mod tray;
+mod lock;
 mod wallpaper;
 
 use gtk4::gdk;
@@ -119,6 +121,12 @@ fn main() {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+    }
+    // Session lock mode: `jml-shell --lock` runs the built-in
+    // lockscreen as its own short-lived process (see lock::run).
+    // It never forwards to the running shell and never starts GTK.
+    if std::env::args().any(|a| a == "--lock") {
+        lock::run();
     }
     // IPC client mode: `jml-shell --toggle-start-menu` forwards
     // the command to the running shell and exits, so a keybind
