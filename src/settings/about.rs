@@ -6,7 +6,7 @@
 //! stale while it exists.
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Grid, Image, Label, LevelBar, Orientation};
+use gtk4::{Box as GtkBox, Button, Grid, Image, Label, LevelBar, Orientation};
 
 fn read_trimmed(path: &str) -> Option<String> {
     std::fs::read_to_string(path)
@@ -284,8 +284,157 @@ pub fn build() -> GtkBox {
     ));
     list_in.append(&row(
         "Desktop Shell",
-        format!("JML-Shell {}", env!("CARGO_PKG_VERSION")),
+        format!("JML-Shell {}", crate::ota::current_version()),
     ));
+    // The update checker's last finding, read from the same state
+    // the checker writes: the newest published version, and, when
+    // it is newer than this build, the in-app updater's icon
+    // button at the end of the same row.
+    let info = crate::ota::update_info();
+    if let Some(tag) = &info.latest_tag {
+        let r = GtkBox::new(Orientation::Horizontal, 8);
+        r.set_margin_start(14);
+        r.set_margin_end(14);
+        r.set_margin_top(8);
+        r.set_margin_bottom(8);
+        let lab = Label::new(Some("Latest Version"));
+        lab.add_css_class("set-row-label");
+        lab.set_size_request(190, -1);
+        lab.set_halign(gtk4::Align::Start);
+        lab.set_xalign(0.0);
+        r.append(&lab);
+        let val = Label::new(Some(tag));
+        val.add_css_class("set-row-value");
+        val.set_hexpand(true);
+        val.set_halign(gtk4::Align::End);
+        val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        r.append(&val);
+        list_in.append(&r);
+
+        if info.update_available {
+            use std::cell::RefCell;
+            use std::rc::Rc;
+
+            // The updater's button: an icon and a short label in
+            // the settings' themed button style, riding at the
+            // end of the Latest Version row, so the version value
+            // sits immediately at its left and the button itself
+            // only says Update. The download glyph offers the
+            // update, the reboot glyph and a plain Restart apply
+            // it, and the note under the row speaks only when
+            // there is something to say.
+            let btn = Button::new();
+            btn.add_css_class("set-browse");
+            let btn_box = GtkBox::new(Orientation::Horizontal, 6);
+            let img = Image::new();
+            img.set_pixel_size(16);
+            btn_box.append(&img);
+            let btn_label = Label::new(None);
+            btn_box.append(&btn_label);
+            btn.set_child(Some(&btn_box));
+            r.append(&btn);
+
+            let note_row = GtkBox::new(Orientation::Horizontal, 0);
+            note_row.set_margin_start(14);
+            note_row.set_margin_end(14);
+            note_row.set_margin_bottom(8);
+            let note = Label::new(None);
+            note.add_css_class("set-card-sub");
+            note.set_halign(gtk4::Align::Start);
+            note.set_wrap(true);
+            note_row.append(&note);
+            list_in.append(&note_row);
+
+            let tag = tag.clone();
+            let asset = info.asset_url.clone();
+            let download_tex = crate::assets::asset_texture("download");
+            let reboot_tex = crate::assets::asset_texture("system-reboot");
+            // Paint the button and the note from the shared
+            // update state, once now and then twice a second
+            // while this page exists.
+            let paint: Rc<dyn Fn()> = {
+                let btn = btn.clone();
+                let img = img.clone();
+                let btn_label = btn_label.clone();
+                let note = note.clone();
+                let note_row = note_row.clone();
+                let tag = tag.clone();
+                Rc::new(move || {
+                    let st = crate::ota::update::status();
+                    use crate::ota::update::Phase::*;
+                    let (tex, short, tooltip, sensitive, note_text) = match st.phase {
+                        Idle => (
+                            &download_tex,
+                            "Update".to_string(),
+                            format!("Update to {tag}"),
+                            true,
+                            String::new(),
+                        ),
+                        Downloading => (
+                            &download_tex,
+                            "Downloading...".to_string(),
+                            "Downloading...".to_string(),
+                            false,
+                            "Downloading the update...".to_string(),
+                        ),
+                        Installing => (
+                            &download_tex,
+                            "Installing...".to_string(),
+                            "Installing...".to_string(),
+                            false,
+                            "Installing the update...".to_string(),
+                        ),
+                        ReadyToRestart => (
+                            &reboot_tex,
+                            "Restart".to_string(),
+                            "Restart to apply the update".to_string(),
+                            true,
+                            st.detail.clone(),
+                        ),
+                        Failed => (
+                            &download_tex,
+                            "Retry".to_string(),
+                            "Try the update again".to_string(),
+                            true,
+                            st.detail.clone(),
+                        ),
+                    };
+                    if let Some(t) = tex {
+                        img.set_paintable(Some(t));
+                    }
+                    btn_label.set_text(&short);
+                    btn.set_tooltip_text(Some(&tooltip));
+                    btn.set_sensitive(sensitive);
+                    note.set_text(&note_text);
+                    note_row.set_visible(!note_text.is_empty());
+                })
+            };
+            paint();
+            btn.connect_clicked(move |_| {
+                use crate::ota::update::Phase::*;
+                match crate::ota::update::status().phase {
+                    Idle | Failed => crate::ota::update::begin(asset.clone(), tag.clone()),
+                    ReadyToRestart => crate::ota::update::restart(),
+                    _ => {}
+                }
+            });
+            let source = Rc::new(RefCell::new(Some(gtk4::glib::timeout_add_local(
+                std::time::Duration::from_millis(500),
+                {
+                    let paint = paint.clone();
+                    move || {
+                        paint();
+                        gtk4::glib::ControlFlow::Continue
+                    }
+                },
+            ))));
+            note_row.connect_destroy(move |_| {
+                if let Some(id) = source.borrow_mut().take() {
+                    id.remove();
+                }
+            });
+        }
+    }
     let compositor = crate::hypr::version_string()
         .map(|line| {
             let mut parts = line.split_whitespace();

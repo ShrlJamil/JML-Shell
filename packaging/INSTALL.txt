@@ -1,23 +1,36 @@
 JML Shell, installation notes
 
+The easy way is the installer. Inside this folder, run:
+
+  ./install.sh
+
+It checks the machine and the runtime libraries, installs the
+companion tools hyprpicker and hyprsunset when they are missing,
+copies the binary to ~/.local/bin, and installs the Hyprland
+configuration bundled in the hypr folder of this tarball. An existing
+~/.config/hypr is first backed up to a timestamped folder such as
+~/.config/hypr.bak-20261207-210000, and the installer asks before
+installing any system package. Restart Hyprland afterwards.
+
 Requirements
 
 - Hyprland running on an Arch Linux based system
 - The gtk4 and gtk4-layer-shell runtime libraries
+- hyprpicker and hyprsunset for the Color Picker and Night Light
+  features (the installer offers to add them)
 
-Install
+Manual install, if you prefer it
 
 1. Copy the jml-shell binary somewhere on your PATH, for example
 
      mkdir -p ~/.local/bin
      cp jml-shell ~/.local/bin/
 
-2. Copy JMLSHELL.svg to ~/Pictures/JMLSHELL.svg. The shell reads its start
-   button icon from that path.
+2. Back up your ~/.config/hypr, then copy the bundled hypr folder
+   into its place as ~/.config/hypr.
 
-3. Start the shell from your Hyprland configuration, for example with an
-   exec-once line pointing at the binary, and make sure no other shell or
-   bar is autostarted at the same time.
+3. Restart Hyprland. The configuration autostarts the shell; make
+   sure no other shell or bar is autostarted at the same time.
 
 This is a beta release for Arch Linux and compatible systems. The binary is
 built against the library versions of the Arch Linux container that

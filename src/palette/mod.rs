@@ -241,6 +241,7 @@ fn notify_theme_changed() {
     crate::bar::refresh_bar_theme();
     crate::control_center::refresh_theme();
     crate::settings::reload_theme();
+    crate::colorexport::apply();
 }
 
 /// Regenerate for a wallpaper that was just set, off the

@@ -96,7 +96,43 @@ container and published from the PRODUCTION branch. Day-to-day development
 happens on the DEVELOPMENT branch, which is the default branch of this
 repository.
 
+## Requirements
+
+- Hyprland running on Wayland
+- An Arch Linux based system for the prebuilt release binary, which is built
+  against current Arch library versions
+- The GTK 4 and gtk4-layer-shell runtime libraries
+- No other bar or shell autostarting at the same time
+
+Building from source additionally needs the Rust toolchain and the build
+packages used by the release workflow, among them gtk4, gtk4-layer-shell,
+clang, wayland, and pam.
+
 ## Setup
 
-Installation and setup instructions will be published here together with the
-first beta release.
+1. Download the latest release tarball from the Releases page and extract it.
+2. Run the installer inside the extracted folder.
+
+   ```sh
+   ./install.sh
+   ```
+
+   The installer checks the machine and the runtime libraries, installs
+   the companion tools hyprpicker and hyprsunset when they are missing,
+   copies the binary to `~/.local/bin`, and installs the Hyprland
+   configuration bundled with the shell. An existing `~/.config/hypr` is
+   backed up to a timestamped folder next to it before anything is
+   replaced, and the installer asks before installing any system package.
+3. Restart Hyprland. The bundled configuration autostarts the shell, and
+   no other bar or shell should be started together with it. Once the
+   shell is running, its settings window opens with `jml-shell
+   --settings`.
+
+The bundled configuration is a complete setup in `~/.config/hypr`.
+Personal values live in its `modules/state.lua` (terminal, browser,
+file manager) and `modules/colors.lua`, and every keybind is listed in
+`modules/keybinds.lua`.
+
+To build from source instead, install the build dependencies shown in
+`.github/workflows/release.yml`, then run `cargo build --release --locked`
+and install the resulting binary the same way.

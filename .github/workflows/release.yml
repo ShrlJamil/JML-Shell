@@ -49,6 +49,8 @@ jobs:
           fi
 
       - name: Build the shell
+        env:
+          JML_VERSION: ${{ steps.meta.outputs.version }}
         run: cargo build --release --locked
 
       - name: Package the release tarball
@@ -57,7 +59,8 @@ jobs:
           PKG="jml-shell-$VERSION-x86_64"
           mkdir -p "dist/$PKG"
           cp target/release/jml-shell "dist/$PKG/"
-          cp assets/logo.svg "dist/$PKG/JMLSHELL.svg"
+          cp install.sh "dist/$PKG/"
+          cp -r packaging/hypr "dist/$PKG/hypr"
           cp packaging/INSTALL.txt "dist/$PKG/"
           tar -czf "dist/$PKG.tar.gz" -C dist "$PKG"
           cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256"

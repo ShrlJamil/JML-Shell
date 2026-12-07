@@ -702,6 +702,8 @@ pub(crate) fn build_bar(app: &Application) {
     let (battery_widget, battery_refresh) = build_battery_widget();
     battery_refresh();
     start_battery_alerts(app);
+    crate::ota::start();
+    crate::colorexport::start();
     {
         let app = app.clone();
         battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));

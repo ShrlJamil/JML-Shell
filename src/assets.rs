@@ -310,6 +310,8 @@ pub(crate) fn asset_bytes(name: &str) -> Option<&'static [u8]> {
         "set-clock" => include_bytes!("../assets/settings-clock.svg"),
         "set-lock" => include_bytes!("../assets/lock-svgrepo-com.svg"),
         "picker" => include_bytes!("../assets/picker-svgrepo-com.svg"),
+        "download" => include_bytes!("../assets/download-svgrepo-com.svg"),
+        "system-reboot" => include_bytes!("../assets/system-reboot-svgrepo-com.svg"),
         "weather-night" => include_bytes!("../assets/weather-clear-night.svg"),
         _ => return None,
     };
