@@ -1,43 +1,99 @@
-# JML Shell
+<p align="center">
+  <img src="assets/logo.svg" alt="JML Shell logo" width="120">
+</p>
 
-A product-oriented desktop shell for Hyprland. Not a personal rice or a
-config theme: JML Shell is built like an operating system layer that happens
-to run on top of Hyprland, with sensible defaults meant to work for anyone,
-not just its author.
+<h1 align="center">JML Shell</h1>
 
-## Direction
+<p align="center">A native desktop shell for Hyprland, written in Rust with GTK 4.</p>
 
-- **Layout** follows the proven bottom bar arrangement: a solid bar along the
-  bottom edge with a launcher, window/task area, system tray, clock, a
-  control center for quick settings, and a notifications area.
-- **Product first.** The design language is that of a shipping commercial
-  product: clean, neutral, and consistent. No concept-art styling.
-- **Features over novelty.** The bar layout is deliberately conventional;
-  the differentiation is in features that are more capable and more
-  practical than the usual shell widgets.
-- **Native implementation.** No QML or scripting-framework shell. The shell
-  is a compiled native program; language and toolkit are being decided
-  (Rust or C++, with GTK 4 as the leading UI candidate).
-- **Efficiency is a feature.** CPU and GPU usage are the priority metrics.
-  The shell is event-driven rather than polling-driven wherever possible.
-  Memory usage matters, but a rich feature set may legitimately use memory;
-  idle processes that do little are not acceptable.
+JML Shell is a complete desktop shell that runs as one compiled binary. It
+provides the bar, the start menu, the control center, notifications, the lock
+screen, and a full settings app, and it is built like a product rather than a
+personal configuration. The pieces that a typical setup borrows from separate
+daemons, such as the wallpaper engine, the color palette generator, the idle
+manager, and the lock screen, are implemented inside the shell itself, so the
+whole desktop is one program with one settings surface.
+
+## Features
+
+**Bar**
+
+- Workspace widget with state-aware keycap badges, a task list, and a system tray
+- Media chip with cover art, a scrolling title, and a live audio spectrum,
+  opening into a full player popover
+- Battery, microphone, and caps lock indicators, plus a clock with a calendar popover
+- Four positions (bottom, top, left, right) with Attached, Float, and Island
+  modes, adjustable height, icon size, and transparency
+
+**Start menu**
+
+- Fuzzy search across applications
+- Categorized app grid, one-level file browsing, and clipboard history
+- Power menu with instant keyboard shortcuts for shutdown, restart, suspend,
+  hibernate, lock, and logout
+
+**Control Center**
+
+- Quick toggles and sliders for the everyday system controls
+- Notification history with do not disturb, synthesized notification sounds,
+  and low battery alerts at 20 and 10 percent
+
+**Workspace overview**
+
+- A snapshot of every workspace with its real windows, with drag and drop of
+  windows between workspaces
+
+**Lock screen and idle**
+
+- A built-in lock screen on the ext-session-lock protocol with PAM
+  authentication, showing the active wallpaper dimmed on every monitor
+- Built-in idle management on ext-idle-notify with dim, lock, and suspend
+  stages, plus a Caffeine mode that holds the system awake
+
+**Wallpaper and theming**
+
+- A built-in wallpaper engine with crossfade transitions
+- A dynamic palette generated from the active wallpaper, with dark and light
+  modes and a per-wallpaper accent color
+
+**Settings**
+
+- Appearance, Display, Bar, Sound, Icons, Clock and Date, Lock Screen, Quick
+  Settings, and About, all as working pages
+- The Display page arranges monitors on a drag and drop canvas and applies
+  every change live, including mirror and extend layouts
+- The Icons page switches the application icon pack in real time, with an
+  optional accent tint
+
+**Capture**
+
+- Built-in screenshot capture for the screen, a window, or a region
+
+## Design principles
+
+- **Product first.** The design language is that of a shipping product, clean,
+  neutral, and consistent. Solid colors, no decorative gradients on surfaces.
+- **Features over novelty.** The layout is deliberately familiar. The
+  differentiation is in features that are more capable and more practical than
+  the usual shell widgets.
+- **Native implementation.** No QML and no scripting framework. One compiled
+  Rust program using GTK 4 and the Wayland layer-shell, session-lock, and
+  idle-notify protocols directly.
+- **Efficiency is a feature.** CPU and GPU usage are the priority metrics, and
+  the shell stays event-driven wherever possible. Memory is watched against a
+  strict budget, and features that idle while doing little are not acceptable.
+- **As few external dependencies as possible.** Small pieces that other setups
+  install as separate tools are absorbed into the shell instead.
 
 ## Status
 
-Direction locked on 2026-11-30. No code yet: the next step is the feature
-list and the technical foundation (language, toolkit, Wayland layer-shell
-approach, IPC with Hyprland).
+JML Shell is in active development. The first public beta, v0.1.0-beta.1, is
+in preparation. Releases are built by GitHub Actions in an Arch Linux
+container and published from the PRODUCTION branch. Day-to-day development
+happens on the DEVELOPMENT branch, which is the default branch of this
+repository.
 
-## Scope (planned)
+## Setup
 
-- Bottom bar (launcher, tasks, tray, clock)
-- Launcher with search
-- Control center (quick toggles and sliders)
-- Notification center
-- System settings
-- Session actions (lock, logout, power)
-
-## License
-
-To be decided.
+Installation and setup instructions will be published here together with the
+first beta release.
