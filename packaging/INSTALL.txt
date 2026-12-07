@@ -1,0 +1,24 @@
+JML Shell, installation notes
+
+Requirements
+
+- Hyprland running on an Arch Linux based system
+- The gtk4 and gtk4-layer-shell runtime libraries
+
+Install
+
+1. Copy the jml-shell binary somewhere on your PATH, for example
+
+     mkdir -p ~/.local/bin
+     cp jml-shell ~/.local/bin/
+
+2. Copy JMLSHELL.svg to ~/Pictures/JMLSHELL.svg. The shell reads its start
+   button icon from that path.
+
+3. Start the shell from your Hyprland configuration, for example with an
+   exec-once line pointing at the binary, and make sure no other shell or
+   bar is autostarted at the same time.
+
+This is a beta release for Arch Linux and compatible systems. The binary is
+built against the library versions of the Arch Linux container that
+produced it, so it is not a universal Linux binary.
