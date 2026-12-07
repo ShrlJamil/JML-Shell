@@ -21,7 +21,7 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm
-          pacman -S --noconfirm base-devel git rust gtk4 gtk4-layer-shell gdk-pixbuf2 pango cairo wayland pam pkgconf
+          pacman -S --noconfirm base-devel git rust clang gtk4 gtk4-layer-shell gdk-pixbuf2 pango cairo wayland pam pkgconf
 
       - name: Check out the source
         uses: actions/checkout@v4
