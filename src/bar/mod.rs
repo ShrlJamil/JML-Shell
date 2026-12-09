@@ -89,8 +89,8 @@ window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; 
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
 .tray-card {{ background-color: {bar_bg}; }}
-.bar-clock-hour {{ color: {text}; font-size: 16px; font-weight: 700; }}
-.bar-clock-min {{ color: {text}; font-size: 16px; font-weight: 700; }}
+.bar-clock-hour {{ color: {icon}; font-size: 16px; font-weight: 700; }}
+.bar-clock-min {{ color: {icon}; font-size: 16px; font-weight: 700; }}
 .ws-name {{ color: {text}; }}
 .batt-pct {{ color: {text}; }}
 .win-title-sm {{ color: {text}; }}
@@ -113,6 +113,7 @@ levelbar.osd-level block.empty {{ background-color: {empty}; }}
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         text = t.text.css(),
+        icon = t.icon.css(),
         hover = rgba(t.text, 0.12),
         pressed = rgba(t.text, 0.18),
         task_hover = rgba(t.text, 0.10),
@@ -151,8 +152,10 @@ struct BarUi {
     left: GtkBox,
     left_full: LeftWidget,
     cc_pill: GtkBox,
+    cc_wifi: Image,
     cc_bluetooth: Image,
     cc_volume: Image,
+    rec_orient: Rc<dyn Fn(bool)>,
     clock_box: GtkBox,
     clock_min: Label,
     mic: Button,
@@ -342,7 +345,47 @@ pub(crate) fn apply_bar_settings() {
         ui.cc_bluetooth.set_margin_top(gap_top);
         ui.cc_volume.set_margin_start(gap_start);
         ui.cc_volume.set_margin_top(gap_top);
+        // The Wi-Fi glyph's gap rides on whichever
+        // margin runs along the bar's axis, driven by
+        // the indicator grow animation (see
+        // drive_indicator in status.rs); the pass only
+        // re-aims it to the resting value for the new
+        // orientation — the full gap while any
+        // indicator shows, none while the box is dark —
+        // and hands the record chip its shape for the
+        // orientation at the same time.
+        let ind_visible = ui
+            .cc_pill
+            .first_child()
+            .map(|c| c.is_visible())
+            .unwrap_or(false);
+        let wifi_gap = if ind_visible { 6 } else { 0 };
+        if vertical {
+            ui.cc_wifi.set_margin_start(0);
+            ui.cc_wifi.set_margin_top(wifi_gap);
+        } else {
+            ui.cc_wifi.set_margin_top(0);
+            ui.cc_wifi.set_margin_start(wifi_gap);
+        }
+        (ui.rec_orient)(vertical);
+        // Cross-axis centring for the vertical stack:
+        // left at Fill, a glyph widget stretches to the
+        // pill's width and its paintable lands off the
+        // column's axis by however much air its canvas
+        // carries. Centred, every glyph widget takes
+        // its natural width on the pill's own centre
+        // line. Horizontal restores Fill, where the
+        // row's axis is the width and nothing changes.
+        let cross = if vertical {
+            gtk4::Align::Center
+        } else {
+            gtk4::Align::Fill
+        };
+        ui.cc_wifi.set_halign(cross);
+        ui.cc_bluetooth.set_halign(cross);
+        ui.cc_volume.set_halign(cross);
         if let Some(ind) = ui.cc_pill.first_child() {
+            ind.set_halign(cross);
             if let Ok(inner) = ind.downcast::<GtkBox>() {
                 inner.set_orientation(orient);
             }
@@ -457,6 +500,7 @@ pub(crate) fn build_bar(app: &Application) {
     window.add_css_class("bar-window");
     window.init_layer_shell();
     pin_to_primary(&window);
+    panels::track_bar(&window);
     window.set_namespace(Some("jml-shell-bar"));
     window.set_layer(Layer::Top);
     window.set_anchor(Edge::Left, true);
@@ -484,7 +528,21 @@ pub(crate) fn build_bar(app: &Application) {
     // highlight as the Control Center pill.
     clipboard::start();
     superkey::start();
-    let start_menu = start_menu::build_start_menu(app, &state);
+    // The start menu's Apps page toggles pins against the
+    // shared state; this callback is how it asks for the
+    // task row to be rebuilt afterwards. The task box is
+    // created further down, so it arrives through a slot.
+    let tasks_slot: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+    let on_pins_changed: Rc<dyn Fn()> = {
+        let cb_state = state.clone();
+        let cb_slot = tasks_slot.clone();
+        Rc::new(move || {
+            if let Some(tasks) = cb_slot.borrow().as_ref() {
+                refresh(&cb_state, tasks);
+            }
+        })
+    };
+    let start_menu = start_menu::build_start_menu(app, &state, on_pins_changed);
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
     menu_button.add_css_class("flat-btn");
@@ -511,6 +569,7 @@ pub(crate) fn build_bar(app: &Application) {
     menu_button.set_tooltip_text(Some("Start menu"));
     let sm_window = start_menu.window.clone();
     panels::register("start-menu", start_menu.hide.clone());
+    panels::track_window("start-menu", &sm_window);
     // One toggle shared by the start button and the IPC handler,
     // so both paths also keep the button's open highlight in sync.
     // The toggle itself lives in the start menu now, where it
@@ -538,6 +597,23 @@ pub(crate) fn build_bar(app: &Application) {
         }
     }
     {
+        // Physical presses, heard by the same device
+        // watcher: a press that lands outside an open
+        // panel's card closes it, even on surfaces that
+        // never take key focus (see panels.rs). The
+        // position is read back from the compositor
+        // here, on the main thread.
+        if let Some(rx) = superkey::presses() {
+            glib::MainContext::default().spawn_local(async move {
+                while rx.recv().await.is_ok() {
+                    if let Some((x, y)) = crate::hypr::cursor_pos() {
+                        panels::press_at(x, y);
+                    }
+                }
+            });
+        }
+    }
+    {
         // The button's open highlight follows the window's real
         // visibility, so Escape and outside clicks (which close
         // the menu from inside menu.rs) stay in sync too.
@@ -556,6 +632,7 @@ pub(crate) fn build_bar(app: &Application) {
     let tasks = GtkBox::new(Orientation::Horizontal, 4);
     tasks.set_halign(gtk4::Align::Center);
     tasks.set_valign(gtk4::Align::Center);
+    *tasks_slot.borrow_mut() = Some(tasks.clone());
 
     // Right: the Control Center pill over the status cluster. It
     // opens the panel above the bar on its Control Center page;
@@ -578,14 +655,15 @@ pub(crate) fn build_bar(app: &Application) {
     let cluster_refresh = cluster.refresh.clone();
     let cc_window_notify = cc_window.clone();
     panels::register("control-center", cc.hide.clone());
-    cc_button.connect_clicked(move |_| {
+    panels::track_window("control-center", &cc_window);
+    cc_button.connect_clicked(move |btn| {
         if cc_is_open() && cc_on_notifs() {
             // The panel is open on the notifications page: the
             // pill just switches it back to the Control Center.
             cc_refresh();
             return;
         }
-        cc_toggle();
+        cc_toggle(btn);
     });
     {
         // The pill's open highlight follows the window's real
@@ -676,7 +754,7 @@ pub(crate) fn build_bar(app: &Application) {
 
     {
         let app = app.clone();
-        clock_button.connect_clicked(move |_| popovers::toggle_clock(&app));
+        clock_button.connect_clicked(move |btn| popovers::toggle_clock(&app, btn));
     }
 
     // Spacing 0 (Sahrul's call, every mode and
@@ -706,7 +784,7 @@ pub(crate) fn build_bar(app: &Application) {
     crate::colorexport::start();
     {
         let app = app.clone();
-        battery_widget.connect_clicked(move |_| popovers::toggle_battery(&app));
+        battery_widget.connect_clicked(move |btn| popovers::toggle_battery(&app, btn));
     }
     system_zone.append(&battery_widget);
     {
@@ -803,8 +881,10 @@ pub(crate) fn build_bar(app: &Application) {
             left: left_widget.widget.clone(),
             left_full: left_widget.clone(),
             cc_pill: cluster.widget.clone(),
+            cc_wifi: cluster.wifi.clone(),
             cc_bluetooth: cluster.bluetooth.clone(),
             cc_volume: cluster.volume.clone(),
+            rec_orient: cluster.orient_rec.clone(),
             clock_box: clock_box.clone(),
             clock_min: clock_min.clone(),
             mic: mic_button.clone(),

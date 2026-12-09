@@ -7,6 +7,7 @@
     pub struct RoundedClip {
         pub child: RefCell<Option<gtk4::Widget>>,
         pub radius: std::cell::Cell<f32>,
+        pub ring: RefCell<Option<(f32, gtk4::gdk::RGBA)>>,
     }
 
     #[glib::object_subclass]
@@ -59,6 +60,18 @@
                 obj.snapshot_child(child, snapshot);
             }
             snapshot.pop();
+            // The ring goes on last, over the image: a
+            // border on the widget would sit beside the
+            // child, and a shadow on an ancestor under
+            // it, so neither can frame a picture that
+            // fills its parent edge to edge.
+            if let Some((w, color)) = *self.ring.borrow() {
+                snapshot.append_border(
+                    &rounded,
+                    &[w, w, w, w],
+                    &[color, color, color, color],
+                );
+            }
         }
     }
 
@@ -71,6 +84,14 @@
     impl RoundedClipWidget {
         pub fn new(child: &impl glib::object::IsA<gtk4::Widget>) -> Self {
             Self::new_with_radius(child, 36.0)
+        }
+
+        /// Paint a ring of this width and colour over
+        /// the child's outer edge, in the clip's rounded
+        /// shape; None clears it.
+        pub fn set_ring(&self, ring: Option<(f32, gtk4::gdk::RGBA)>) {
+            *self.imp().ring.borrow_mut() = ring;
+            self.queue_draw();
         }
 
         pub fn new_with_radius(

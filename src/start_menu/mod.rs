@@ -57,6 +57,30 @@ pub(crate) fn request_hide() {
     });
 }
 
+/// Whether any popover parented inside the window
+/// (a row menu, a clipboard menu) is currently up.
+/// Popovers sit in the widget tree as children of
+/// their anchors, so the tree is walked rather than
+/// tracked per call site.
+fn popover_open(window: &ApplicationWindow) -> bool {
+    fn walk(widget: &gtk4::Widget) -> bool {
+        if let Some(pop) = widget.downcast_ref::<gtk4::Popover>() {
+            if pop.is_visible() {
+                return true;
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if walk(&c) {
+                return true;
+            }
+            child = c.next_sibling();
+        }
+        false
+    }
+    walk(&window.clone().upcast::<gtk4::Widget>())
+}
+
 /// The start menu's pages, switched by the rail.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SmPage {
@@ -72,6 +96,7 @@ struct Ui {
     stack: Stack,
     files: Rc<files::FilesPage>,
     apps: Rc<apps::AppsPage>,
+    on_pins_changed: Rc<dyn Fn()>,
     clip: Rc<clipboard::ClipboardPage>,
     page: RefCell<SmPage>,
     nav_search_btn: Button,
@@ -109,15 +134,12 @@ fn set_nav_state(btn: &Button, img: &Image, name: &str, on: bool) {
     } else {
         btn.remove_css_class("sm-nav-active");
     }
-    // The bundled glyphs bake their tint into the texture, so
-    // the active state swaps the paintable instead of a CSS
-    // colour. Re-asking here also keeps the rail fresh across
+    // Every rail glyph keeps the same full tint in both
+    // states (one treatment for all the menu's icons), so
+    // only the row's background marks the current page.
+    // Re-asking here also keeps the rail fresh across
     // palette moves, because set_page runs on every open.
-    let tex = if on {
-        crate::assets::asset_texture(name)
-    } else {
-        crate::assets::asset_texture_tinted(name, muted_tint())
-    };
+    let tex = crate::assets::asset_texture(name);
     if let Some(tex) = tex {
         img.set_paintable(Some(&tex));
     }
@@ -157,7 +179,7 @@ fn set_page(ui: &Rc<Ui>, page: SmPage) {
                 let u = ui.clone();
                 Rc::new(move |e: Rc<AppEntry>| launch(&u, &e))
             };
-            ui.apps.reload(&shown_apps(&ui.state), &launch_cb);
+            ui.apps.reload(&shown_apps(&ui.state), &ui.state, &launch_cb, &ui.on_pins_changed);
         }
         SmPage::Clipboard => {
             ui.search.set_placeholder_text(Some("Search clipboard..."));
@@ -202,7 +224,7 @@ fn highlight_markup(name: &str, positions: &[usize]) -> String {
     out
 }
 
-/// One app row: the taskbar's monochrome icon and the app name.
+/// One app row: the bar's monochrome icon and the app name.
 fn app_row(ui: &Rc<Ui>, entry: &Rc<AppEntry>) -> Button {
     app_row_inner(ui, entry, None)
 }
@@ -591,6 +613,7 @@ fn muted_tint() -> (f32, f32, f32) {
     (m.0 as f32, m.1 as f32, m.2 as f32)
 }
 
+
 /// One bundled start-menu glyph as an image: the full icon
 /// tint, or the muted tint for inactive and decorative seats.
 fn glyph_img(name: &str, size: i32, muted: bool) -> Image {
@@ -622,7 +645,7 @@ fn nav_row(icon: &str, label: &str, active: bool) -> (Button, Image) {
     let row = GtkBox::new(Orientation::Horizontal, 12);
     row.set_margin_start(12);
     row.set_margin_end(12);
-    let img = glyph_img(icon, 20, !active);
+    let img = glyph_img(icon, 20, false);
     row.append(&img);
     let l = Label::new(Some(label));
     l.add_css_class("sm-nav-label");
@@ -687,6 +710,33 @@ mod files;
 /// stands on.
 fn place_sm(ui: &Rc<Ui>) {
     use crate::barcfg::BarPos as P;
+    let win = &ui.window;
+    match crate::barcfg::get().position {
+        P::Top => {
+            win.set_anchor(Edge::Top, true);
+            win.set_anchor(Edge::Bottom, false);
+            win.set_anchor(Edge::Left, false);
+            win.set_anchor(Edge::Right, false);
+        }
+        P::Left => {
+            win.set_anchor(Edge::Left, true);
+            win.set_anchor(Edge::Right, false);
+            win.set_anchor(Edge::Top, false);
+            win.set_anchor(Edge::Bottom, false);
+        }
+        P::Right => {
+            win.set_anchor(Edge::Right, true);
+            win.set_anchor(Edge::Left, false);
+            win.set_anchor(Edge::Top, false);
+            win.set_anchor(Edge::Bottom, false);
+        }
+        P::Bottom => {
+            win.set_anchor(Edge::Bottom, true);
+            win.set_anchor(Edge::Top, false);
+            win.set_anchor(Edge::Left, false);
+            win.set_anchor(Edge::Right, false);
+        }
+    }
     let card = &ui.card_bg;
     let (top_vexpand, tail_vexpand, halign, ms, me, mt, mb, ax, ay) =
         match crate::barcfg::get().position {
@@ -705,7 +755,11 @@ fn place_sm(ui: &Rc<Ui>) {
     card.set_anchor(ax, ay);
 }
 
-pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartMenu {
+pub fn build_start_menu(
+    app: &Application,
+    state: &Rc<RefCell<State>>,
+    on_pins_changed: Rc<dyn Fn()>,
+) -> StartMenu {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("JML Shell — Start Menu")
@@ -715,12 +769,16 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     crate::pin_to_primary(&window);
     window.set_namespace(Some("jml-shell-start-menu"));
     window.set_layer(Layer::Top);
-    // The window covers the whole output so a click anywhere
-    // outside the card closes the menu.
-    window.set_anchor(Edge::Left, true);
+    // The window hugs the card (place_sm seats it
+    // against the bar's edge on every bar position):
+    // a fullscreen surface costs a full-output frame
+    // per animation tick, which pushed the big panels'
+    // close past the vsync edge into half rate, while
+    // a card-sized surface stays inside one interval
+    // at any refresh rate. Outside presses close the
+    // menu through key-focus loss (see the is-active
+    // watcher below).
     window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Right, true);
-    window.set_anchor(Edge::Top, true);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 
     // ---------- rail ----------
@@ -874,6 +932,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     let results_scroll = ScrolledWindow::new();
     results_scroll.add_css_class("qs-scroll");
     results_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    results_scroll.set_propagate_natural_width(false);
     results_scroll.set_child(Some(&results));
 
     // Files page: a bounded one-level browser (see files.rs
@@ -925,8 +984,8 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     // The picture paints itself through a superellipse
     // (continuous) corner, shade included — see
     // squircle.rs. The greeting text floats above it.
-    let wp_picture = crate::squircle::SquirclePicture::new(22.0); // near-concentric: card radius 36, 16 px inset, eased up a touch on taste
-    wp_picture.set_fixed_width(292);
+    let wp_picture = crate::squircle::SquirclePicture::new(32.0); // near-concentric: card radius 36, 5 px inset, eased up a touch on taste
+    wp_picture.set_fixed_width(195);
     let greet_box = GtkBox::new(Orientation::Vertical, 2);
     greet_box.set_valign(gtk4::Align::End);
     greet_box.set_margin_start(18);
@@ -947,10 +1006,10 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     let overlay = Overlay::new();
     overlay.set_child(Some(&wp_picture));
     overlay.add_overlay(&greet_box);
-    overlay.set_size_request(292, -1);
-    overlay.set_margin_top(16);
-    overlay.set_margin_bottom(16);
-    overlay.set_margin_end(16);
+    overlay.set_size_request(195, -1);
+    overlay.set_margin_top(5);
+    overlay.set_margin_bottom(5);
+    overlay.set_margin_end(5);
     let wp_panel = overlay.clone();
 
     let body = GtkBox::new(Orientation::Horizontal, 0);
@@ -962,7 +1021,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     // ---------- panel ----------
     let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("sm-panel");
-    panel.set_size_request(1024, 613);
+    panel.set_size_request(950, 613);
     panel.append(&rail);
     panel.append(&body);
 
@@ -986,22 +1045,31 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
     backdrop.append(&backdrop_tail);
     window.set_child(Some(&backdrop));
     {
-        // A press anywhere outside the card closes the menu.
-        let win = window.clone();
-        let card = card_bg.clone();
-        let base = backdrop.clone();
-        let gesture = gtk4::GestureClick::new();
-        gesture.set_button(gtk4::gdk::BUTTON_PRIMARY);
-        gesture.connect_pressed(move |_, _, x, y| {
-            let inside = card
-                .compute_bounds(&base)
-                .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
-                .unwrap_or(false);
-            if !inside {
-                request_hide();
+        // The window hugs the card, so no backdrop is
+        // left to catch presses outside it; the menu
+        // closes when it loses key focus, which is
+        // what a press anywhere else causes. The loss
+        // is judged a moment later, not on the spot:
+        // a popover opened from inside the menu (the
+        // Files row menu) holds key focus for as long
+        // as it is up, and a page switch can drop
+        // focus for a frame; neither is an outside
+        // press, so the hide lands only if the window
+        // is still inactive then and no popover of
+        // its own is open.
+        window.connect_notify_local(Some("is-active"), move |win, _| {
+            if !win.is_active() {
+                let win = win.clone();
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(250),
+                    move || {
+                        if !win.is_active() && !popover_open(&win) {
+                            request_hide();
+                        }
+                    },
+                );
             }
         });
-        backdrop.add_controller(gesture);
     }
 
     let ui = Rc::new(Ui {
@@ -1010,6 +1078,7 @@ pub fn build_start_menu(app: &Application, state: &Rc<RefCell<State>>) -> StartM
         stack,
         files: files_page,
         apps: apps_page,
+        on_pins_changed,
         clip: clip_page,
         nav_clip_btn: clip_nav,
         nav_clip_img: clip_nav_img,

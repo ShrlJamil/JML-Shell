@@ -571,6 +571,8 @@ fn build(app: &Application) -> Rc<CaptureUi> {
             *ui2.sel.borrow_mut() = None;
         })
     });
+    crate::panels::track_window("capture", &ui.overlay_win);
+    crate::panels::track_window("capture", &ui.picker);
 
     // Picker wiring.
     {

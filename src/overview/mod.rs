@@ -225,6 +225,7 @@ pub fn toggle(app: &Application) {
             }
         })
     });
+    crate::panels::track_window("overview", &ov.window);
     if ov.window.is_visible() {
         ov.capture_gen.set(ov.capture_gen.get() + 1);
         ov.window.set_visible(false);

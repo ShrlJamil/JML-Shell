@@ -1,6 +1,6 @@
 //! Bar popovers for the battery and the clock: small
-//! cards in fullscreen-backdrop windows at the bottom
-//! right, the tray flyout's pattern (outside click and
+//! cards in card-sized windows at the bottom right,
+//! the tray flyout's pattern (key-focus loss and
 //! Escape close, focus grabbed on show). Both are
 //! built on first use and kept; refreshes only run
 //! while a popover is visible, so a closed popover
@@ -29,6 +29,11 @@ struct Popovers {
     battery_spacer: GtkBox,
     battery: Rc<BatteryUi>,
     battery_gen: Cell<u32>,
+    /// The battery card's centred seat, frozen per
+    /// bar layout: the layout key (bar position and
+    /// monitor geometry) and the margin it earned.
+    /// See center_battery.
+    battery_seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), i32)>>,
     clock_window: ApplicationWindow,
     clock_anim: Rc<crate::anim::PanelAnim>,
     clock_pose: crate::anim::PoseWidget,
@@ -36,6 +41,10 @@ struct Popovers {
     clock_spacer: GtkBox,
     clock: Rc<ClockUi>,
     clock_gen: Cell<u32>,
+    /// The clock card's centred seat, frozen per
+    /// bar layout like the battery's. See
+    /// center_clock.
+    clock_seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), i32)>>,
 }
 
 struct BatteryUi {
@@ -85,9 +94,13 @@ fn popover_window(
     crate::pin_to_primary(&window);
     window.set_namespace(Some(namespace));
     window.set_layer(Layer::Top);
-    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-        window.set_anchor(edge, true);
-    }
+    // The window hugs the card: a fullscreen surface
+    // costs a full-output frame per animation tick,
+    // which pushed the big panels' animations into
+    // half rate. place_popover re-seats the anchors
+    // when the bar moves; these are the bottom bar's.
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Bottom, true);
     window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let spacer = GtkBox::new(Orientation::Vertical, 0);
@@ -140,21 +153,16 @@ fn popover_window(
         });
     }
     {
-        let card_hit = card.clone();
-        let win = window.clone();
-        let click = gtk4::GestureClick::new();
-        click.set_button(1);
-        click.connect_pressed(move |_, _, x, y| {
-            let point = gtk4::graphene::Point::new(x as f32, y as f32);
-            let inside = card_hit
-                .compute_bounds(&win)
-                .map(|b| b.contains_point(&point))
-                .unwrap_or(false);
-            if !inside {
+        // No backdrop is left to catch outside presses;
+        // the popover closes when it loses key focus,
+        // which is what a press anywhere else causes.
+        // (Focus is grabbed on show, above.)
+        let hide = hide.clone();
+        window.connect_notify_local(Some("is-active"), move |win, _| {
+            if !win.is_active() {
                 hide();
             }
         });
-        backdrop.add_controller(click);
     }
     window.set_visible(false);
     (window, card, backdrop, spacer, pose, hide_slot)
@@ -165,8 +173,33 @@ fn popover_window(
 /// (battery, clock) hug the corner their widgets
 /// live in, flipping with the bar's edge, and the
 /// pop grows out of that corner.
-fn place_popover(backdrop: &GtkBox, spacer: &GtkBox, pose: &crate::anim::PoseWidget) {
+fn place_popover(
+    window: &ApplicationWindow,
+    backdrop: &GtkBox,
+    spacer: &GtkBox,
+    pose: &crate::anim::PoseWidget,
+) {
     use crate::barcfg::BarPos as P;
+    match crate::barcfg::get().position {
+        P::Top => {
+            window.set_anchor(Edge::Right, true);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Bottom, false);
+            window.set_anchor(Edge::Left, false);
+        }
+        P::Left => {
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, false);
+            window.set_anchor(Edge::Top, false);
+        }
+        _ => {
+            window.set_anchor(Edge::Right, true);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Top, false);
+            window.set_anchor(Edge::Left, false);
+        }
+    }
     match crate::barcfg::get().position {
         P::Top => backdrop.reorder_child_after(spacer, Some(pose)),
         _ => backdrop.reorder_child_after(pose, Some(spacer)),
@@ -185,6 +218,218 @@ fn place_popover(backdrop: &GtkBox, spacer: &GtkBox, pose: &crate::anim::PoseWid
     pose.set_anchor(ax, ay);
 }
 
+/// Centre the battery card on its bar button,
+/// along the bar's axis. The seat is worked out
+/// once per bar layout and then kept frozen: the
+/// button's live spot wanders as the pill's
+/// indicators come and go, so a seat recomputed
+/// from it at every open lands in a different
+/// place each time (the reason centring was
+/// dropped once before). Frozen, the card sits
+/// centred on the button as it rests in the
+/// settled cluster and never moves between
+/// clicks; a bar move or a monitor change is a
+/// new layout and earns one recompute.
+fn center_battery(pops: &Popovers, button: &Button) {
+    let pos = crate::barcfg::get().position;
+    let Some(monitor) = pops.battery_window.monitor() else {
+        return;
+    };
+    let geo = monitor.geometry();
+    let Some(key) = seat_key(button, pos, &geo) else {
+        return;
+    };
+    if let Some((k, margin)) = pops.battery_seat.get() {
+        if k == key {
+            apply_battery_seat(pops, pos, margin);
+            return;
+        }
+    }
+    let Some(margin) = seat_margin(
+        &pops.battery_window,
+        &pops.battery_pose,
+        button,
+        &geo,
+        pos,
+    ) else {
+        return;
+    };
+    pops.battery_seat.set(Some((key, margin)));
+    apply_battery_seat(pops, pos, margin);
+}
+
+/// The layout key a frozen seat belongs to: the
+/// bar's position, the monitor's geometry, and
+/// the bar window's own offset and size along the
+/// bar's axis. The offset and size ride along
+/// because the bar's frame inside its monitor is
+/// part of the layout: a spanning bar starts at
+/// the output's edge, a floating one is inset by
+/// its margins, and an island is centred at
+/// whatever width its content gives it, so the
+/// same button can rest at a different
+/// monitor-relative spot in each mode, and a seat
+/// frozen under one frame must not be reused
+/// under another.
+fn seat_key(
+    button: &Button,
+    pos: crate::barcfg::BarPos,
+    geo: &gtk4::gdk::Rectangle,
+) -> Option<(u8, (i32, i32, i32, i32), i32, i32)> {
+    use crate::barcfg::BarPos as P;
+    let root = button.root()?;
+    let bar = root.downcast_ref::<ApplicationWindow>()?;
+    let (off, dim) = match pos {
+        P::Bottom | P::Top => {
+            (crate::panels::bar_axis_offset(bar, geo, true), bar.width())
+        }
+        P::Left | P::Right => {
+            (crate::panels::bar_axis_offset(bar, geo, false), bar.height())
+        }
+    };
+    if dim <= 0 {
+        return None;
+    }
+    Some((
+        match pos {
+            P::Bottom => 0u8,
+            P::Top => 1,
+            P::Left => 2,
+            P::Right => 3,
+        },
+        (geo.x(), geo.y(), geo.width(), geo.height()),
+        off,
+        dim,
+    ))
+}
+
+/// The margin that centres a popover card on its
+/// bar button, in the monitor's frame: the
+/// button's centre inside the bar window, shifted
+/// by the bar window's own offset on the output,
+/// with the result clamped to the output's edges,
+/// so a button resting too close to a corner
+/// seats its card against that wall instead of
+/// centring it off screen.
+fn seat_margin(
+    window: &ApplicationWindow,
+    pose: &crate::anim::PoseWidget,
+    button: &Button,
+    geo: &gtk4::gdk::Rectangle,
+    pos: crate::barcfg::BarPos,
+) -> Option<i32> {
+    use crate::barcfg::BarPos as P;
+    let root = button.root()?;
+    let bar = root.downcast_ref::<ApplicationWindow>()?;
+    let bounds = button.compute_bounds(&root)?;
+    match pos {
+        P::Bottom | P::Top => {
+            let cx = crate::panels::bar_axis_offset(bar, geo, true)
+                + (bounds.x() + bounds.width() / 2.0).round() as i32;
+            let (_, nat, _, _) = window.measure(Orientation::Horizontal, -1);
+            let content = nat - pose.margin_end();
+            Some(
+                ((geo.width() - cx) - content / 2)
+                    .clamp(8, (geo.width() - content - 8).max(8)),
+            )
+        }
+        P::Left | P::Right => {
+            let cy = crate::panels::bar_axis_offset(bar, geo, false)
+                + (bounds.y() + bounds.height() / 2.0).round() as i32;
+            let (_, nat, _, _) = window.measure(Orientation::Vertical, -1);
+            let content = nat - pose.margin_bottom();
+            Some(
+                ((geo.height() - cy) - content / 2)
+                    .clamp(8, (geo.height() - content - 8).max(8)),
+            )
+        }
+    }
+}
+
+/// Centre the clock card on its bar button, on
+/// the same frozen seat as the battery's: the
+/// clock used to hug the corner like the end-zone
+/// card it is, which left its middle well off the
+/// button's whenever the bar did not span the
+/// output.
+fn center_clock(pops: &Popovers, button: &Button) {
+    let pos = crate::barcfg::get().position;
+    let Some(monitor) = pops.clock_window.monitor() else {
+        return;
+    };
+    let geo = monitor.geometry();
+    let Some(key) = seat_key(button, pos, &geo) else {
+        return;
+    };
+    if let Some((k, margin)) = pops.clock_seat.get() {
+        if k == key {
+            apply_clock_seat(pops, pos, margin);
+            return;
+        }
+    }
+    let Some(margin) = seat_margin(
+        &pops.clock_window,
+        &pops.clock_pose,
+        button,
+        &geo,
+        pos,
+    ) else {
+        return;
+    };
+    pops.clock_seat.set(Some((key, margin)));
+    apply_clock_seat(pops, pos, margin);
+}
+
+/// Put the clock's frozen seat in place, the same
+/// shape as the battery's.
+fn apply_clock_seat(pops: &Popovers, pos: crate::barcfg::BarPos, margin: i32) {
+    use crate::barcfg::BarPos as P;
+    match pos {
+        P::Bottom => {
+            pops.clock_pose.set_margin_end(margin);
+            pops.clock_pose.set_anchor(0.5, 1.0);
+        }
+        P::Top => {
+            pops.clock_pose.set_margin_end(margin);
+            pops.clock_pose.set_anchor(0.5, 0.0);
+        }
+        P::Left => {
+            pops.clock_pose.set_margin_bottom(margin);
+            pops.clock_pose.set_anchor(0.0, 0.5);
+        }
+        P::Right => {
+            pops.clock_pose.set_margin_bottom(margin);
+            pops.clock_pose.set_anchor(1.0, 0.5);
+        }
+    }
+}
+
+/// Put the frozen seat in place: the margin on
+/// the bar's axis, and the pose growing from the
+/// card's centre on that axis instead of from
+/// the corner it used to hug.
+fn apply_battery_seat(pops: &Popovers, pos: crate::barcfg::BarPos, margin: i32) {
+    use crate::barcfg::BarPos as P;
+    match pos {
+        P::Bottom => {
+            pops.battery_pose.set_margin_end(margin);
+            pops.battery_pose.set_anchor(0.5, 1.0);
+        }
+        P::Top => {
+            pops.battery_pose.set_margin_end(margin);
+            pops.battery_pose.set_anchor(0.5, 0.0);
+        }
+        P::Left => {
+            pops.battery_pose.set_margin_bottom(margin);
+            pops.battery_pose.set_anchor(0.0, 0.5);
+        }
+        P::Right => {
+            pops.battery_pose.set_margin_bottom(margin);
+            pops.battery_pose.set_anchor(1.0, 0.5);
+        }
+    }
+}
+
 fn state(app: &Application) -> Rc<Popovers> {
     STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -200,6 +445,8 @@ fn state(app: &Application) -> Rc<Popovers> {
                 clock.hide();
             })
         });
+        crate::panels::track_window("popovers", &pops.battery_window);
+        crate::panels::track_window("popovers", &pops.clock_window);
         *slot = Some(pops.clone());
         pops
     })
@@ -241,6 +488,7 @@ fn build(app: &Application) -> Popovers {
         battery_spacer,
         battery,
         battery_gen: Cell::new(0),
+        battery_seat: Cell::new(None),
         clock_window,
         clock_anim,
         clock_pose,
@@ -248,6 +496,7 @@ fn build(app: &Application) -> Popovers {
         clock_spacer,
         clock,
         clock_gen: Cell::new(0),
+        clock_seat: Cell::new(None),
     }
 }
 
@@ -406,7 +655,7 @@ fn refresh_battery(ui: &BatteryUi) {
     ui.design_value.set_text(&design_text);
 }
 
-pub fn toggle_battery(app: &Application) {
+pub fn toggle_battery(app: &Application, button: &Button) {
     let pops = state(app);
     if pops.battery_anim.is_open() {
         pops.battery_anim.hide();
@@ -415,16 +664,13 @@ pub fn toggle_battery(app: &Application) {
     pops.clock_anim.hide();
     crate::panels::close_others("popovers");
     refresh_battery(&pops.battery);
-    // No centring on the button here on purpose: the
-    // card sits at a fixed margin from the bar's edge
-    // (place_popover seats it for the current edge),
-    // exactly like the clock popover. It used to be
-    // centred on the battery button at every open,
-    // which made it land in a different place each
-    // time — the button itself moves as the caps chip,
-    // the mic icon and the percentage text change the
-    // right-hand cluster's width.
-    place_popover(&pops.battery_backdrop, &pops.battery_spacer, &pops.battery_pose);
+    place_popover(
+        &pops.battery_window,
+        &pops.battery_backdrop,
+        &pops.battery_spacer,
+        &pops.battery_pose,
+    );
+    center_battery(&pops, button);
     pops.battery_anim.show();
     let generation = pops.battery_gen.get() + 1;
     pops.battery_gen.set(generation);
@@ -645,7 +891,7 @@ fn fill_calendar(ui: &ClockUi) {
     }
 }
 
-pub fn toggle_clock(app: &Application) {
+pub fn toggle_clock(app: &Application, button: &Button) {
     let pops = state(app);
     if pops.clock_anim.is_open() {
         pops.clock_anim.hide();
@@ -654,7 +900,13 @@ pub fn toggle_clock(app: &Application) {
     pops.battery_anim.hide();
     crate::panels::close_others("popovers");
     reset_clock(&pops.clock);
-    place_popover(&pops.clock_backdrop, &pops.clock_spacer, &pops.clock_pose);
+    place_popover(
+        &pops.clock_window,
+        &pops.clock_backdrop,
+        &pops.clock_spacer,
+        &pops.clock_pose,
+    );
+    center_clock(&pops, button);
     pops.clock_anim.show();
     let generation = pops.clock_gen.get() + 1;
     pops.clock_gen.set(generation);

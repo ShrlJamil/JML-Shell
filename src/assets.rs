@@ -184,22 +184,156 @@ pub(crate) fn symbolic_texture(name: &str, tint: (f32, f32, f32)) -> Option<gdk:
     tint_texture(&pixbuf, tint)
 }
 
-/// The same glyph tinted with the palette accent, for states
-/// that ask for attention (battery charging or critically low,
-/// the QML colour for both).
-pub(crate) fn asset_texture_accent(name: &str) -> Option<gdk::Texture> {
-    let hex = crate::theme::accent_hex();
-    let channel = |i: usize| {
-        hex.get(i..i + 2)
-            .and_then(|s| u8::from_str_radix(s, 16).ok())
-            .unwrap_or(246) as f32
-    };
-    let tint = if hex.len() == 7 && hex.starts_with('#') {
-        (channel(1), channel(3), channel(5))
-    } else {
-        (246.0, 142.0, 102.0)
-    };
-    asset_texture_tinted(name, tint)
+/// A glyph texture in two tones. The battery family
+/// is drawn as an outer shell with a separate fill
+/// block inside it, and the two regions can take
+/// different colours: the shell keeps one tint, the
+/// fill another. The split is geometric — at the
+/// 64 px raster the fill and the charge bolt live
+/// strictly inside the rectangle below while the
+/// shell's walls and the terminal cap stay outside
+/// it, with an unpainted gap on every side (measured
+/// on the shipped set), so every painted pixel
+/// belongs to exactly one region and the two tones
+/// partition the silhouette between them.
+pub(crate) fn asset_texture_two_tone(
+    name: &str,
+    outer: (f32, f32, f32),
+    inner: (f32, f32, f32),
+) -> Option<gdk::Texture> {
+    let pixbuf = asset_pixbuf(name, 64)?;
+    let width = pixbuf.width();
+    let height = pixbuf.height();
+    let channels = pixbuf.n_channels() as usize;
+    let rowstride = pixbuf.rowstride() as usize;
+    // Safety: the pixbuf outlives the slice, which is only read.
+    let src = unsafe { pixbuf.pixels() };
+    // The fill region in 64 px space, scaled to the
+    // actual raster (the loader is asked for 64, but
+    // keep the geometry honest if it ever differs).
+    let sx = width as f32 / 64.0;
+    let sy = height as f32 / 64.0;
+    let (ix0, ix1) = ((10.0 * sx) as i32, (48.0 * sx) as i32);
+    let (iy0, iy1) = ((20.0 * sy) as i32, (44.0 * sy) as i32);
+    let mut out = vec![0u8; rowstride * height as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y as usize * rowstride + x as usize * channels;
+            let (r, g, b) = if x >= ix0 && x < ix1 && y >= iy0 && y < iy1 {
+                inner
+            } else {
+                outer
+            };
+            out[i] = r as u8;
+            out[i + 1] = g as u8;
+            out[i + 2] = b as u8;
+            out[i + 3] = src[i + 3];
+        }
+    }
+    let processed = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(out),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        width,
+        height,
+        rowstride as i32,
+    );
+    Some(gdk::Texture::for_pixbuf(&processed))
+}
+
+/// The charge glyph (a plug beside an empty shell)
+/// with a level fill painted into the shell's
+/// cavity, staged like the discharge ladder: the
+/// plug and the shell take the outer tint, the fill
+/// takes the inner one; the caller decides the
+/// tones (charging passes the plain tint for both,
+/// the warning tones belong to discharging). The
+/// fill rectangle is measured
+/// clear of every painted pixel of the charge glyph
+/// at the 64 px raster — the plug's rightmost reach
+/// is x 23 and its cable sits at x 12..16, the
+/// shell's left wall ends at x 23, the right wall's
+/// inner edge is at x 45 — so a fill spanning
+/// x 27..44 at most, in the level fills' own band
+/// y 24..39, can never touch the plug or the shell.
+/// Below the wall's end the shell's left side is
+/// gone (the notch the plug faces), and there the
+/// fill reaches left to x 19, still 3 px clear of
+/// the plug's cable at x 12..16, so the lower half
+/// of the cavity fills from its true left edge
+/// instead of leaving the notch empty. The left
+/// edge does not step between the two starts: it
+/// sweeps down in a quarter arc centred where the
+/// notch reach begins, echoing the plug head's own
+/// rounded corner rather than cutting past it.
+/// Stage widths scale the discharge ladder's
+/// measured fill widths into this glyph's narrower
+/// cavity.
+pub(crate) fn asset_texture_charge_fill(
+    stage: i32,
+    outer: (f32, f32, f32),
+    inner: (f32, f32, f32),
+) -> Option<gdk::Texture> {
+    const LEVEL_FILL_W: [i32; 11] = [0, 9, 11, 14, 17, 19, 22, 25, 27, 30, 33];
+    let pixbuf = asset_pixbuf("battery-charge", 64)?;
+    let width = pixbuf.width();
+    let height = pixbuf.height();
+    let channels = pixbuf.n_channels() as usize;
+    let rowstride = pixbuf.rowstride() as usize;
+    // Safety: the pixbuf outlives the slice, which is only read.
+    let src = unsafe { pixbuf.pixels() };
+    let sx = width as f32 / 64.0;
+    let sy = height as f32 / 64.0;
+    let stage = stage.clamp(0, 10) as usize;
+    let fw = ((LEVEL_FILL_W[stage] * 17 + 16) as f32 / 33.0 * sx).round() as i32;
+    let (fx_top, fx_notch, fy0, fy1) = (
+        (27.0 * sx) as i32,
+        (19.0 * sx) as i32,
+        (24.0 * sy) as i32,
+        (40.0 * sy) as i32,
+    );
+    // The arc between the two left starts: centre at
+    // (fx_notch, arc_cy), radius the starts' distance.
+    let arc_cy = 26.0 * sy;
+    let arc_r = (fx_top - fx_notch) as f32;
+    let mut out = vec![0u8; rowstride * height as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let i = y as usize * rowstride + x as usize * channels;
+            if src[i + 3] >= 8 {
+                out[i] = outer.0 as u8;
+                out[i + 1] = outer.1 as u8;
+                out[i + 2] = outer.2 as u8;
+                out[i + 3] = src[i + 3];
+            } else if fw > 0 && y >= fy0 && y < fy1 {
+                let dy = y as f32 - arc_cy;
+                let fx0 = if dy <= 0.0 {
+                    fx_top
+                } else if dy >= arc_r {
+                    fx_notch
+                } else {
+                    fx_notch + (arc_r * arc_r - dy * dy).sqrt().round() as i32
+                };
+                if x >= fx0 && x < fx_top + fw {
+                    out[i] = inner.0 as u8;
+                    out[i + 1] = inner.1 as u8;
+                    out[i + 2] = inner.2 as u8;
+                    out[i + 3] = 255;
+                }
+            }
+        }
+    }
+    let processed = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(out),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        width,
+        height,
+        rowstride as i32,
+    );
+    Some(gdk::Texture::for_pixbuf(&processed))
 }
 
 pub(crate) fn asset_texture_tinted(name: &str, tint: (f32, f32, f32)) -> Option<gdk::Texture> {
@@ -220,6 +354,18 @@ pub(crate) fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
     // around themselves in their own canvases, and a glyph
     // fitted edge to edge reads visibly larger than they do.
     const FIT: i32 = 32;
+    // The coffee cup is wide and low, so fitted by
+    // its width it lands short next to the cluster
+    // glyphs, and its thin saucer leaves its weight
+    // high in the box: its fit runs larger, for a
+    // 14.5 px showing height against the Wi-Fi's
+    // 15.5, and its content sits a step lower, which
+    // puts it on the row's centre line by eye.
+    let (fit, dy) = if name == "coffee" {
+        (34.4, 2)
+    } else {
+        (FIT as f64, 0)
+    };
     let pixbuf = asset_pixbuf(name, RENDER)?;
     let (w, h) = (pixbuf.width(), pixbuf.height());
     let channels = pixbuf.n_channels() as usize;
@@ -241,7 +387,7 @@ pub(crate) fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
     }
     let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
     let cropped = pixbuf.new_subpixbuf(x0, y0, bw, bh);
-    let scale = (FIT as f64 / bw as f64).min(FIT as f64 / bh as f64);
+    let scale = (fit / bw as f64).min(fit / bh as f64);
     let sw = ((bw as f64 * scale).round() as i32).max(1);
     let sh = ((bh as f64 * scale).round() as i32).max(1);
     let scaled = cropped.scale_simple(sw, sh, gtk4::gdk_pixbuf::InterpType::Bilinear)?;
@@ -253,7 +399,7 @@ pub(crate) fn asset_texture_fitted(name: &str) -> Option<gdk::Texture> {
         BOX,
     )?;
     canvas.fill(0);
-    scaled.copy_area(0, 0, sw, sh, &canvas, (BOX - sw) / 2, (BOX - sh) / 2);
+    scaled.copy_area(0, 0, sw, sh, &canvas, (BOX - sw) / 2, (BOX - sh) / 2 + dy);
     tint_texture(&canvas, glyph_tint())
 }
 
@@ -284,6 +430,15 @@ pub(crate) fn asset_bytes(name: &str) -> Option<&'static [u8]> {
         "battery-9" => include_bytes!("../assets/battery-9-svgrepo-com.svg"),
         "battery-full" => include_bytes!("../assets/battery-full-svgrepo-com.svg"),
         "battery-charge" => include_bytes!("../assets/battery-charge-svgrepo-com.svg"),
+        "moon" => include_bytes!("../assets/moon.svg"),
+        "sun" => include_bytes!("../assets/sun.svg"),
+        "wifi-excellent" => include_bytes!("../assets/wifi-excellent.svg"),
+        "wifi-good" => include_bytes!("../assets/wifi-good.svg"),
+        "wifi-ok" => include_bytes!("../assets/wifi-ok.svg"),
+        "wifi-weak" => include_bytes!("../assets/wifi-weak.svg"),
+        "wifi-none" => include_bytes!("../assets/wifi-none.svg"),
+        "wifi-offline" => include_bytes!("../assets/wifi-offline.svg"),
+        "wifi-disabled" => include_bytes!("../assets/wifi-disabled.svg"),
         "coffee" => include_bytes!("../assets/coffee-svgrepo-com.svg"),
         "moon" => include_bytes!("../assets/moon-svgrepo-com.svg"),
         "bell-off" => include_bytes!("../assets/bell-off-svgrepo-com.svg"),

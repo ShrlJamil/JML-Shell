@@ -8,7 +8,9 @@
 //! (idle_caffeine), so the Settings page and the Control
 //! Center tile write the same state the thread reads, and
 //! changes apply within a few seconds with no config file
-//! and no daemon restart. Locking before sleep stays with
+//! and no daemon restart. Caffeine alone is not restored:
+//! start() forces the stored switch back off, so it lasts
+//! for one session only. Locking before sleep stays with
 //! the logind watcher in the lock module; this thread only
 //! handles idle time.
 
@@ -51,6 +53,25 @@ fn load_cfg() -> Cfg {
         }
     }
     cfg
+}
+
+/// Caffeine is a per-session switch: it never survives a
+/// shell start. The stored flag is forced back off here,
+/// before the idle thread's first read, so a shell that
+/// starts at boot always begins with the idle stages armed
+/// no matter how the previous session ended.
+fn reset_caffeine_for_session() {
+    let path = crate::state_json_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    if value["idle_caffeine"].as_bool() == Some(true) {
+        value["idle_caffeine"] = serde_json::json!(false);
+        let _ = std::fs::write(&path, value.to_string());
+    }
 }
 
 fn spawn(program: &str, args: &[&str]) {
@@ -203,6 +224,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for IdleState {
 /// thread: the shell keeps running, only idle handling is
 /// lost, and hypridle remains installed as the fallback.
 pub(crate) fn start() {
+    reset_caffeine_for_session();
     std::thread::spawn(|| {
         let Ok(conn) = Connection::connect_to_env() else {
             return;

@@ -88,8 +88,19 @@ struct ApState {
     items: Vec<Item>,
     page: usize,
     page_size: usize,
+    /// The strip's current thumbnail width: it grows
+    /// with the strip on wide windows.
+    thumb_w: i32,
     active: Option<PathBuf>,
     candidates: Vec<Rgb>,
+    /// The wallpaper's eyedropper picks, kept apart
+    /// from the extracted candidates: they are the
+    /// row's own additions, and the only swatches a
+    /// crowded row ever sheds.
+    picks: Vec<Rgb>,
+    /// How many of the picks the row currently has
+    /// room to show, newest first to stay.
+    shown_picks: usize,
     /// The effective seed's css, for the palette ring.
     seed: String,
     dynamic: bool,
@@ -134,13 +145,32 @@ fn page_size_for_width(width: i32) -> usize {
     ((width + 10) / 118).clamp(1, 5) as usize
 }
 
+/// The thumbnail width for a strip of this width
+/// showing this many across: whatever the 10 px gaps
+/// leave, in coarse steps so a resize drag rebuilds
+/// the strip a handful of times rather than every
+/// pixel. Never below the 108 px the page was drawn
+/// for, and capped where the cached thumbnails
+/// (rendered 336 px wide) would start to soften.
+fn thumb_width_for(strip_w: i32, across: usize) -> i32 {
+    let across = (across.max(1)) as i32;
+    let raw = (strip_w - (across - 1) * 10) / across;
+    ((raw / 12) * 12).clamp(108, 180)
+}
+
 fn build_strip(ui: &Rc<Ui>) {
     while let Some(child) = ui.strip.first_child() {
         ui.strip.remove(&child);
     }
-    let (items, page, page_size, active) = {
+    let (items, page, page_size, active, thumb_w) = {
         let st = ui.state.borrow();
-        (st.items.clone(), st.page, st.page_size, st.active.clone())
+        (
+            st.items.clone(),
+            st.page,
+            st.page_size,
+            st.active.clone(),
+            st.thumb_w,
+        )
     };
     if items.is_empty() {
         let empty = Label::new(Some("Loading wallpapers…"));
@@ -151,6 +181,14 @@ fn build_strip(ui: &Rc<Ui>) {
         ui.next_btn.set_sensitive(false);
         return;
     }
+    // The selection and hover rings are painted by
+    // the clip over the image, in the theme's active
+    // and hover colours.
+    let theme = crate::theme::load_theme();
+    let ring_active = gtk4::gdk::RGBA::parse(&theme.active.css())
+        .unwrap_or(gtk4::gdk::RGBA::BLACK);
+    let ring_hover = gtk4::gdk::RGBA::parse(&theme.hover_rgba)
+        .unwrap_or(gtk4::gdk::RGBA::BLACK);
     let pages = items.len().div_ceil(page_size);
     let page = page.min(pages - 1);
     if page != ui.state.borrow().page {
@@ -164,19 +202,41 @@ fn build_strip(ui: &Rc<Ui>) {
         .take(page_size)
     {
         let pic = CoverPicture::new();
-        pic.set_fixed_width(108);
-        pic.set_size_request(-1, 62);
+        pic.set_fixed_width(thumb_w);
+        pic.set_size_request(-1, (thumb_w * 62 + 54) / 108);
         pic.set_wallpaper(&thumb);
         let clip = RoundedClipWidget::new_with_radius(&pic, 10.0);
         clip.set_halign(gtk4::Align::Center);
         clip.set_valign(gtk4::Align::Center);
+        let is_active = active.as_deref() == Some(path.as_path());
+        if is_active {
+            clip.set_ring(Some((2.0, ring_active)));
+        }
+        // The button hugs the picture exactly: it used
+        // to expand to a share of the strip, which left
+        // the frame floating around a smaller image
+        // inside it.
         let btn = Button::new();
         btn.add_css_class("set-wp-card");
-        btn.set_hexpand(true);
-        if active.as_deref() == Some(path.as_path()) {
-            btn.add_css_class("set-wp-active");
-        }
         btn.set_child(Some(&clip));
+        {
+            // Hover lays the paler ring over the image;
+            // the active card keeps its own throughout.
+            let motion = gtk4::EventControllerMotion::new();
+            let clip_h = clip.clone();
+            motion.connect_enter(move |_, _, _| {
+                if !is_active {
+                    clip_h.set_ring(Some((2.0, ring_hover)));
+                }
+            });
+            let clip_l = clip.clone();
+            motion.connect_leave(move |_| {
+                if !is_active {
+                    clip_l.set_ring(None);
+                }
+            });
+            btn.add_controller(motion);
+        }
         {
             let ui = ui.clone();
             btn.connect_clicked(move |_| select_wallpaper(&ui, &path));
@@ -189,9 +249,14 @@ fn build_palette(ui: &Rc<Ui>) {
     while let Some(child) = ui.palette_row.first_child() {
         ui.palette_row.remove(&child);
     }
-    let (candidates, seed) = {
+    let (candidates, picks, shown_picks, seed) = {
         let st = ui.state.borrow();
-        (st.candidates.clone(), st.seed.clone())
+        (
+            st.candidates.clone(),
+            st.picks.clone(),
+            st.shown_picks,
+            st.seed.clone(),
+        )
     };
     if candidates.is_empty() {
         let note = Label::new(Some("No colors extracted from this wallpaper"));
@@ -199,7 +264,11 @@ fn build_palette(ui: &Rc<Ui>) {
         note.set_halign(gtk4::Align::Start);
         ui.palette_row.append(&note);
     }
-    for cand in candidates {
+    let picks_from = picks.len().saturating_sub(shown_picks);
+    for cand in candidates
+        .into_iter()
+        .chain(picks.into_iter().skip(picks_from))
+    {
         let css = cand.css();
         let btn = Button::new();
         btn.add_css_class("set-pal-circle");
@@ -250,8 +319,9 @@ fn refresh_palette(ui: &Rc<Ui>) {
         return;
     };
     let (tx, rx) = async_channel::unbounded::<Vec<Rgb>>();
+    let path_b = path.clone();
     gtk4::gio::spawn_blocking(move || {
-        let _ = tx.send_blocking(crate::palette::candidates_for(&path));
+        let _ = tx.send_blocking(crate::palette::candidates_for(&path_b));
     });
     let ui = ui.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
@@ -261,6 +331,17 @@ fn refresh_palette(ui: &Rc<Ui>) {
         {
             let mut st = ui.state.borrow_mut();
             st.candidates = cands;
+            // The wallpaper's eyedropper picks ride
+            // along beside the extracted candidates, so
+            // a picked colour stays in the row across
+            // rebuilds and wallpaper switches. They
+            // stay a separate list: a row that runs out
+            // of room sheds picks, never a generated
+            // colour.
+            st.picks = crate::palette::picked_for(&path)
+                .into_iter()
+                .filter(|p| !st.candidates.iter().any(|c| c.css() == p.css()))
+                .collect();
             st.seed = crate::theme::load_theme().seed.css();
         }
         build_palette(&ui);
@@ -634,7 +715,18 @@ fn open_picker(ui: &Rc<Ui>, btn: &Button) {
             };
             if let Some(rgb) = picked {
                 crate::palette::set_seed_for_current(rgb);
-                ui_c.state.borrow_mut().seed = rgb.css();
+                crate::palette::add_pick_for_current(rgb);
+                {
+                    let mut st = ui_c.state.borrow_mut();
+                    st.seed = rgb.css();
+                    // The picked colour joins the row at
+                    // once, among its additions.
+                    if !st.candidates.iter().any(|c| c.css() == rgb.css())
+                        && !st.picks.iter().any(|c| c.css() == rgb.css())
+                    {
+                        st.picks.push(rgb);
+                    }
+                }
                 build_palette(&ui_c);
                 win.close();
             }
@@ -681,18 +773,17 @@ fn open_picker(ui: &Rc<Ui>, btn: &Button) {
     window.present();
 }
 
-fn seg_button(icon: &str, label: &str) -> Button {
+fn seg_button(asset: &str, fallback: &str, label: &str) -> (Button, Image) {
     let btn = Button::new();
     btn.add_css_class("set-seg-btn");
     let row = GtkBox::new(Orientation::Horizontal, 7);
     row.set_halign(gtk4::Align::Center);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(14);
+    let img = super::glyph_icon(asset, fallback, 14, false);
     row.append(&img);
     let lab = Label::new(Some(label));
     row.append(&lab);
     btn.set_child(Some(&row));
-    btn
+    (btn, img)
 }
 
 fn arrow_button(icon: &str) -> Button {
@@ -735,7 +826,9 @@ pub fn build() -> GtkBox {
     let prev_btn = arrow_button("go-previous-symbolic");
     let next_btn = arrow_button("go-next-symbolic");
     let strip = GtkBox::new(Orientation::Horizontal, 10);
-    strip.set_homogeneous(true);
+    // Not homogeneous: the cards keep their size and
+    // their 10 px gaps however wide the window is
+    // tiled, instead of spreading out across the card.
     strip.set_hexpand(true);
     strip_row.append(&prev_btn);
     strip_row.append(&strip);
@@ -796,6 +889,34 @@ pub fn build() -> GtkBox {
     dyn_card.append(&dyn_in);
     left.append(&dyn_card);
 
+    let tr_card = GtkBox::new(Orientation::Vertical, 0);
+    tr_card.add_css_class("set-card");
+    let tr_in = GtkBox::new(Orientation::Vertical, 10);
+    tr_in.set_margin_start(14);
+    tr_in.set_margin_end(14);
+    tr_in.set_margin_top(12);
+    tr_in.set_margin_bottom(12);
+    let tr_row = GtkBox::new(Orientation::Horizontal, 10);
+    let tr_label = Label::new(Some("Transparency"));
+    tr_label.add_css_class("set-section");
+    tr_label.set_halign(gtk4::Align::Start);
+    tr_label.set_valign(gtk4::Align::Center);
+    tr_row.append(&tr_label);
+    let tr_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    tr_spacer.set_hexpand(true);
+    tr_row.append(&tr_spacer);
+    let tr_switch = Switch::new();
+    tr_switch.set_valign(gtk4::Align::Center);
+    tr_switch.set_active(crate::theme::transparency_enabled());
+    tr_switch.connect_active_notify(|sw| {
+        crate::theme::set_transparency_enabled(sw.is_active());
+        crate::palette::notify_theme_changed();
+    });
+    tr_row.append(&tr_switch);
+    tr_in.append(&tr_row);
+    tr_card.append(&tr_in);
+    left.append(&tr_card);
+
     let palette_card = GtkBox::new(Orientation::Vertical, 0);
     palette_card.add_css_class("set-card");
     let palette_in = GtkBox::new(Orientation::Vertical, 10);
@@ -826,7 +947,7 @@ pub fn build() -> GtkBox {
     // into a wide pill.
     emblem.set_hexpand(false);
     emblem.set_vexpand(false);
-    let emblem_img = super::glyph_icon("weather-night", "weather-clear-night", 16, false);
+    let emblem_img = super::glyph_icon("moon", "weather-clear-night", 16, false);
     emblem_img.add_css_class("set-nav-icon");
     emblem_img.set_halign(gtk4::Align::Center);
     emblem_img.set_valign(gtk4::Align::Center);
@@ -846,13 +967,15 @@ pub fn build() -> GtkBox {
     let seg = GtkBox::new(Orientation::Horizontal, 4);
     seg.add_css_class("set-seg");
     seg.set_valign(gtk4::Align::Center);
-    let dark_seg = seg_button("weather-clear-night", "Dark");
-    let light_seg = seg_button("weather-clear", "Light");
+    let (dark_seg, dark_img) = seg_button("moon", "weather-clear-night", "Dark");
+    let (light_seg, light_img) = seg_button("sun", "weather-clear", "Light");
     if dark_now {
         dark_seg.add_css_class("set-seg-active");
     } else {
         light_seg.add_css_class("set-seg-active");
     }
+    super::set_seg_icon(&dark_img, "moon", dark_now);
+    super::set_seg_icon(&light_img, "sun", !dark_now);
     seg.append(&dark_seg);
     seg.append(&light_seg);
     mode_in.append(&seg);
@@ -895,12 +1018,39 @@ pub fn build() -> GtkBox {
     right.append(&path_row);
     split.append(&right);
 
+    // The preview takes a modest share of the page's
+    // growth: a fixed fraction of the split's width in
+    // coarse steps, floored at the 232 px the page was
+    // drawn for and capped early, so a window tiled
+    // wide gets a somewhat larger preview that still
+    // sits clear of the panel's edges.
+    split.add_tick_callback({
+        let pic = preview_pic.clone();
+        let last = std::cell::Cell::new(232);
+        move |widget, _| {
+            let total = widget.width();
+            if total > 100 {
+                let w = ((total * 22 / 100) / 16 * 16).clamp(232, 288);
+                if w != last.get() {
+                    last.set(w);
+                    pic.set_fixed_width(w);
+                    pic.set_size_request(w, 400);
+                    pic.queue_resize();
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+
     // ---------- shared state + wiring ----------
     let ui = Rc::new(Ui {
         state: Rc::new(RefCell::new(ApState {
             items: Vec::new(),
             page: 0,
             page_size: 2,
+            thumb_w: 108,
+            picks: Vec::new(),
+            shown_picks: 2,
             active: active.clone(),
             candidates: Vec::new(),
             seed: crate::theme::load_theme().seed.css(),
@@ -949,15 +1099,43 @@ pub fn build() -> GtkBox {
             }
         });
     }
+    ui.palette_row.add_tick_callback({
+        let ui = ui.clone();
+        move |widget, _| {
+            let w = widget.width();
+            if w > 100 {
+                // Room in the row, in whole swatches:
+                // each takes its 30 px plus a 10 px gap,
+                // and the picker button with its gap
+                // takes 40 at the end. The extracted
+                // swatches always keep their places;
+                // only the picks give way, and the
+                // newest picks are the ones that stay.
+                let fit = ((w - 30) / 40).max(0) as usize;
+                let shown = {
+                    let st = ui.state.borrow();
+                    fit.saturating_sub(st.candidates.len())
+                        .min(st.picks.len())
+                };
+                if shown != ui.state.borrow().shown_picks {
+                    ui.state.borrow_mut().shown_picks = shown;
+                    build_palette(&ui);
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
     strip.add_tick_callback({
         let ui = ui.clone();
         move |widget, _| {
             let w = widget.width();
             if w > 100 {
                 let size = page_size_for_width(w);
+                let tw = thumb_width_for(w, size);
                 let stale = {
                     let st = ui.state.borrow();
-                    !st.items.is_empty() && st.page_size != size
+                    !st.items.is_empty()
+                        && (st.page_size != size || st.thumb_w != tw)
                 };
                 if stale {
                     {
@@ -968,6 +1146,7 @@ pub fn build() -> GtkBox {
                         // at a different page size.
                         let anchor = st.page * st.page_size;
                         st.page_size = size;
+                        st.thumb_w = tw;
                         st.page = anchor / size.max(1);
                     }
                     build_strip(&ui);
@@ -998,10 +1177,14 @@ pub fn build() -> GtkBox {
     }
     {
         let light = light_seg.clone();
+        let dark_img_c = dark_img.clone();
+        let light_img_c = light_img.clone();
         dark_seg.connect_clicked(move |me| {
             crate::control_center::set_dark_mode(true);
             me.add_css_class("set-seg-active");
             light.remove_css_class("set-seg-active");
+            super::set_seg_icon(&dark_img_c, "moon", true);
+            super::set_seg_icon(&light_img_c, "sun", false);
             gtk4::glib::timeout_add_local_once(
                 std::time::Duration::from_millis(900),
                 crate::settings::reload_theme,
@@ -1010,10 +1193,14 @@ pub fn build() -> GtkBox {
     }
     {
         let dark = dark_seg.clone();
+        let dark_img_c = dark_img.clone();
+        let light_img_c = light_img.clone();
         light_seg.connect_clicked(move |me| {
             crate::control_center::set_dark_mode(false);
             me.add_css_class("set-seg-active");
             dark.remove_css_class("set-seg-active");
+            super::set_seg_icon(&dark_img_c, "moon", false);
+            super::set_seg_icon(&light_img_c, "sun", true);
             gtk4::glib::timeout_add_local_once(
                 std::time::Duration::from_millis(900),
                 crate::settings::reload_theme,

@@ -65,6 +65,7 @@ impl ClipboardPage {
         let scroll = ScrolledWindow::new();
         scroll.add_css_class("qs-scroll");
         scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        scroll.set_propagate_natural_width(false);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));
         root.append(&scroll);

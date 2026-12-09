@@ -3,7 +3,7 @@
 //! entries indexed by id and window class, the
 //! pins, and the launch frecency (counts plus the
 //! query-bucketed search history) that feed the
-//! taskbar, the start menu and the search ranking.
+//! the bar, the start menu and the search ranking.
 //! Persisted merged into the shared state.json.
 
 use gtk4::gdk;

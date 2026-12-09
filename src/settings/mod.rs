@@ -2,7 +2,7 @@
 //! the shell process. Unlike every other surface in this
 //! crate it is NOT a layer-shell surface: it is a plain
 //! GtkWindow on its own GtkApplication id, so Hyprland
-//! manages it like any app window (taskbar entry, focus,
+//! manages it like any app window (bar entry, focus,
 //! move, resize, window rules), while it stays part of the
 //! shell — same process, same state files, opened from the
 //! Control Center gear, the start menu rail, or
@@ -178,6 +178,23 @@ fn muted_tint() -> (f32, f32, f32) {
 /// bundled glyph keep their theme icon. The CSS class stays
 /// on either way; it colours the fallback and is inert on a
 /// baked paintable.
+/// Re-tint a Theme Mode segment icon for its state.
+/// The active segment sits on the filled accent pill,
+/// so its icon takes the same dark on_active colour
+/// as its label; the inactive segment keeps the
+/// plain icon tint.
+fn set_seg_icon(img: &Image, asset: &str, active: bool) {
+    let tex = if active {
+        let c = crate::theme::load_theme().on_active;
+        crate::assets::asset_texture_tinted(asset, (c.0 as f32, c.1 as f32, c.2 as f32))
+    } else {
+        crate::assets::asset_texture(asset)
+    };
+    if let Some(tex) = tex {
+        img.set_paintable(Some(&tex));
+    }
+}
+
 fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
     let img = Image::new();
     img.set_pixel_size(size);

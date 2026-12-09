@@ -100,6 +100,13 @@ pub fn active_fullscreen() -> bool {
 }
 
 /// All currently mapped windows, as Hyprland reports them.
+/// The pointer's position in layout coordinates.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let text = request("j/cursorpos")?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((v["x"].as_i64()? as i32, v["y"].as_i64()? as i32))
+}
+
 pub fn query_clients() -> Vec<Client> {
     request("j/clients")
         .and_then(|text| serde_json::from_str::<Vec<Client>>(&text).ok())
@@ -173,7 +180,7 @@ pub fn close_window(address: &str) {
 /// Normalise to the JSON form so an address compares equal
 /// wherever it came from. Without this the active address from
 /// an event never matches a client, and the top bar's window
-/// title (and the taskbar focus marker) silently die after the
+/// title (and the bar focus marker) silently die after the
 /// first focus change.
 fn normalize_address(addr: &str) -> String {
     if addr.starts_with("0x") {

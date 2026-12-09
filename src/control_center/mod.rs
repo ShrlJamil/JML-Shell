@@ -55,7 +55,7 @@ pub struct ControlCenter {
     pub open_power: Rc<dyn Fn()>,
     /// Animated open/close (see crate::anim), shared by
     /// the bar pill and the panels registry.
-    pub toggle: Rc<dyn Fn()>,
+    pub toggle: Rc<dyn Fn(&Button)>,
     pub hide: Rc<dyn Fn()>,
     pub is_open: Rc<dyn Fn() -> bool>,
 }
@@ -117,6 +117,8 @@ pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "power" => include_bytes!("../../assets/power-material-svgrepo-com.svg"),
         "dark-mode" => include_bytes!("../../assets/dark-mode-svgrepo-com.svg"),
         "bell-off" => include_bytes!("../../assets/bell-off-svgrepo-com.svg"),
+        "sliders" => include_bytes!("../../assets/sliders.svg"),
+        "bell" => include_bytes!("../../assets/bell.svg"),
         "moon" => include_bytes!("../../assets/moon-svgrepo-com.svg"),
         "coffee" => include_bytes!("../../assets/coffee-svgrepo-com.svg"),
         "display-mode" => include_bytes!("../../assets/display-mode.svg"),
@@ -342,10 +344,32 @@ fn spawn_detached(program: &str, args: &[&str]) {
         .spawn();
 }
 
-fn refresh_basics(sys: &mut Sys) {
-    sys.wifi_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
-    sys.ssid = String::new();
-    if sys.wifi_on {
+/// The values refresh_basics collects from subprocesses.
+/// Collected off the main thread (see refresh_basics_async)
+/// and applied back onto Sys in one go.
+#[derive(Default)]
+struct Basics {
+    wifi_on: bool,
+    ssid: String,
+    bt_on: bool,
+    bt_connected_name: String,
+    vol: i32,
+    muted: bool,
+    bright: i32,
+    night: bool,
+    zoom: bool,
+    mirror: bool,
+    can_mirror: bool,
+    profile: String,
+    pp_ok: bool,
+    uptime: u64,
+}
+
+fn collect_basics() -> Basics {
+    let mut b = Basics::default();
+    b.wifi_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
+    b.ssid = String::new();
+    if b.wifi_on {
         if let Some(out) = cmd_out(
             "nmcli",
             &[
@@ -362,29 +386,29 @@ fn refresh_basics(sys: &mut Sys) {
             for line in out.lines() {
                 let mut parts = line.splitn(2, ':');
                 if parts.next() == Some("*") {
-                    sys.ssid = parts.next().unwrap_or("").replace("\\:", ":");
+                    b.ssid = parts.next().unwrap_or("").replace("\\:", ":");
                     break;
                 }
             }
         }
     }
 
-    sys.bt_on = cmd_out("bluetoothctl", &["show"])
+    b.bt_on = cmd_out("bluetoothctl", &["show"])
         .map(|out| out.contains("Powered: yes"))
         .unwrap_or(false);
-    sys.bt_connected_name = String::new();
-    if sys.bt_on {
+    b.bt_connected_name = String::new();
+    if b.bt_on {
         if let Some(out) = cmd_out("bluetoothctl", &["devices", "Connected"]) {
             if let Some(line) = out.lines().next() {
                 // "Device AA:BB:CC:DD:EE:FF Name"
-                sys.bt_connected_name = line.splitn(3, ' ').nth(2).unwrap_or("").to_string();
+                b.bt_connected_name = line.splitn(3, ' ').nth(2).unwrap_or("").to_string();
             }
         }
     }
 
     if let Some(out) = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-        sys.muted = out.contains("MUTED");
-        sys.vol = out
+        b.muted = out.contains("MUTED");
+        b.vol = out
             .split_whitespace()
             .nth(1)
             .and_then(|v| v.parse::<f64>().ok())
@@ -397,15 +421,15 @@ fn refresh_basics(sys: &mut Sys) {
             .nth(3)
             .and_then(|f| f.trim().trim_end_matches('%').parse::<i32>().ok())
     }) {
-        sys.bright = pct;
+        b.bright = pct;
     }
 
-    sys.night = cmd_out("pgrep", &["-x", "hyprsunset"]).is_some();
+    b.night = cmd_out("pgrep", &["-x", "hyprsunset"]).is_some();
 
     if let Some(out) = cmd_out("hyprctl", &["getoption", "cursor:zoom_factor", "-j"]) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
             if let Some(f) = v["float"].as_f64() {
-                sys.zoom = f > 1.01;
+                b.zoom = f > 1.01;
             }
         }
     }
@@ -413,22 +437,22 @@ fn refresh_basics(sys: &mut Sys) {
     if let Some(out) = cmd_out("hyprctl", &["monitors", "all", "-j"]) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
             if let Some(arr) = v.as_array() {
-                sys.can_mirror = arr.len() >= 2;
-                sys.mirror = arr.iter().any(|m| {
+                b.can_mirror = arr.len() >= 2;
+                b.mirror = arr.iter().any(|m| {
                     let mo = &m["mirrorOf"];
                     !(mo.is_null()
                         || mo.as_str() == Some("none")
                         || mo.as_str() == Some("")
                         || mo.as_i64() == Some(-1))
                 });
-                if sys.mirror {
-                    sys.can_mirror = true;
+                if b.mirror {
+                    b.can_mirror = true;
                 }
             }
         }
     }
 
-    sys.pp_ok = Command::new("busctl")
+    b.pp_ok = Command::new("busctl")
         .args([
             "--system",
             "--no-pager",
@@ -440,8 +464,8 @@ fn refresh_basics(sys: &mut Sys) {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    sys.profile = String::new();
-    if sys.pp_ok {
+    b.profile = String::new();
+    if b.pp_ok {
         if let Some(out) = cmd_out(
             "busctl",
             &[
@@ -454,7 +478,7 @@ fn refresh_basics(sys: &mut Sys) {
             ],
         ) {
             // s "balanced"
-            sys.profile = out
+            b.profile = out
                 .split_whitespace()
                 .nth(1)
                 .unwrap_or("")
@@ -464,15 +488,96 @@ fn refresh_basics(sys: &mut Sys) {
     }
 
     if let Ok(text) = std::fs::read_to_string("/proc/uptime") {
-        sys.uptime = text
+        b.uptime = text
             .split_whitespace()
             .next()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|v| v as u64)
             .unwrap_or(0);
     }
+    b
 }
 
+fn apply_basics(sys: &mut Sys, b: Basics) {
+    sys.wifi_on = b.wifi_on;
+    sys.ssid = b.ssid;
+    sys.bt_on = b.bt_on;
+    sys.bt_connected_name = b.bt_connected_name;
+    sys.vol = b.vol;
+    sys.muted = b.muted;
+    sys.bright = b.bright;
+    sys.night = b.night;
+    sys.zoom = b.zoom;
+    sys.mirror = b.mirror;
+    sys.can_mirror = b.can_mirror;
+    sys.profile = b.profile;
+    sys.pp_ok = b.pp_ok;
+    sys.uptime = b.uptime;
+}
+
+fn refresh_basics(sys: &mut Sys) {
+    apply_basics(sys, collect_basics());
+}
+
+/// refresh_basics without stalling the main thread: the
+/// bundle spawns about a dozen subprocesses (nmcli,
+/// bluetoothctl, wpctl, brightnessctl, hyprctl, busctl)
+/// and measured 60-100 ms, which used to land inside
+/// panel animations whenever a refresh came due while
+/// the panel was up. The collection runs on the gio
+/// thread pool and the result returns over the basics
+/// channel (drained in build_control_center); meanwhile
+/// the panel keeps showing the last known state. `after`
+/// callbacks queue up and run once fresh data is applied.
+/// Land one collected bundle: apply it, repaint, and run
+/// the queued follow-ups. A bundle that arrives while a
+/// show or hide animation is running is held in
+/// pending_basics instead, so a refresh can never repaint
+/// the card mid-animation; a short timer flushes it as
+/// soon as the animation settles.
+fn land_basics(ui: &Rc<Ui>, b: Basics) {
+    if ui.anim.is_animating() {
+        *ui.pending_basics.borrow_mut() = Some(b);
+        if !ui.landing_armed.get() {
+            ui.landing_armed.set(true);
+            let ui2 = ui.clone();
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                ui2.landing_armed.set(false);
+                // Take in a statement of its own: an if-let
+                // scrutinee would keep the RefMut alive for
+                // the whole body and land_basics borrows
+                // pending_basics again when it re-defers.
+                let b = ui2.pending_basics.borrow_mut().take();
+                if let Some(b) = b {
+                    land_basics(&ui2, b);
+                }
+            });
+        }
+        return;
+    }
+    ui.poll_in_flight.set(false);
+    apply_basics(&mut ui.sys.borrow_mut(), b);
+    refresh_widgets(ui);
+    let afters: Vec<Rc<dyn Fn(&Rc<Ui>)>> =
+        ui.pending_after.borrow_mut().drain(..).collect();
+    for f in afters {
+        f(ui);
+    }
+}
+
+fn refresh_basics_async(ui: &Rc<Ui>, after: Option<Rc<dyn Fn(&Rc<Ui>)>>) {
+    if let Some(f) = after {
+        ui.pending_after.borrow_mut().push(f);
+    }
+    if ui.poll_in_flight.get() {
+        return;
+    }
+    ui.poll_in_flight.set(true);
+    let tx = ui.basics_tx.clone();
+    gtk4::gio::spawn_blocking(move || {
+        let _ = tx.send_blocking(collect_basics());
+    });
+}
 fn load_nets(sys: &mut Sys) {
     sys.nets.clear();
     if !sys.wifi_on {
@@ -683,12 +788,24 @@ struct Ui {
     backdrop_spacer: GtkBox,
     stack: Stack,
     pager: Stack,
-    dot_notif: GtkBox,
-    dot_cc: GtkBox,
+    nav_cc: Button,
+    nav_notif: Button,
+    nav_cc_img: Image,
+    nav_notif_img: Image,
+    /// The panel's centred seat on the bar pill,
+    /// frozen per bar layout: the layout key and
+    /// the (axis margin, pose anchor fraction) it
+    /// earned. See seat_cc.
+    seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), (i32, f32))>>,
     provider: gtk4::CssProvider,
     theme: RefCell<Theme>,
     sys: RefCell<Sys>,
     guard: Cell<bool>,
+    poll_in_flight: Cell<bool>,
+    pending_after: RefCell<Vec<Rc<dyn Fn(&Rc<Ui>)>>>,
+    pending_basics: RefCell<Option<Basics>>,
+    landing_armed: Cell<bool>,
+    basics_tx: async_channel::Sender<Basics>,
     uptime: Label,
     wifi: Hero,
     bt: Hero,
@@ -1485,11 +1602,12 @@ fn rebuild_profile_list(ui: &Rc<Ui>) {
 
 fn later(ui: Rc<Ui>, ms: u32, lists: bool) {
     glib::timeout_add_local_once(Duration::from_millis(ms as u64), move || {
-        refresh_basics(&mut ui.sys.borrow_mut());
-        refresh_widgets(&ui);
-        if lists {
-            rebuild_current_list(&ui);
-        }
+        let after: Option<Rc<dyn Fn(&Rc<Ui>)>> = if lists {
+            Some(Rc::new(|ui: &Rc<Ui>| rebuild_current_list(ui)))
+        } else {
+            None
+        };
+        refresh_basics_async(&ui, after);
     });
 }
 
@@ -1711,13 +1829,50 @@ fn apply_theme_inner(ui: &Ui, force: bool) {
         ui.sound_scale.set_colors(t.panel_surface, t.active);
         ui.card_bg.set_color(t.panel_bg);
         *ui.theme.borrow_mut() = t;
+        paint_nav(ui);
+    }
+    // The rail's zone alpha follows the transparency
+    // switch, which is not part of the theme proper:
+    // repaint it even when the theme itself is unchanged.
+    let surface = ui.theme.borrow().panel_surface;
+    ui.card_bg.set_rail(68.0, surface);
+}
+
+/// Repaint the rail's nav buttons for the visible pager page:
+/// the active one carries the accent fill and the on-accent
+/// glyph, the other stays quiet with the plain icon tint. The
+/// glyph tints are baked into the textures, so this runs on
+/// page switches as well as theme changes.
+fn paint_nav(ui: &Ui) {
+    let on_notifs = ui.pager.visible_child_name().as_deref() == Some("notifs");
+    let (icon, on_active) = {
+        let t = ui.theme.borrow();
+        (t.icon, t.on_active)
+    };
+    let (cc_tint, nt_tint) = if on_notifs {
+        (icon, on_active)
+    } else {
+        (on_active, icon)
+    };
+    if let Some(tex) = glyph("sliders", cc_tint) {
+        ui.nav_cc_img.set_paintable(Some(&tex));
+    }
+    if let Some(tex) = glyph("bell", nt_tint) {
+        ui.nav_notif_img.set_paintable(Some(&tex));
+    }
+    if on_notifs {
+        ui.nav_cc.remove_css_class("on");
+        ui.nav_notif.add_css_class("on");
+    } else {
+        ui.nav_notif.remove_css_class("on");
+        ui.nav_cc.add_css_class("on");
     }
 }
 
 /// Switch the panel's top-level page. The notifications page sits
 /// to the LEFT of the Control Center page: heading there slides
 /// the content rightward (a rightward swipe), heading back slides
-/// it left. The dots under the panel follow the page.
+/// it left. The rail's nav buttons follow the page.
 fn show_pager_page(ui: &Rc<Ui>, page: &str) {
     if ui.pager.visible_child_name().as_deref() == Some(page) {
         return;
@@ -1728,16 +1883,7 @@ fn show_pager_page(ui: &Rc<Ui>, page: &str) {
         gtk4::StackTransitionType::SlideLeft
     });
     ui.pager.set_visible_child_name(page);
-    let on_notifs = page == "notifs";
-    ui.dot_notif.set_size_request(if on_notifs { 20 } else { 7 }, 7);
-    ui.dot_cc.set_size_request(if on_notifs { 7 } else { 20 }, 7);
-    if on_notifs {
-        ui.dot_notif.add_css_class("on");
-        ui.dot_cc.remove_css_class("on");
-    } else {
-        ui.dot_cc.add_css_class("on");
-        ui.dot_notif.remove_css_class("on");
-    }
+    paint_nav(ui);
 }
 
 fn refresh_full(ui: &Rc<Ui>) {
@@ -1746,10 +1892,16 @@ fn refresh_full(ui: &Rc<Ui>) {
     ui.window.grab_focus();
     (ui.render_notifs)();
     show_pager_page(ui, "cc");
-    refresh_basics(&mut ui.sys.borrow_mut());
     apply_theme(ui);
+    // Paint instantly with the last known state; the fresh
+    // subprocess bundle lands a moment later (see
+    // refresh_basics_async), repaints, and only then is the
+    // visible page's list rebuilt from the new data.
     refresh_widgets(ui);
-    rebuild_current_list(ui);
+    refresh_basics_async(
+        ui,
+        Some(Rc::new(|ui: &Rc<Ui>| rebuild_current_list(ui))),
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -1799,6 +1951,29 @@ fn toggle_zoom(ui: &Rc<Ui>) {
     later(ui.clone(), 500, false);
 }
 
+/// Hardware encoding for the recorder when the machine offers
+/// it: a DRM render node plus ffmpeg's h264_vaapi encoder means
+/// wf-recorder can encode on the GPU (any VAAPI-capable vendor)
+/// at a fraction of the software x264 cost. Returns None when
+/// either piece is missing, and the recording then keeps the
+/// software default. Probed on every start; both checks are
+/// cheap next to a recording session.
+fn vaapi_args() -> Option<Vec<String>> {
+    let node = (128..=135)
+        .map(|n| format!("/dev/dri/renderD{n}"))
+        .find(|p| std::path::Path::new(p).exists())?;
+    let encoders = cmd_out("ffmpeg", &["-hide_banner", "-encoders"])?;
+    if !encoders.contains("h264_vaapi") {
+        return None;
+    }
+    Some(vec![
+        "-c".to_string(),
+        "h264_vaapi".to_string(),
+        "-d".to_string(),
+        node,
+    ])
+}
+
 fn toggle_record(ui: &Rc<Ui>) {
     let mut started = false;
     {
@@ -1835,6 +2010,9 @@ fn toggle_record(ui: &Rc<Ui>) {
                     }
                 }
             }
+            if let Some(codec) = vaapi_args() {
+                args.extend(codec);
+            }
             args.push("-a".to_string());
             args.push("-f".to_string());
             args.push(file.clone());
@@ -1856,7 +2034,12 @@ fn toggle_record(ui: &Rc<Ui>) {
             .next()
             .unwrap_or("")
             .to_string();
-        cmd_run(
+        // Fire-and-forget, never cmd_run: this shell owns the
+        // notification service, so a blocking notify-send waits
+        // for a reply only this same main loop can produce and
+        // the whole interface freezes until the D-Bus timeout
+        // (the old "screen recording freezes the shell" bug).
+        cmd_spawn(
             "notify-send",
             &["-a", "Screencast", "-t", "4000", "Screencast recording", &file_name],
         );
@@ -2696,6 +2879,28 @@ fn start_notification_server(
 /// the pop grows out of it.
 fn place_cc(ui: &Rc<Ui>) {
     use crate::barcfg::BarPos as P;
+    use gtk4_layer_shell::{Edge, LayerShell};
+    let win = &ui.window;
+    match crate::barcfg::get().position {
+        P::Top => {
+            win.set_anchor(Edge::Right, true);
+            win.set_anchor(Edge::Top, true);
+            win.set_anchor(Edge::Bottom, false);
+            win.set_anchor(Edge::Left, false);
+        }
+        P::Left => {
+            win.set_anchor(Edge::Left, true);
+            win.set_anchor(Edge::Bottom, true);
+            win.set_anchor(Edge::Right, false);
+            win.set_anchor(Edge::Top, false);
+        }
+        _ => {
+            win.set_anchor(Edge::Right, true);
+            win.set_anchor(Edge::Bottom, true);
+            win.set_anchor(Edge::Top, false);
+            win.set_anchor(Edge::Left, false);
+        }
+    }
     let pose = &ui.pose;
     match crate::barcfg::get().position {
         P::Top => ui.backdrop.reorder_child_after(&ui.backdrop_spacer, Some(pose)),
@@ -2713,6 +2918,127 @@ fn place_cc(ui: &Rc<Ui>) {
     pose.set_margin_top(mt);
     pose.set_margin_bottom(mb);
     pose.set_anchor(ax, ay);
+}
+
+/// Centre the panel on the bar pill that opens
+/// it, on a seat frozen per bar layout like the
+/// popovers': the pill's live spot wanders as
+/// indicators come and go, so a seat recomputed
+/// at every open would land in a different place
+/// each time. The seat follows the pill's centre
+/// but is clamped to the output's edges — the
+/// wall: on a spanning bar the pill rests too
+/// close to the corner for the panel to centre
+/// on it, so there the panel hugs the wall
+/// instead, as it always has. Openings that did
+/// not come from the pill (the power page) reuse
+/// the frozen seat when there is one.
+fn seat_cc(ui: &Rc<Ui>, pill: Option<&Button>) {
+    use crate::barcfg::BarPos as P;
+    let pos = crate::barcfg::get().position;
+    let Some(monitor) = ui.window.monitor() else {
+        return;
+    };
+    let geo = monitor.geometry();
+    let bar = pill
+        .and_then(|b| b.root())
+        .and_then(|r| r.downcast::<ApplicationWindow>().ok());
+    let key = bar.as_ref().map(|bar| {
+        let (off, dim) = match pos {
+            P::Bottom | P::Top => {
+                (crate::panels::bar_axis_offset(bar, &geo, true), bar.width())
+            }
+            P::Left | P::Right => {
+                (crate::panels::bar_axis_offset(bar, &geo, false), bar.height())
+            }
+        };
+        (
+            match pos {
+                P::Bottom => 0u8,
+                P::Top => 1,
+                P::Left => 2,
+                P::Right => 3,
+            },
+            (geo.x(), geo.y(), geo.width(), geo.height()),
+            off,
+            dim,
+        )
+    });
+    if let (Some(key), Some((k, seat))) = (key, ui.seat.get()) {
+        if k == key {
+            apply_cc_seat(ui, pos, seat);
+            return;
+        }
+    }
+    let (Some(key), Some(pill), Some(bar)) = (key, pill, bar) else {
+        return;
+    };
+    if bar.width() <= 0 || bar.height() <= 0 {
+        return;
+    }
+    let Some(bounds) = pill.compute_bounds(&bar) else {
+        return;
+    };
+    let seat = match pos {
+        P::Bottom | P::Top => {
+            let off = crate::panels::bar_axis_offset(&bar, &geo, true);
+            let cx = off + (bounds.x() + bounds.width() / 2.0).round() as i32;
+            let nat = ui.pose.measure(gtk4::Orientation::Horizontal, -1).1
+                + ui.pose.margin_start()
+                + ui.pose.margin_end();
+            let content = nat - ui.pose.margin_end();
+            let margin = ((geo.width() - cx) - content / 2)
+                .clamp(8, (geo.width() - content - 8).max(8));
+            let frac = ((cx - (geo.width() - margin - nat)) as f32
+                / nat.max(1) as f32)
+                .clamp(0.0, 1.0);
+            (margin, frac)
+        }
+        P::Left | P::Right => {
+            let off = crate::panels::bar_axis_offset(&bar, &geo, false);
+            let cy = off + (bounds.y() + bounds.height() / 2.0).round() as i32;
+            let nat = ui.pose.measure(gtk4::Orientation::Vertical, -1).1
+                + ui.pose.margin_top()
+                + ui.pose.margin_bottom();
+            let content = nat - ui.pose.margin_bottom();
+            let margin = ((geo.height() - cy) - content / 2)
+                .clamp(8, (geo.height() - content - 8).max(8));
+            let frac = ((cy - (geo.height() - margin - nat)) as f32
+                / nat.max(1) as f32)
+                .clamp(0.0, 1.0);
+            (margin, frac)
+        }
+    };
+    ui.seat.set(Some((key, seat)));
+    apply_cc_seat(ui, pos, seat);
+}
+
+/// Put the Control Center's frozen seat in
+/// place: the margin on the bar's axis, and the
+/// pose growing from the pill's spot along that
+/// axis instead of from the corner it used to
+/// hug.
+fn apply_cc_seat(ui: &Rc<Ui>, pos: crate::barcfg::BarPos, seat: (i32, f32)) {
+    use crate::barcfg::BarPos as P;
+    let (margin, frac) = seat;
+    match pos {
+        P::Bottom => {
+            ui.pose.set_margin_end(margin);
+            ui.pose.set_anchor(frac, 1.0);
+        }
+        P::Top => {
+            ui.pose.set_margin_end(margin);
+            ui.pose.set_anchor(frac, 0.0);
+        }
+        P::Left => {
+            ui.pose.set_margin_bottom(margin);
+            ui.pose.set_anchor(0.0, frac);
+        }
+        P::Right => {
+            ui.pose.set_margin_bottom(margin);
+            ui.pose.set_anchor(1.0, frac);
+        }
+    }
 }
 
 pub fn build_control_center(app: &Application) -> ControlCenter {
@@ -2733,14 +3059,20 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     crate::pin_to_primary(&window);
     window.set_namespace(Some("jml-shell-control-center"));
     window.set_layer(Layer::Top);
-    // The window covers the whole output so a click anywhere
-    // outside the card closes the panel (the card keeps its
-    // bottom-right place inside it), and OnDemand keyboard
-    // access lets Escape close it too.
+    // The window hugs the card (place_cc seats it
+    // against the bar's edge on every bar position):
+    // a fullscreen surface costs a full-output frame
+    // per animation tick, which pushed the big panels'
+    // close past the vsync edge into half rate, while
+    // a card-sized surface stays inside one interval
+    // at any refresh rate. Outside presses close the
+    // panel through key-focus loss (see the is-active
+    // watcher below), and OnDemand keyboard access
+    // lets Escape close it too.
     window.set_anchor(Edge::Right, true);
     window.set_anchor(Edge::Bottom, true);
-    window.set_anchor(Edge::Top, true);
-    window.set_anchor(Edge::Left, true);
+    window.set_anchor(Edge::Top, false);
+    window.set_anchor(Edge::Left, false);
     window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
 
     let provider = gtk4::CssProvider::new();
@@ -2963,6 +3295,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     // The renderer is created after the card handlers that call
     // it, so they reach it through this slot.
     let render_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    // The rail's notification badge is built with the panel,
+    // after this renderer exists, so the renderer reaches it
+    // through a slot the same way.
+    let badge_slot: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let notif_changed: Rc<dyn Fn()> = {
         let slot = render_slot.clone();
         Rc::new(move || {
@@ -2975,6 +3311,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     let render_notifs: Rc<dyn Fn()> = {
         let list = notif_list.clone();
         let count = notif_count.clone();
+        let badge = badge_slot.clone();
         let scroll = notif_scroll.clone();
         let empty = notif_empty.clone();
         let store = notif_store.clone();
@@ -2987,6 +3324,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             }
             let items = store.borrow().clone();
             count.set_text(&items.len().to_string());
+            if let Some(badge) = badge.borrow().as_ref() {
+                badge.set_visible(!items.is_empty());
+            }
             scroll.set_visible(!items.is_empty());
             empty.set_visible(items.is_empty());
             let theme = gdk::Display::default()
@@ -3197,34 +3537,59 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     pager.add_named(&notif_page, Some("notifs"));
     pager.set_visible_child_name("cc");
 
-    let dots = GtkBox::new(Orientation::Horizontal, 6);
-    dots.set_halign(gtk4::Align::Center);
-    dots.set_margin_top(12);
-    dots.set_margin_bottom(14);
-    // Plain boxes, not buttons: a button's theme minimum height
-    // would blow the 7px dots up into circles.
-    let dot_notif = GtkBox::new(Orientation::Horizontal, 0);
-    dot_notif.add_css_class("qs-dot");
-    dot_notif.set_size_request(7, 7);
-    dot_notif.set_valign(gtk4::Align::Center);
-    let dot_cc = GtkBox::new(Orientation::Horizontal, 0);
-    dot_cc.add_css_class("qs-dot");
-    dot_cc.add_css_class("on");
-    dot_cc.set_size_request(20, 7);
-    dot_cc.set_valign(gtk4::Align::Center);
-    dots.append(&dot_notif);
-    dots.append(&dot_cc);
+    // ---------- rail: the panel's page navigation ----------
+    // Two icon buttons down a surface-coloured strip on the
+    // card's left edge (the strip itself is painted by the
+    // card, see SquircleCard::set_rail): the sliders open the
+    // Control Center page, the bell the notifications page.
+    // The bell carries a small badge while notifications are
+    // waiting in the list.
+    let nav_cc_img = glyph_image("sliders", theme0.icon, 23);
+    let nav_cc = Button::new();
+    nav_cc.add_css_class("cc-nav");
+    nav_cc.add_css_class("on");
+    nav_cc.set_focusable(false);
+    nav_cc.set_halign(gtk4::Align::Center);
+    nav_cc.set_child(Some(&nav_cc_img));
+    nav_cc.set_tooltip_text(Some("Control Center"));
+    let nav_notif_img = glyph_image("bell", theme0.icon, 23);
+    let nav_notif = Button::new();
+    nav_notif.add_css_class("cc-nav");
+    nav_notif.set_focusable(false);
+    nav_notif.set_halign(gtk4::Align::Center);
+    nav_notif.set_child(Some(&nav_notif_img));
+    nav_notif.set_tooltip_text(Some("Notifications"));
+    let nav_badge = GtkBox::new(Orientation::Horizontal, 0);
+    nav_badge.add_css_class("cc-badge");
+    nav_badge.set_size_request(10, 10);
+    nav_badge.set_halign(gtk4::Align::End);
+    nav_badge.set_valign(gtk4::Align::Start);
+    nav_badge.set_margin_top(6);
+    nav_badge.set_margin_end(6);
+    nav_badge.set_can_target(false);
+    nav_badge.set_visible(false);
+    let nav_notif_wrap = gtk4::Overlay::new();
+    nav_notif_wrap.set_halign(gtk4::Align::Center);
+    nav_notif_wrap.set_child(Some(&nav_notif));
+    nav_notif_wrap.add_overlay(&nav_badge);
+    *badge_slot.borrow_mut() = Some(nav_badge);
+    let rail = GtkBox::new(Orientation::Vertical, 10);
+    rail.set_size_request(68, -1);
+    rail.set_margin_top(16);
+    rail.append(&nav_cc);
+    rail.append(&nav_notif_wrap);
 
-    let panel = GtkBox::new(Orientation::Vertical, 0);
+    let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("qs-panel");
-    panel.set_size_request(464, 580);
+    panel.set_size_request(532, 547);
+    panel.append(&rail);
     panel.append(&pager);
-    panel.append(&dots);
     // The card's corners are the superellipse (G2)
     // shape, painted by SquircleCard; the qs-panel
     // box itself is transparent now.
     let panel = crate::squircle::SquircleCard::new(&panel, 36.0);
     panel.set_color(load_theme().panel_bg);
+    panel.set_rail(68.0, load_theme().panel_surface);
     // The open/close pose wraps the card (see
     // crate::anim); the margins and alignment live on
     // the wrapper, the card fills it.
@@ -3244,25 +3609,6 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         move |e| pose.set_anim(e)
     });
     {
-        // A press anywhere outside the card closes the panel.
-        let win = window.clone();
-        let anim = cc_anim.clone();
-        let card = panel.clone();
-        let base = backdrop.clone();
-        let gesture = gtk4::GestureClick::new();
-        gesture.set_button(gdk::BUTTON_PRIMARY);
-        gesture.connect_pressed(move |_, _, x, y| {
-            let inside = card
-                .compute_bounds(&base)
-                .map(|b| b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32)))
-                .unwrap_or(false);
-            if !inside {
-                anim.hide();
-            }
-        });
-        backdrop.add_controller(gesture);
-    }
-    {
         let anim = cc_anim.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -3274,6 +3620,22 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         });
         window.add_controller(keys);
     }
+    {
+        // The window hugs the card, so no backdrop is
+        // left to catch presses outside it. Instead the
+        // panel closes when it loses key focus, which
+        // is what a press anywhere else causes; a press
+        // inside the card keeps the focus here. hide()
+        // is a no-op while the panel is not open, so
+        // the focus loss caused by the close itself is
+        // harmless.
+        let anim = cc_anim.clone();
+        window.connect_notify_local(Some("is-active"), move |win, _| {
+            if !win.is_active() {
+                anim.hide();
+            }
+        });
+    }
     window.set_visible(false);
 
     let mut sys = Sys {
@@ -3283,6 +3645,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     };
     refresh_basics(&mut sys);
 
+    let (basics_tx, basics_rx) = async_channel::unbounded::<Basics>();
     let ui = Rc::new(Ui {
         window: window.clone(),
         anim: cc_anim.clone(),
@@ -3292,12 +3655,20 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         pose: pose.clone(),
         backdrop: backdrop.clone(),
         backdrop_spacer: backdrop_spacer.clone(),
-        dot_notif,
-        dot_cc,
+        nav_cc,
+        nav_notif,
+        nav_cc_img,
+        nav_notif_img,
+        seat: Cell::new(None),
         provider,
         theme: RefCell::new(theme0),
         sys: RefCell::new(sys),
         guard: Cell::new(false),
+        poll_in_flight: Cell::new(false),
+        pending_after: RefCell::new(Vec::new()),
+        pending_basics: RefCell::new(None),
+        landing_armed: Cell::new(false),
+        basics_tx,
         uptime,
         wifi,
         bt,
@@ -3342,12 +3713,13 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     }
     {
         let ui2 = ui.clone();
-        clickable(&ui.dot_notif, move || show_pager_page(&ui2, "notifs"));
+        ui.nav_cc.connect_clicked(move |_| show_pager_page(&ui2, "cc"));
     }
     {
         let ui2 = ui.clone();
-        clickable(&ui.dot_cc, move || show_pager_page(&ui2, "cc"));
+        ui.nav_notif.connect_clicked(move |_| show_pager_page(&ui2, "notifs"));
     }
+    paint_nav(&ui);
     {
         // Swipe between the two panel pages. Drags that start on a
         // control are claimed by that control's own gesture first,
@@ -3568,27 +3940,36 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let Some(ui) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if ui.window.is_visible() {
-            refresh_basics(&mut ui.sys.borrow_mut());
-            refresh_widgets(&ui);
-            match ui.stack.visible_child_name().as_deref() {
-                Some("bluetooth") => {
-                    load_devs(&mut ui.sys.borrow_mut());
-                    rebuild_bt_list(&ui);
-                }
-                Some("audio") => {
-                    load_sinks(&mut ui.sys.borrow_mut());
-                    rebuild_audio_list(&ui);
-                }
-                Some("profiles") => rebuild_profile_list(&ui),
-                Some("wifi") => {
-                    if ui.prompt_ssid.borrow().is_none() && !ui.hidden_form.get() {
-                        load_nets(&mut ui.sys.borrow_mut());
-                        rebuild_wifi_list(&ui);
+        // The tick also steps aside while a show or hide
+        // animation is running: even the widget repaint and
+        // the page list rebuilds stay out of the animation,
+        // and the skipped round is caught up 2 s later.
+        if ui.window.is_visible() && !ui.anim.is_animating() {
+            refresh_basics_async(
+                &ui,
+                Some(Rc::new(|ui: &Rc<Ui>| {
+                    match ui.stack.visible_child_name().as_deref() {
+                        Some("bluetooth") => {
+                            load_devs(&mut ui.sys.borrow_mut());
+                            rebuild_bt_list(ui);
+                        }
+                        Some("audio") => {
+                            load_sinks(&mut ui.sys.borrow_mut());
+                            rebuild_audio_list(ui);
+                        }
+                        Some("profiles") => rebuild_profile_list(ui),
+                        Some("wifi") => {
+                            if ui.prompt_ssid.borrow().is_none()
+                                && !ui.hidden_form.get()
+                            {
+                                load_nets(&mut ui.sys.borrow_mut());
+                                rebuild_wifi_list(ui);
+                            }
+                        }
+                        _ => {}
                     }
-                }
-                _ => {}
-            }
+                })),
+            );
         }
         glib::ControlFlow::Continue
     });
@@ -3634,6 +4015,18 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         ui.window.add_controller(keys);
     }
 
+    {
+        // Drain the basics channel: each collected bundle
+        // is landed by land_basics, which holds it back
+        // while a panel animation is running.
+        let ui2 = ui.clone();
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(b) = basics_rx.recv().await {
+                land_basics(&ui2, b);
+            }
+        });
+    }
+
     let refresh_ui = ui.clone();
     let page_ui = ui.clone();
     THEME_HOOK.with(|slot| {
@@ -3662,6 +4055,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     return;
                 }
                 place_cc(&power_ui);
+                seat_cc(&power_ui, None);
                 crate::panels::close_others("control-center");
                 refresh_full(&power_refresh);
                 show_pager_page(&power_ui, "cc");
@@ -3672,11 +4066,12 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         toggle: {
             let anim = cc_anim.clone();
             let ui_t = ui.clone();
-            Rc::new(move || {
+            Rc::new(move |pill: &Button| {
                 if anim.is_open() {
                     anim.hide();
                 } else {
                     place_cc(&ui_t);
+                    seat_cc(&ui_t, Some(pill));
                     crate::panels::close_others("control-center");
                     refresh_full(&ui_t);
                     // Every open starts from the main

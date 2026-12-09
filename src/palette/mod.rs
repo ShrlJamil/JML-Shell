@@ -9,7 +9,10 @@
 //! Choices live in state.json next to everything else:
 //! `dynamic_color` (bool), `color_style` (a Style id),
 //! `dark_mode` (bool), and `seed_by_wallpaper`, a map from
-//! wallpaper path to the seed the user picked for it. A
+//! wallpaper path to the seed the user picked for it.
+//! `picked_by_wallpaper` holds the eyedropper picks per
+//! wallpaper, which the palette row shows alongside the
+//! extracted candidates. A
 //! wallpaper with no recorded pick gets the best extracted
 //! candidate; a wallpaper the user has never seen themed
 //! before is the only one that starts from the automatic
@@ -237,10 +240,12 @@ pub(crate) fn current_theme() -> Theme {
     generate_theme(wallpaper.as_deref())
 }
 
-fn notify_theme_changed() {
+pub(crate) fn notify_theme_changed() {
+    crate::anim::invalidate_frozen();
     crate::bar::refresh_bar_theme();
     crate::control_center::refresh_theme();
     crate::settings::reload_theme();
+    crate::control_center::qs_scale::refresh_all_colors();
     crate::colorexport::apply();
 }
 
@@ -332,6 +337,62 @@ pub(crate) fn set_seed_for_current(seed: Rgb) {
     let settings = load_settings();
     regenerate_from_record(&settings);
     notify_theme_changed();
+}
+
+/// Record an eyedropper pick for the current
+/// wallpaper, so the palette row can keep showing it
+/// next to the extracted candidates. The pick itself
+/// becomes the seed through set_seed_for_current,
+/// which the picker calls as well; this list is only
+/// the row's memory, capped at the last eight picks
+/// per wallpaper so the row cannot grow without end.
+pub(crate) fn add_pick_for_current(pick: Rgb) {
+    let Some(wallpaper) = current_wallpaper() else {
+        return;
+    };
+    let key = wallpaper.to_string_lossy().to_string();
+    let state = state_value();
+    let mut list: Vec<String> = state
+        .get("picked_by_wallpaper")
+        .and_then(|m| m.get(&key))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let css = pick.css();
+    if list.contains(&css) {
+        return;
+    }
+    list.push(css);
+    while list.len() > 8 {
+        list.remove(0);
+    }
+    let mut map = state.get("picked_by_wallpaper").cloned().unwrap_or(json!({}));
+    if !map.is_object() {
+        map = json!({});
+    }
+    map[key] = json!(list);
+    merge_state("picked_by_wallpaper", map);
+}
+
+/// The eyedropper picks recorded for one wallpaper,
+/// in the order they were picked.
+pub(crate) fn picked_for(path: &Path) -> Vec<Rgb> {
+    let key = path.to_string_lossy();
+    state_value()
+        .get("picked_by_wallpaper")
+        .and_then(|m| m.get(key.as_ref()))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(Rgb::from_hex)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The extracted candidates for an image, for the

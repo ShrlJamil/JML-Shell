@@ -85,6 +85,50 @@ pub(crate) fn load_theme() -> Theme {
     crate::palette::current_theme()
 }
 
+/// The shell-wide transparency preference: one
+/// switch in state.json ("transparency_enabled").
+/// It belongs to the sidebar zones only: the start
+/// menu's left rail, the Settings rail, and the
+/// Control Center's rail, whose paint reads its
+/// alpha through zone_alpha(). Panel backgrounds
+/// proper always stay opaque.
+pub(crate) fn transparency_enabled() -> bool {
+    read_json(&crate::state_json_path())
+        .and_then(|root| root["transparency_enabled"].as_bool())
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_transparency_enabled(on: bool) {
+    let path = crate::state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // Merge: state.json is shared with the shell's
+    // other keys.
+    let mut root = read_json(&path).unwrap_or_else(|| serde_json::json!({}));
+    root["transparency_enabled"] = serde_json::json!(on);
+    if let Ok(text) = serde_json::to_string(&root) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// The alpha the shared panel background paints
+/// with: fully opaque normally, eased when the
+/// transparency switch is on. A fixed step for
+/// now; a slider can drive this later without
+/// touching the paint sites.
+/// The alpha the sidebar zones paint at: glass
+/// (90% surface over whatever sits behind the
+/// panel) while the transparency switch is on,
+/// fully opaque while it is off.
+pub(crate) fn zone_alpha() -> f64 {
+    if transparency_enabled() {
+        0.90
+    } else {
+        1.0
+    }
+}
+
 pub(crate) fn theme_css(t: &Theme) -> String {
     format!(
         "
@@ -141,6 +185,9 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-x {{ font-size: 15px; color: {muted}; }}
 .qs-dot {{ background-image: none; background-color: {muted}; opacity: 0.45; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-dot.on {{ background-color: {active}; opacity: 1; }}
+.cc-nav {{ background: transparent; background-image: none; border: none; box-shadow: none; border-radius: 14px; padding: 0; min-width: 44px; min-height: 44px; }}
+.cc-nav.on {{ background-color: {active}; }}
+.cc-badge {{ background-color: #ff453a; border-radius: 999px; }}
 .qs-row {{ background-color: {sunken}; border-radius: 14px; padding: 0 12px; }}
 .qs-row.qs-hover {{ background-color: {surface}; }}
 .qs-row-name {{ font-size: 13px; color: {text}; }}
@@ -149,7 +196,9 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-back:hover {{ background-color: {surface}; }}
 .qs-menubtn {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-menubtn:hover {{ background-color: {hover}; }}
-.qs-pop {{ background-color: {raised}; border-radius: 10px; padding: 6px; }}
+.qs-pop {{ background: transparent; box-shadow: none; }}
+.qs-pop > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
+.qs-pop > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
 .qs-popbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; color: {text}; }}
 .qs-popbtn:hover {{ background-color: {hover}; }}
 .qs-entry {{ background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; min-height: 34px; padding: 0 10px; font-size: 12px; }}
@@ -228,9 +277,12 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .sm-filemod {{ font-size: 12px; color: {muted}; }}
 .sm-fileview row {{ background-color: transparent; padding: 0; }}
 .sm-fileview row:selected .sm-filerow {{ background-color: {selbg}; }}
-.sm-rowmenu {{ opacity: 0; background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 1px 4px; min-height: 0; min-width: 0; color: {text}; }}
-.sm-rowmenu:hover {{ background-color: {hover}; opacity: 1; }}
-.sm-rowmenu:active, .sm-rowmenu:checked {{ background-image: none; background-color: {hover}; box-shadow: none; opacity: 1; }}
+.sm-rowmenu {{ opacity: 0; border-radius: 6px; color: {text}; }}
+.sm-rowmenu > button {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 1px 4px; min-height: 0; min-width: 0; }}
+.sm-rowmenu:hover {{ opacity: 1; }}
+.sm-rowmenu:hover > button {{ background-color: {hover}; }}
+.sm-rowmenu:active, .sm-rowmenu:checked {{ opacity: 1; }}
+.sm-rowmenu > button:active, .sm-rowmenu > button:checked {{ background-color: {hover}; }}
 .sm-fileview row:selected .sm-rowmenu, .sm-fileview row:hover .sm-rowmenu {{ opacity: 1; }}
 .sm-gridview {{ background-color: transparent; }}
 .sm-gridview row {{ background-color: transparent; }}
@@ -261,8 +313,8 @@ popover.menu modelbutton label {{ color: {text}; }}
 .sm-greetdate {{ font-size: 12.5px; color: rgba(255,255,255,0.88); text-shadow: 0 1px 6px rgba(0,0,0,0.45); }}
 .sm-greetclock {{ font-size: 42px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 10px rgba(0,0,0,0.45); }}
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
-.set-window {{ background-color: {panel_bg}; color: {text}; font-family: '{font}'; }}
-.set-rail {{ background-color: {surface_a90}; }}
+.set-window {{ background-color: transparent; color: {text}; font-family: '{font}'; }}
+.set-rail {{ background-color: {surface_zone}; }}
 .set-body {{ background-color: {panel_bg}; }}
 .set-title {{ font-size: 16px; font-weight: 700; color: {text}; }}
 .set-closebtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; color: {icon}; }}
@@ -287,8 +339,6 @@ levelbar.set-level block.empty {{ background-color: transparent; border: none; }
 .set-row-label {{ font-size: 13px; color: {muted}; }}
 .set-row-value {{ font-size: 13px; font-weight: 600; color: {text}; }}
 .set-wp-card {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
-.set-wp-card:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {hover}; }}
-.set-wp-active, .set-wp-active:hover {{ background-color: transparent; box-shadow: inset 0 0 0 2px {active}; }}
 .set-wp-name {{ font-size: 11px; color: {muted}; }}
 .set-mode-emblem {{ background-color: {sunken}; border-radius: 999px; }}
 .set-mode-card {{ background-image: none; background-color: {surface}; border: none; box-shadow: none; border-radius: 14px; padding: 14px 12px 12px; }}
@@ -340,10 +390,14 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-empty-icon {{ color: {muted}; }}
 ",
         panel_bg = t.panel_bg.css(),
-        surface_a90 = format!(
-            "rgba({},{},{},0.90)",
-            t.panel_surface.0, t.panel_surface.1, t.panel_surface.2
-        ),
+        surface_zone = if transparency_enabled() {
+            format!(
+                "rgba({},{},{},0.90)",
+                t.panel_surface.0, t.panel_surface.1, t.panel_surface.2
+            )
+        } else {
+            t.panel_surface.css()
+        },
         surface = t.panel_surface.css(),
         raised = t.panel_raised.css(),
         sunken = t.sunken.css(),

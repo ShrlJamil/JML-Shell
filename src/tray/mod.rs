@@ -61,11 +61,18 @@ struct Item {
     service: String,
     path: String,
     proxy: gio::DBusProxy,
+    /// Held for the item's lifetime: dropping the item
+    /// unsubscribes its change signals.
+    _sub: gio::SignalSubscription,
 }
 
 struct Shared {
     conn: gio::DBusConnection,
     items: RefCell<Vec<Item>>,
+    /// The NameOwnerChanged subscription that drops items
+    /// whose owner left the bus, held for the watcher's
+    /// lifetime.
+    watch_sub: RefCell<Option<gio::SignalSubscription>>,
     flow: gtk4::FlowBox,
     button: Button,
     window: ApplicationWindow,
@@ -155,8 +162,18 @@ fn align_cards(shared: &Shared) {
     }
     // Centre each card on the chevron: the end margin
     // is whatever puts the card's middle over the
-    // button's middle, clamped to the screen.
-    let center = bounds.x() + bounds.width() / 2.0;
+    // button's middle, clamped to the screen. The
+    // button's bounds are in the bar window's frame;
+    // the margin is in the monitor's, and the two
+    // only agree when the bar spans the output, so
+    // the centre is shifted by the bar window's own
+    // offset on the output first.
+    let Some(monitor) = shared.window.monitor() else {
+        return;
+    };
+    let geo = monitor.geometry();
+    let off = crate::panels::bar_axis_offset(&shared.bar_window, &geo, true);
+    let center = off as f32 + bounds.x() + bounds.width() / 2.0;
     for pose in [&shared.flyout_pose, &shared.menu_pose] {
         // The caller passes the width to trust: a
         // pre-show measure of the flow box is unstable
@@ -171,8 +188,8 @@ fn align_cards(shared: &Shared) {
         if card_w <= 0 {
             continue;
         }
-        let margin = (win_w as f32 - (center + card_w as f32 / 2.0)).round() as i32;
-        let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
+        let margin = (geo.width() as f32 - (center + card_w as f32 / 2.0)).round() as i32;
+        let margin = margin.clamp(8, (geo.width() - card_w - 8).max(8));
         pose.set_margin_end(margin);
     }
 }
@@ -435,9 +452,9 @@ fn open_item_menu(shared: &Rc<Shared>, service: &str, menu_path: &str) {
 
 // ---------- popup windows ----------
 
-/// A fullscreen transparent backdrop window with one card in
-/// the bottom-right corner: the same outside-click and Escape
-/// behaviour as the shell's other panels. Returns the window
+/// A card-sized window with one card in the bottom-right
+/// corner: the same key-focus-loss and Escape behaviour
+/// as the shell's other panels. Returns the window
 /// and the box that holds the card's content.
 fn popup_window(
     app: &Application,
@@ -459,9 +476,12 @@ fn popup_window(
     crate::pin_to_primary(&window);
     window.set_namespace(Some(namespace));
     window.set_layer(Layer::Top);
-    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-        window.set_anchor(edge, true);
-    }
+    // The window hugs the card: a fullscreen surface
+    // costs a full-output frame per animation tick,
+    // which pushed the big panels' animations into
+    // half rate.
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Bottom, true);
     window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
     let backdrop = Box::new(Orientation::Vertical, 0);
     let spacer = Box::new(Orientation::Vertical, 0);
@@ -516,22 +536,18 @@ fn popup_window(
         });
     }
     {
-        let card_hit = card.clone();
-        let win = window.clone();
-        let click = GestureClick::new();
-        click.set_button(1);
-        click.connect_pressed(move |_, _, x, y| {
-            let point = gtk4::graphene::Point::new(x as f32, y as f32);
-            let inside = card_hit
-                .compute_bounds(&win)
-                .map(|b| b.contains_point(&point))
-                .unwrap_or(false);
-            if !inside {
+        // No backdrop is left to catch outside presses;
+        // the window closes when it loses key focus,
+        // which is what a press anywhere else causes.
+        // (Focus is grabbed on show, above.)
+        let hide = hide.clone();
+        window.connect_notify_local(Some("is-active"), move |win, _| {
+            if !win.is_active() {
                 hide();
             }
         });
-        backdrop.add_controller(click);
     }
+    crate::panels::track_window("tray", &window);
     window.set_visible(false);
     (window, card, backdrop, spacer, pose, hide_slot)
 }
@@ -641,16 +657,16 @@ fn start_watcher(shared: &Rc<Shared>) {
                                 // Send + Sync callbacks, which an
                                 // Rc-capturing closure is not.
                                 let shared_p = shared_c.clone();
-                                conn.signal_subscribe(
+                                let sub = conn.subscribe_to_signal(
                                     Some(&service),
                                     Some(ITEM_IFACE),
                                     None,
                                     Some(&path),
                                     None,
                                     gio::DBusSignalFlags::NONE,
-                                    move |_, _, _, _, signal, _| {
+                                    move |sig| {
                                         if matches!(
-                                            signal,
+                                            sig.signal_name,
                                             "NewIcon"
                                                 | "NewAttentionIcon"
                                                 | "NewOverlayIcon"
@@ -666,6 +682,7 @@ fn start_watcher(shared: &Rc<Shared>) {
                                     service,
                                     path,
                                     proxy,
+                                    _sub: sub,
                                 });
                                 let _ = conn.emit_signal(
                                     None,
@@ -716,14 +733,16 @@ fn start_watcher(shared: &Rc<Shared>) {
     }
     // Drop items whose owner vanished from the bus.
     let shared_n = shared.clone();
-    conn.signal_subscribe(
+    *shared.watch_sub.borrow_mut() = Some(conn.subscribe_to_signal(
         None,
         Some("org.freedesktop.DBus"),
         Some("NameOwnerChanged"),
         Some("/org/freedesktop/DBus"),
         None,
         gio::DBusSignalFlags::NONE,
-        move |conn, _, _, _, _, params| {
+        move |sig| {
+            let params = sig.parameters;
+            let conn = sig.connection;
             let Some((name, _old, new)) = params.get::<(String, String, String)>() else {
                 return;
             };
@@ -754,7 +773,7 @@ fn start_watcher(shared: &Rc<Shared>) {
                 rebuild(&shared_n);
             }
         },
-    );
+    ));
 }
 
 thread_local! {
@@ -838,6 +857,7 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     let shared = Rc::new(Shared {
         conn,
         items: RefCell::new(Vec::new()),
+        watch_sub: RefCell::new(None),
         flow,
         button: button.clone(),
         window: window.clone(),

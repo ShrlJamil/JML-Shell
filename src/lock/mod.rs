@@ -1612,8 +1612,8 @@ fn draw_ui(
     );
     }
 
-    // Password pill: frosted fill, a padlock at the left, the
-    // placeholder or dots left-aligned after it, and a circular
+    // Password pill: frosted fill, a padlock at the left, a row
+    // of progress circles left-aligned after it, and a circular
     // submit arrow at the right end.
     let pill_w = (w * 0.30).clamp(300.0, 430.0);
     let pill_h = 58.0;
@@ -1638,33 +1638,45 @@ fn draw_ui(
 
     paint_glyph(cr, &glyphs.lock, pill_x + 27.0, pill_cy, 19.0, 0.92);
     let content_x = pill_x + 48.0;
-    if snap.pw_len == 0 && snap.auth != AuthState::Checking {
-        draw_left(
-            cr,
-            "Enter password...",
-            "Roboto 15",
-            content_x,
-            pill_cy,
-            (1.0, 1.0, 1.0, 0.55),
-        );
-    } else {
-        let n = snap.pw_len.min(24);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
-        for i in 0..n {
-            cr.arc(
-                content_x + 5.0 + i as f64 * 15.0,
-                pill_cy,
-                4.6,
-                0.0,
-                std::f64::consts::TAU,
-            );
+
+    // Password progress as a row of circles: one filled circle
+    // per typed character, up to PW_SLOTS. Past the cap the
+    // row stays full, so the exact length of a longer password is
+    // never displayed. Unfilled slots stay as faint outlines, and
+    // during the failure feedback the squares turn red together
+    // with the pill ring.
+    const PW_SLOTS: usize = 12;
+    let filled = snap.pw_len.min(PW_SLOTS);
+    let submit_r = pill_h / 2.0 - 7.0;
+    let submit_cx = pill_x + pill_w - pill_h / 2.0;
+    let avail = (submit_cx - submit_r - 12.0) - content_x;
+    let pitch = (avail / PW_SLOTS as f64).min(21.0);
+    let sq = pitch * 0.62;
+    let (fill_col, line_col) = match snap.auth {
+        AuthState::Failed(_) => ((1.0, 0.45, 0.45, 0.95), (1.0, 0.45, 0.45, 0.38)),
+        _ => ((1.0, 1.0, 1.0, 0.95), (1.0, 1.0, 1.0, 0.35)),
+    };
+    for i in 0..PW_SLOTS {
+        let cx = content_x + i as f64 * pitch + pitch / 2.0;
+        cr.arc(cx, pill_cy, sq / 2.0, 0.0, std::f64::consts::TAU);
+        if i < filled {
+            cr.set_source_rgba(fill_col.0, fill_col.1, fill_col.2, fill_col.3);
             let _ = cr.fill();
+        } else {
+            cr.set_source_rgba(line_col.0, line_col.1, line_col.2, line_col.3);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
         }
+    }
+    // Caret resting in the next unfilled slot.
+    if filled < PW_SLOTS && snap.auth != AuthState::Checking {
+        let caret_x = content_x + filled as f64 * pitch + pitch / 2.0;
+        rounded_rect(cr, caret_x - 1.1, pill_cy - sq * 0.46, 2.2, sq * 0.92, 1.1);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
+        let _ = cr.fill();
     }
 
     // Submit arrow at the pill's right end.
-    let submit_r = pill_h / 2.0 - 7.0;
-    let submit_cx = pill_x + pill_w - pill_h / 2.0;
     let submit_hovered = snap.hover == Some(HoverTarget::Submit);
     cr.arc(submit_cx, pill_cy, submit_r, 0.0, std::f64::consts::TAU);
     cr.set_source_rgba(1.0, 1.0, 1.0, if submit_hovered { 1.0 } else { 0.88 });
@@ -1964,24 +1976,24 @@ pub(crate) fn watch_logind() {
             let Some(session_path) = logind_session_path(&conn) else {
                 return;
             };
-            let _ = conn.signal_subscribe(
+            let _lock_sub = conn.subscribe_to_signal(
                 Some("org.freedesktop.login1"),
                 Some("org.freedesktop.login1.Session"),
                 Some("Lock"),
                 Some(&session_path),
                 None,
                 gio::DBusSignalFlags::NONE,
-                |_, _, _, _, _, _| spawn_lock(),
+                |_| spawn_lock(),
             );
-            let _ = conn.signal_subscribe(
+            let _sleep_sub = conn.subscribe_to_signal(
                 Some("org.freedesktop.login1"),
                 Some("org.freedesktop.login1.Manager"),
                 Some("PrepareForSleep"),
                 Some("/org/freedesktop/login1"),
                 None,
                 gio::DBusSignalFlags::NONE,
-                |_, _, _, _, _, params| {
-                    if params.child_get::<bool>(0) {
+                |sig| {
+                    if sig.parameters.child_get::<bool>(0) {
                         if lock_before_sleep() {
                             spawn_lock();
                         }

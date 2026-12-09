@@ -370,6 +370,15 @@ pub fn set_primary_pref(mon: &DispMon) {
     let mut pref = primary_pref();
     if mon.internal {
         pref.kind = "internal".to_string();
+        // Clear the recorded identity with the kind: a
+        // stale external identity beside kind "internal"
+        // leaves the saved preference contradicting
+        // itself, and every reader resolves by kind.
+        pref.connector.clear();
+        pref.make.clear();
+        pref.model.clear();
+        pref.serial.clear();
+        pref.description.clear();
     } else {
         pref.kind = "external".to_string();
         pref.connector = mon.name.clone();
@@ -379,6 +388,10 @@ pub fn set_primary_pref(mon: &DispMon) {
         pref.description = mon.description.clone();
     }
     save_primary_pref(&pref);
+    // The shell's surfaces follow the primary live:
+    // re-pin them all to the monitor this preference
+    // now names, no restart.
+    crate::repin_all();
 }
 
 /// Translate the whole arrangement so the preferred

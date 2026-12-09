@@ -453,6 +453,7 @@ impl FilesPage {
         let list_scroll = ScrolledWindow::new();
         list_scroll.add_css_class("qs-scroll");
         list_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        list_scroll.set_propagate_natural_width(false);
         list_scroll.set_child(Some(&list));
         list_scroll.set_vexpand(true);
 
@@ -525,6 +526,7 @@ impl FilesPage {
         let grid_scroll = ScrolledWindow::new();
         grid_scroll.add_css_class("qs-scroll");
         grid_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        grid_scroll.set_propagate_natural_width(false);
         grid_scroll.set_child(Some(&grid));
         grid_scroll.set_vexpand(true);
 

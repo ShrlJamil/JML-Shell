@@ -24,6 +24,9 @@ pub struct PreviewViewInner {
     pub prev: RefCell<Option<gtk4::gdk::Texture>>,
     /// Fade progress, 0..1; 1 means settled.
     pub fade: Cell<f32>,
+    /// Frame-clock time the current fade started, in
+    /// microseconds; 0 until the first tick lands.
+    pub fade_start: Cell<i64>,
     pub radius: Cell<f32>,
     pub fixed: Cell<(i32, i32)>,
 }
@@ -106,9 +109,9 @@ impl PreviewView {
 
     /// A preview whose texture fades in: over the
     /// previous capture when there is one, out of the
-    /// dark canvas when there is not. A fixed step per
-    /// frame, the same micro-animation idiom as the rest
-    /// of the shell: about 150 ms end to end.
+    /// dark canvas when there is not. The fade runs on
+    /// elapsed frame-clock time, about 150 ms end to
+    /// end at any refresh rate.
     pub fn new_fading(
         prev: Option<&gtk4::gdk::Texture>,
         texture: &gtk4::gdk::Texture,
@@ -122,8 +125,15 @@ impl PreviewView {
         obj.imp().fade.set(0.0);
         *obj.imp().prev.borrow_mut() = prev.cloned();
         *obj.imp().texture.borrow_mut() = Some(texture.clone());
-        obj.add_tick_callback(|w, _| {
-            let p = w.imp().fade.get() + 0.11;
+        obj.add_tick_callback(|w, clock| {
+            let now = clock.frame_time();
+            let start = w.imp().fade_start.get();
+            if start == 0 {
+                w.imp().fade_start.set(now);
+                w.queue_draw();
+                return glib::ControlFlow::Continue;
+            }
+            let p = ((now - start) as f32 / 1000.0) / 150.0;
             if p >= 1.0 {
                 w.imp().fade.set(1.0);
                 w.queue_draw();

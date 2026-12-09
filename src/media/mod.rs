@@ -122,6 +122,13 @@ struct Service {
     // popover starved whichever lost the race (the
     // popover's icon went stale that way).
     subscribers: RefCell<Vec<async_channel::Sender<()>>>,
+    /// The NameOwnerChanged subscription that watches for
+    /// players arriving and leaving, held for the service's
+    /// lifetime.
+    name_sub: RefCell<Option<gio::SignalSubscription>>,
+    /// Each tracked player's own signal subscriptions,
+    /// keyed by bus name and dropped with the player.
+    player_subs: RefCell<HashMap<String, Vec<gio::SignalSubscription>>>,
 }
 
 thread_local! {
@@ -168,20 +175,23 @@ pub fn start() {
         seq: Cell::new(0),
         cava_wanted: Cell::new(false),
         subscribers: RefCell::new(Vec::new()),
+        name_sub: RefCell::new(None),
+        player_subs: RefCell::new(HashMap::new()),
     });
     SERVICE.with(|slot| *slot.borrow_mut() = Some(svc.clone()));
 
     // Arrivals and departures.
     {
         let svc_c = svc.clone();
-        svc.conn.signal_subscribe(
+        *svc.name_sub.borrow_mut() = Some(svc.conn.subscribe_to_signal(
             Some("org.freedesktop.DBus"),
             Some("org.freedesktop.DBus"),
             Some("NameOwnerChanged"),
             Some("/org/freedesktop/DBus"),
             None,
             gio::DBusSignalFlags::NONE,
-            move |conn, _, _, _, _, params| {
+            move |sig| {
+                let params = sig.parameters;
                 let Some((name, _old, new)) = params.get::<(String, String, String)>() else {
                     return;
                 };
@@ -190,12 +200,13 @@ pub fn start() {
                 }
                 if new.is_empty() {
                     svc_c.players.borrow_mut().remove(&name);
+                    svc_c.player_subs.borrow_mut().remove(&name);
                     notify(&svc_c);
                 } else {
-                    track_player(&svc_c, conn.clone(), &name);
+                    track_player(&svc_c, sig.connection.clone(), &name);
                 }
             },
-        );
+        ));
     }
     // Whoever is already here.
     if let Ok(reply) = svc.conn.call_sync(
@@ -230,17 +241,19 @@ fn track_player(svc: &Rc<Service>, conn: gio::DBusConnection, name: &str) {
     svc.players
         .borrow_mut()
         .insert(name.to_string(), PlayerInfo::new(name));
+    let mut subs: Vec<gio::SignalSubscription> = Vec::new();
     {
         let svc_c = svc.clone();
         let name_c = name.to_string();
-        conn.signal_subscribe(
+        subs.push(conn.subscribe_to_signal(
             Some(name),
             Some(PROPS_IFACE),
             Some("PropertiesChanged"),
             Some(PLAYER_PATH),
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, params| {
+            move |sig| {
+                let params = sig.parameters;
                 // (interface, changed a{sv}, invalidated as)
                 let Some(iface) = params.child_value(0).get::<String>() else {
                     return;
@@ -258,19 +271,20 @@ fn track_player(svc: &Rc<Service>, conn: gio::DBusConnection, name: &str) {
                 drop(players);
                 notify(&svc_c);
             },
-        );
+        ));
     }
     {
         let svc_c = svc.clone();
         let name_c = name.to_string();
-        conn.signal_subscribe(
+        subs.push(conn.subscribe_to_signal(
             Some(name),
             Some(PLAYER_IFACE),
             Some("Seeked"),
             Some(PLAYER_PATH),
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, params| {
+            move |sig| {
+                let params = sig.parameters;
                 let Some((pos,)) = params.get::<(i64,)>() else {
                     return;
                 };
@@ -282,8 +296,9 @@ fn track_player(svc: &Rc<Service>, conn: gio::DBusConnection, name: &str) {
                 drop(players);
                 notify(&svc_c);
             },
-        );
+        ));
     }
+    svc.player_subs.borrow_mut().insert(name.to_string(), subs);
     refresh_player(svc, name);
     // Identity comes from the root interface.
     if let Ok(reply) = svc.conn.call_sync(
@@ -899,19 +914,30 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
             glib::ControlFlow::Continue
         });
     }
-    // Marquee tick: redraw the title viewport at
-    // ~30fps while the chip is on screen. Cheap —
-    // one clipped text pass — and the draw itself
-    // stands still when the title fits.
+    // Marquee tick: redraw the title viewport on its
+    // own frame clock while the chip is on screen, so
+    // the scroll redraws at the display's refresh rate
+    // (a fixed 33 ms timer here before capped it at
+    // ~30 fps whatever the display ran). Cheap — one
+    // clipped text pass — and the draw itself stands
+    // still when the title fits.
+    let marquee_running = Rc::new(Cell::new(false));
     {
         let area_c = title_area.clone();
+        let running = marquee_running.clone();
         title_area.connect_map(move |_| {
+            if running.get() {
+                return;
+            }
+            running.set(true);
             let area_c = area_c.clone();
-            glib::timeout_add_local(Duration::from_millis(33), move || {
-                if !area_c.is_mapped() {
+            let running = running.clone();
+            area_c.add_tick_callback(move |area, _| {
+                if !area.is_mapped() {
+                    running.set(false);
                     return glib::ControlFlow::Break;
                 }
-                area_c.queue_draw();
+                area.queue_draw();
                 glib::ControlFlow::Continue
             });
         });
@@ -960,6 +986,15 @@ struct PopUi {
     pose: crate::anim::PoseWidget,
     backdrop: GtkBox,
     spacer: GtkBox,
+    /// The card's centred seat over the chip,
+    /// frozen per bar layout: the layout key (bar
+    /// position and monitor geometry) and the
+    /// margin it earned. See media_seat.
+    seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), i32)>>,
+    /// The card itself, kept for its fixed width:
+    /// the seat math reads the width the card will
+    /// actually be allocated from its size request.
+    card: GtkBox,
     app_label: Label,
     title: Label,
     artist: Label,
@@ -1088,14 +1123,12 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
     crate::pin_to_primary(&window);
     window.set_namespace(Some("jml-media-pop"));
     window.set_layer(gtk4_layer_shell::Layer::Top);
-    for edge in [
-        gtk4_layer_shell::Edge::Top,
-        gtk4_layer_shell::Edge::Bottom,
-        gtk4_layer_shell::Edge::Left,
-        gtk4_layer_shell::Edge::Right,
-    ] {
-        window.set_anchor(edge, true);
-    }
+    // The window hugs the card: a fullscreen surface
+    // costs a full-output frame per animation tick,
+    // which pushed the big panels' animations into
+    // half rate.
+    window.set_anchor(gtk4_layer_shell::Edge::Left, true);
+    window.set_anchor(gtk4_layer_shell::Edge::Bottom, true);
     window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     let spacer = GtkBox::new(Orientation::Vertical, 0);
@@ -1254,28 +1287,21 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
         window.add_controller(keys);
     }
     {
-        // Outside-click close, attached to the backdrop
-        // exactly as the popovers factory does it — a
-        // window-level gesture claims the sequence
-        // before the card's own controls ever see it
-        // (proven the hard way: every control in this
-        // card was dead until this moved).
+        // The window hugs the card, so no backdrop is
+        // left to catch outside presses; the popover
+        // closes when it loses key focus, which is
+        // what a press anywhere else causes. (The
+        // backdrop gesture this replaces had to live
+        // on the backdrop rather than the window or it
+        // claimed the sequence before the card's own
+        // controls ever saw it; with no gesture at
+        // all, the controls see their presses first.)
         let anim_c = anim.clone();
-        let card_hit = card.clone();
-        let win_c = window.clone();
-        let click = gtk4::GestureClick::new();
-        click.set_button(1);
-        click.connect_pressed(move |_, _, x, y| {
-            let point = gtk4::graphene::Point::new(x as f32, y as f32);
-            let inside = card_hit
-                .compute_bounds(&win_c)
-                .map(|b| b.contains_point(&point))
-                .unwrap_or(false);
-            if !inside {
+        window.connect_notify_local(Some("is-active"), move |win, _| {
+            if !win.is_active() {
                 anim_c.hide();
             }
         });
-        backdrop.add_controller(click);
     }
 
     let ui = Rc::new(PopUi {
@@ -1284,6 +1310,8 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
         pose,
         backdrop,
         spacer,
+        seat: Cell::new(None),
+        card,
         app_label,
         title,
         artist,
@@ -1359,8 +1387,87 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
             Rc::new(move || ui_h.anim.hide())
         };
         crate::panels::register("media", hide);
+        crate::panels::track_window("media", &ui.window);
     }
     ui
+}
+
+/// The media card's centred seat over the chip,
+/// frozen per bar layout like the battery
+/// popover's: the chip's live spot wanders as
+/// track titles change its width, so a seat
+/// recomputed at every open lands in a different
+/// place each time. Frozen, the card sits centred
+/// on the chip as it rests in the settled bar and
+/// never moves between clicks; a bar move or a
+/// monitor change earns one recompute. Returns
+/// the margin on the bar's long axis (start for
+/// horizontal bars, top for vertical ones).
+fn media_seat(
+    ui: &PopUi,
+    anchor: &impl gtk4::prelude::IsA<gtk4::Widget>,
+    bar: &ApplicationWindow,
+) -> Option<i32> {
+    use crate::barcfg::BarPos as P;
+    let pos = crate::barcfg::get().position;
+    let geo = ui.window.monitor()?.geometry();
+    let (off, dim) = match pos {
+        P::Bottom | P::Top => {
+            (crate::panels::bar_axis_offset(bar, &geo, true), bar.width())
+        }
+        P::Left | P::Right => {
+            (crate::panels::bar_axis_offset(bar, &geo, false), bar.height())
+        }
+    };
+    let key = (
+        match pos {
+            P::Bottom => 0u8,
+            P::Top => 1,
+            P::Left => 2,
+            P::Right => 3,
+        },
+        (geo.x(), geo.y(), geo.width(), geo.height()),
+        off,
+        dim,
+    );
+    if let Some((k, margin)) = ui.seat.get() {
+        if k == key {
+            return Some(margin);
+        }
+    }
+    let bounds = anchor.compute_bounds(bar)?;
+    let margin = match pos {
+        P::Bottom | P::Top => {
+            let win_w = bar.width();
+            // The card is fixed-width by design, so
+            // the pose's allocated width is the
+            // card's size request plus its margins.
+            // The pose's measured natural runs wider
+            // (the title label reports its full
+            // text), which put the card off centre
+            // by the excess.
+            let (req_w, _) = ui.card.size_request();
+            let card_w = req_w + ui.card.margin_start() + ui.card.margin_end();
+            if win_w <= 0 || card_w <= 0 {
+                return None;
+            }
+            let center = off as f32 + bounds.x() + bounds.width() / 2.0;
+            ((center - card_w as f32 / 2.0).round() as i32)
+                .clamp(8, (geo.width() - card_w - 8).max(8))
+        }
+        P::Left | P::Right => {
+            let win_h = bar.height();
+            let card_h = ui.pose.measure(Orientation::Vertical, -1).1;
+            if win_h <= 0 || card_h <= 0 {
+                return None;
+            }
+            let center = off as f32 + bounds.y() + bounds.height() / 2.0;
+            ((center - card_h as f32 / 2.0).round() as i32)
+                .clamp(8, (geo.height() - card_h - 8).max(8))
+        }
+    };
+    ui.seat.set(Some((key, margin)));
+    Some(margin)
 }
 
 /// Toggle the player popover, centred over the bar
@@ -1405,24 +1512,18 @@ pub fn toggle_popover(
                 if pos == P::Top {
                     ui.pose.set_margin_top(10);
                     ui.pose.set_margin_bottom(0);
-                    ui.pose.set_anchor(0.25, 0.0);
+                    ui.pose.set_anchor(0.5, 0.0);
                 } else {
                     ui.pose.set_margin_bottom(10);
                     ui.pose.set_margin_top(0);
-                    ui.pose.set_anchor(0.25, 1.0);
+                    ui.pose.set_anchor(0.5, 1.0);
                 }
-                // Centre the card over the chip (mirror
-                // of the popovers' end-margin math, on
-                // the start side).
-                if let Some(bounds) = anchor.compute_bounds(bar) {
-                    let win_w = bar.width();
-                    let card_w = ui.pose.measure(Orientation::Horizontal, -1).1;
-                    if win_w > 0 && card_w > 0 {
-                        let center = bounds.x() + bounds.width() / 2.0;
-                        let margin = (center - card_w as f32 / 2.0).round() as i32;
-                        let margin = margin.clamp(8, (win_w - card_w - 8).max(8));
-                        ui.pose.set_margin_start(margin);
-                    }
+                // Centre the card over the chip, on
+                // the frozen seat (media_seat), so it
+                // lands in the same place at every
+                // open.
+                if let Some(margin) = media_seat(&ui, anchor, bar) {
+                    ui.pose.set_margin_start(margin);
                 }
             }
             P::Left | P::Right => {
@@ -1435,16 +1536,13 @@ pub fn toggle_popover(
                 ui.pose.set_margin_start(if left { 12 } else { 0 });
                 ui.pose.set_margin_end(if left { 0 } else { 12 });
                 ui.pose.set_margin_bottom(0);
-                ui.pose.set_anchor(if left { 0.0 } else { 1.0 }, 0.25);
-                if let Some(bounds) = anchor.compute_bounds(bar) {
-                    let win_h = bar.height();
-                    let card_h = ui.pose.measure(Orientation::Vertical, -1).1;
-                    if win_h > 0 && card_h > 0 {
-                        let center = bounds.y() + bounds.height() / 2.0;
-                        let margin = (center - card_h as f32 / 2.0).round() as i32;
-                        let margin = margin.clamp(8, (win_h - card_h - 8).max(8));
-                        ui.pose.set_margin_top(margin);
-                    }
+                ui.pose.set_anchor(if left { 0.0 } else { 1.0 }, 0.5);
+                // Centre the card over the chip, on
+                // the frozen seat (media_seat), so it
+                // lands in the same place at every
+                // open.
+                if let Some(margin) = media_seat(&ui, anchor, bar) {
+                    ui.pose.set_margin_top(margin);
                 }
             }
         }

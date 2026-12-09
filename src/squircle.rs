@@ -101,10 +101,22 @@ mod backdrop_inner {
         /// shrunk), 1 is at rest. Driven by the start
         /// menu's MenuAnim.
         pub anim: Cell<f32>,
+        /// FADE TEST (percobaan, belum keputusan):
+        /// true while the pose travels towards
+        /// hidden; the closing fade keys off it.
+        pub closing: Cell<bool>,
         /// Where the pop pose scales from, as a
         /// fraction of the card: set by the start
         /// menu per bar position.
         pub anchor: Cell<(f32, f32)>,
+        /// The frozen content texture for a pop run
+        /// in flight, with the size it was rendered
+        /// at; see crate::anim's module docs for the
+        /// why. The backdrop itself still paints live
+        /// every frame — it is a single cairo node —
+        /// only the content tree freezes.
+        pub frozen: RefCell<Option<gtk4::gdk::Texture>>,
+        pub frozen_key: Cell<(i32, i32, u32)>,
     }
 
     #[glib::object_subclass]
@@ -112,6 +124,31 @@ mod backdrop_inner {
         const NAME: &'static str = "JmlSquircleBackdrop";
         type Type = SquircleBackdrop;
         type ParentType = gtk4::Widget;
+    }
+
+    impl SquircleBackdropInner {
+        /// The card content rendered into a texture
+        /// for the current run, created on first use
+        /// and reused while the card keeps its size;
+        /// None falls back to drawing the live child.
+        fn frozen_texture(&self, w: i32, h: i32) -> Option<gtk4::gdk::Texture> {
+            let key = (w, h, crate::anim::freeze_gen());
+            if self.frozen_key.get() == key {
+                if let Some(tex) = self.frozen.borrow().as_ref() {
+                    return Some(tex.clone());
+                }
+            }
+            let child = self.child.borrow().as_ref()?.clone();
+            let tex = crate::anim::render_child_texture(
+                self.obj().upcast_ref::<gtk4::Widget>(),
+                &child,
+                w,
+                h,
+            )?;
+            *self.frozen.borrow_mut() = Some(tex.clone());
+            self.frozen_key.set(key);
+            Some(tex)
+        }
     }
 
     impl ObjectImpl for SquircleBackdropInner {
@@ -161,6 +198,19 @@ mod backdrop_inner {
                     (a.0 as f64, a.1 as f64),
                 )));
             }
+            // FADE TEST: on a closing run, fade the
+            // whole card over the last third of the
+            // pose only, so the run starts as a pure
+            // pop and only the end dissolves instead
+            // of vanishing at 85% scale.
+            let fade = if posed && self.closing.get() && e < 1.0 / 3.0 {
+                Some((e * 3.0) as f64)
+            } else {
+                None
+            };
+            if let Some(o) = fade {
+                snapshot.push_opacity(o);
+            }
             if w > 0.0 && h > 0.0 {
                 if let (Some(bg), Some(rail)) = (self.bg.get(), self.rail.get()) {
                     // The rail's width comes from the
@@ -176,21 +226,53 @@ mod backdrop_inner {
                     let cr = snapshot.append_cairo(&bounds);
                     path(&cr, 0.0, 0.0, w, h, self.radius.get() as f64);
                     cr.clip();
-                    // The rail's glass keeps its old
-                    // compositing: 90% surface straight
-                    // over the (transparent) window, so
-                    // the desktop still breathes through
-                    // it exactly as the CSS version did.
-                    set_rgb(&cr, rail, 0.90);
+                    // The left rail is the panel's one
+                    // transparency zone: surface at the
+                    // zone alpha (glass while the shell's
+                    // transparency switch is on, solid
+                    // while it is off) straight over the
+                    // transparent window. The wallpaper
+                    // column at the right edge is solid
+                    // surface, a frame for the picture,
+                    // never glass. Its left edge is the
+                    // picture overlay's own layout
+                    // position (body's last child).
+                    let zone_x = obj
+                        .first_child()
+                        .and_then(|panel| panel.last_child())
+                        .and_then(|body| body.last_child())
+                        .and_then(|overlay| overlay.compute_bounds(&*obj))
+                        .map(|rect| rect.x() as f64)
+                        .unwrap_or(w);
+                    set_rgb(&cr, rail, crate::theme::zone_alpha());
                     cr.rectangle(0.0, 0.0, rail_w, h);
                     let _ = cr.fill();
+                    set_rgb(&cr, rail, 1.0);
+                    cr.rectangle(zone_x, 0.0, w - zone_x, h);
+                    let _ = cr.fill();
                     set_rgb(&cr, bg, 1.0);
-                    cr.rectangle(rail_w, 0.0, w - rail_w, h);
+                    cr.rectangle(rail_w, 0.0, zone_x - rail_w, h);
                     let _ = cr.fill();
                 }
             }
-            if let Some(child) = self.child.borrow().as_ref() {
-                obj.snapshot_child(child, snapshot);
+            let frozen = if posed {
+                self.frozen_texture(obj.width(), obj.height())
+            } else {
+                None
+            };
+            match frozen {
+                Some(tex) => snapshot.append_texture(
+                    &tex,
+                    &gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32),
+                ),
+                None => {
+                    if let Some(child) = self.child.borrow().as_ref() {
+                        obj.snapshot_child(child, snapshot);
+                    }
+                }
+            }
+            if fade.is_some() {
+                snapshot.pop();
             }
             if posed {
                 // Matches the save() above; restore()
@@ -219,9 +301,22 @@ mod backdrop_inner {
         }
 
         pub fn set_anim(&self, e: f32) {
-            self.imp().anim.set(e);
+            let imp = self.imp();
+            let prev = imp.anim.get();
+            imp.anim.set(e);
+            // FADE TEST: arah gerak pose, pola yang
+            // sama dengan PoseWidget.
+            if e < prev {
+                imp.closing.set(true);
+            } else if e > prev {
+                imp.closing.set(false);
+            }
+            if e >= 0.999 {
+                imp.closing.set(false);
+            }
             self.queue_draw();
         }
+
 
         pub fn set_anchor(&self, x: f32, y: f32) {
             self.imp().anchor.set((x, y));
@@ -410,6 +505,8 @@ mod card_inner {
         pub child: RefCell<Option<gtk4::Widget>>,
         pub radius: Cell<f32>,
         pub bg: Cell<Option<Rgb>>,
+        pub rail_w: Cell<f32>,
+        pub rail_color: Cell<Option<Rgb>>,
     }
 
     #[glib::object_subclass]
@@ -454,8 +551,38 @@ mod card_inner {
                         gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
                     let cr = snapshot.append_cairo(&bounds);
                     path(&cr, 0.0, 0.0, w, h, self.radius.get() as f64);
+                    let _ = cr.clip();
+                    // The rail strip stays unpainted here:
+                    // the rail zone below paints it at the
+                    // zone alpha, and glass needs the
+                    // window itself transparent underneath,
+                    // not the card's opaque background.
+                    let x0 = if self.rail_color.get().is_some() {
+                        self.rail_w.get() as f64
+                    } else {
+                        0.0
+                    };
                     set_rgb(&cr, bg, 1.0);
+                    cr.rectangle(x0, 0.0, w - x0, h);
                     let _ = cr.fill();
+                }
+                // Optional rail zone down the left edge (the
+                // Control Center's nav sidebar): a surface-
+                // coloured strip clipped to the same squircle,
+                // painted under the child like the start menu's
+                // rail zone on its backdrop.
+                if let Some(rc) = self.rail_color.get() {
+                    let rw = self.rail_w.get();
+                    if rw > 0.0 {
+                        let bounds =
+                            gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+                        let cr = snapshot.append_cairo(&bounds);
+                        path(&cr, 0.0, 0.0, w, h, self.radius.get() as f64);
+                        let _ = cr.clip();
+                        set_rgb(&cr, rc, crate::theme::zone_alpha());
+                        cr.rectangle(0.0, 0.0, rw as f64, h);
+                        let _ = cr.fill();
+                    }
                 }
             }
             if let Some(child) = self.child.borrow().as_ref() {
@@ -482,6 +609,12 @@ mod card_inner {
 
         pub fn set_color(&self, color: Rgb) {
             self.imp().bg.set(Some(color));
+            self.queue_draw();
+        }
+
+        pub fn set_rail(&self, width: f32, color: Rgb) {
+            self.imp().rail_w.set(width);
+            self.imp().rail_color.set(Some(color));
             self.queue_draw();
         }
     }

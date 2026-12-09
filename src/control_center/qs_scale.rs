@@ -13,6 +13,32 @@
     const GAP: f64 = 4.0;
     const TRACK_H: f64 = 26.0;
 
+    thread_local! {
+        /// Every live scale, so a theme change can
+        /// recolour them all at once: the colours are
+        /// baked into the snapshot, so a CSS reload
+        /// alone leaves sliders wearing the palette
+        /// they were built with.
+        static LIVE_SCALES: RefCell<Vec<glib::WeakRef<QsScale>>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    /// Recolour every live scale from the current
+    /// theme. Runs on every theme change; dead entries
+    /// are pruned as they are met.
+    pub(crate) fn refresh_all_colors() {
+        let t = crate::theme::load_theme();
+        LIVE_SCALES.with(|list| {
+            list.borrow_mut().retain(|weak| match weak.upgrade() {
+                Some(scale) => {
+                    scale.set_colors(t.panel_surface, t.active);
+                    true
+                }
+                None => false,
+            });
+        });
+    }
+
     pub struct QsScaleInner {
         pub value: Cell<f64>,
         pub surface: Cell<gdk::RGBA>,
@@ -135,6 +161,7 @@
         pub fn new() -> Self {
             let obj: Self = glib::Object::new();
             obj.set_focusable(false);
+            LIVE_SCALES.with(|list| list.borrow_mut().push(obj.downgrade()));
             let drag = gtk4::GestureDrag::new();
             drag.connect_drag_begin(|gesture, x, _| {
                 // Claim the sequence: the panel's own swipe

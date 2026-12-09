@@ -18,6 +18,14 @@
 //! and spoils the tap, so Super+Return and friends
 //! behave exactly as before.
 //!
+//! The same watcher also reports pointer button
+//! presses on a second channel. A press is not a
+//! gesture; it exists so open panels can close when
+//! a press lands outside them (see panels.rs),
+//! including presses on surfaces that never take key
+//! focus, like the wallpaper. Pointers therefore
+//! join the device set beside the keyboards.
+//!
 //! Reading /dev/input needs the input group, which
 //! the user has; if no keyboard can be opened the
 //! service simply stays silent.
@@ -30,6 +38,8 @@ use std::time::{Duration, Instant};
 
 const KEY_LEFTMETA: u16 = 125;
 const KEY_RIGHTMETA: u16 = 126;
+const BTN_LEFT: u16 = 0x110;
+const BTN_TOUCH: u16 = 0x14a;
 const EV_KEY: u16 = 0x01;
 const TAP_MAX: Duration = Duration::from_millis(500);
 
@@ -41,10 +51,19 @@ pub fn taps() -> Option<async_channel::Receiver<()>> {
     TAPS.get().cloned()
 }
 
-/// True when a device offers EV_KEY with a meta key
-/// in its capability bitmap (a real keyboard, as
-/// opposed to the power button or a headset jack).
-fn is_keyboard(file: &std::fs::File) -> bool {
+static PRESSES: OnceLock<async_channel::Receiver<()>> = OnceLock::new();
+
+/// The press receiver, once start() has run. The main
+/// thread drains it and closes the panels a press
+/// landed outside of (see panels.rs).
+pub fn presses() -> Option<async_channel::Receiver<()>> {
+    PRESSES.get().cloned()
+}
+
+/// The device's EV_KEY capability bitmap, read with
+/// EVIOCGBIT: 128 bytes cover every key and button
+/// code the shell listens for.
+fn key_bitmap(file: &std::fs::File) -> Option<[u8; 128]> {
     use std::os::unix::io::AsRawFd;
     // EVIOCGBIT(EV_KEY, 128 bytes of bitmap):
     // _IOC(_IOC_READ, 'E', 0x20 + EV_KEY, len).
@@ -59,14 +78,34 @@ fn is_keyboard(file: &std::fs::File) -> bool {
         )
     };
     if rc < 0 {
-        return false;
+        return None;
     }
-    [KEY_LEFTMETA, KEY_RIGHTMETA]
-        .iter()
-        .any(|&code| bits[(code / 8) as usize] & (1 << (code % 8)) != 0)
+    Some(bits)
 }
 
-fn open_keyboards() -> Vec<std::fs::File> {
+fn offers(bits: &[u8; 128], code: u16) -> bool {
+    bits[(code / 8) as usize] & (1 << (code % 8)) != 0
+}
+
+/// True when a device offers EV_KEY with a meta key
+/// in its capability bitmap (a real keyboard, as
+/// opposed to the power button or a headset jack).
+fn is_keyboard(file: &std::fs::File) -> bool {
+    key_bitmap(file)
+        .is_some_and(|bits| [KEY_LEFTMETA, KEY_RIGHTMETA].iter().any(|&c| offers(&bits, c)))
+}
+
+/// True when a device can report a pointer press
+/// (a mouse, a touchpad, a touchscreen).
+fn is_pointer(file: &std::fs::File) -> bool {
+    key_bitmap(file)
+        .is_some_and(|bits| [BTN_LEFT, BTN_TOUCH].iter().any(|&c| offers(&bits, c)))
+}
+
+/// Every input device the watcher listens to: the
+/// keyboards (for taps) and the pointers (for
+/// presses).
+fn open_devices() -> Vec<std::fs::File> {
     let mut out = Vec::new();
     for i in 0..32 {
         let path = format!("/dev/input/event{i}");
@@ -77,16 +116,13 @@ fn open_keyboards() -> Vec<std::fs::File> {
         else {
             continue;
         };
-        if is_keyboard(&file) {
+        if is_keyboard(&file) || is_pointer(&file) {
             out.push(file);
         }
     }
     out
 }
 
-/// A lock process holds the session (hyprlock, or this shell's
-/// own --lock process): a tap there must not queue a menu
-/// toggle for after the unlock.
 fn locked() -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
@@ -128,8 +164,8 @@ struct InputEvent {
 /// Runs for the life of the shell; the device set is
 /// rescanned whenever poll goes quiet, so a keyboard
 /// plugged in later joins without a restart.
-fn watch(tx: async_channel::Sender<()>) {
-    let mut files = open_keyboards();
+fn watch(tx: async_channel::Sender<()>, press_tx: async_channel::Sender<()>) {
+    let mut files = open_devices();
     let mut down: HashSet<u16> = HashSet::new();
     let mut candidate: Option<Instant> = None;
     let mut spoiled = false;
@@ -138,7 +174,7 @@ fn watch(tx: async_channel::Sender<()>) {
     loop {
         if files.is_empty() {
             std::thread::sleep(Duration::from_secs(2));
-            files = open_keyboards();
+            files = open_devices();
             bufs = files.iter().map(|_| Vec::new()).collect();
             continue;
         }
@@ -163,7 +199,7 @@ fn watch(tx: async_channel::Sender<()>) {
             // Quiet stretch: rescan for hotplugged
             // keyboards (a changed count rebuilds the
             // set; an unchanged one costs one probe).
-            let now = open_keyboards();
+            let now = open_devices();
             if now.len() != files.len() {
                 files = now;
                 bufs = files.iter().map(|_| Vec::new()).collect();
@@ -176,14 +212,34 @@ fn watch(tx: async_channel::Sender<()>) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
+        // Devices that died since they were opened
+        // (a keyboard re-enumerating under a new
+        // event node is the common case) have to
+        // leave the set in this pass: a dead fd makes
+        // poll return instantly every time, so the
+        // quiet-stretch rescan above never runs and
+        // the loop would spin on the corpse.
+        let mut dead: Vec<usize> = Vec::new();
         for (i, pfd) in fds.iter().enumerate() {
+            if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                dead.push(i);
+                continue;
+            }
             if pfd.revents & libc::POLLIN == 0 {
                 continue;
             }
             let mut chunk = [0u8; 24 * 64];
             let n = match files[i].read(&mut chunk) {
                 Ok(n) if n > 0 => n,
-                _ => continue,
+                Ok(_) => {
+                    dead.push(i);
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => {
+                    dead.push(i);
+                    continue;
+                }
             };
             bufs[i].extend_from_slice(&chunk[..n]);
             let evsize = std::mem::size_of::<InputEvent>();
@@ -193,6 +249,9 @@ fn watch(tx: async_channel::Sender<()>) {
                     unsafe { std::ptr::read(raw.as_ptr() as *const InputEvent) };
                 if ev.kind != EV_KEY {
                     continue;
+                }
+                if ev.value == 1 && (ev.code == BTN_LEFT || ev.code == BTN_TOUCH) {
+                    let _ = press_tx.try_send(());
                 }
                 let is_meta = ev.code == KEY_LEFTMETA || ev.code == KEY_RIGHTMETA;
                 match ev.value {
@@ -224,6 +283,19 @@ fn watch(tx: async_channel::Sender<()>) {
                 }
             }
         }
+        if !dead.is_empty() {
+            for i in dead.into_iter().rev() {
+                files.remove(i);
+                if i < bufs.len() {
+                    bufs.remove(i);
+                }
+            }
+            // The same reset as the rescan path: a
+            // vanished keyboard may have been holding
+            // keys in `down`.
+            down.clear();
+            candidate = None;
+        }
     }
 }
 
@@ -232,8 +304,12 @@ pub fn start() {
     if TAPS.set(rx).is_err() {
         return;
     }
+    let (press_tx, press_rx) = async_channel::bounded::<()>(8);
+    if PRESSES.set(press_rx).is_err() {
+        return;
+    }
     std::thread::Builder::new()
         .name("jml-superkey".into())
-        .spawn(move || watch(tx))
+        .spawn(move || watch(tx, press_tx))
         .ok();
 }

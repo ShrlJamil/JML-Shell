@@ -103,17 +103,16 @@ fn dropdown_row(label: &str, dd: &DropDown) -> GtkBox {
 
 /// One segment of the theme pair, built the way
 /// the Appearance page builds its own.
-fn seg_button(icon: &str, label: &str) -> Button {
+fn seg_button(asset: &str, fallback: &str, label: &str) -> (Button, Image) {
     let btn = Button::new();
     btn.add_css_class("set-seg-btn");
     let row = GtkBox::new(Orientation::Horizontal, 7);
     row.set_halign(gtk4::Align::Center);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(14);
+    let img = super::glyph_icon(asset, fallback, 14, false);
     row.append(&img);
     row.append(&Label::new(Some(label)));
     btn.set_child(Some(&row));
-    btn
+    (btn, img)
 }
 
 /// The output channel's level as a percent and
@@ -163,22 +162,29 @@ pub fn build() -> GtkBox {
         let seg = GtkBox::new(Orientation::Horizontal, 4);
         seg.add_css_class("set-seg");
         seg.set_valign(gtk4::Align::Center);
-        let dark_seg = seg_button("weather-clear-night", "Dark");
-        let light_seg = seg_button("weather-clear", "Light");
-        if crate::palette::controls().2 {
+        let (dark_seg, dark_img) = seg_button("moon", "weather-clear-night", "Dark");
+        let (light_seg, light_img) = seg_button("sun", "weather-clear", "Light");
+        let dark_now = crate::palette::controls().2;
+        if dark_now {
             dark_seg.add_css_class("set-seg-active");
         } else {
             light_seg.add_css_class("set-seg-active");
         }
+        super::set_seg_icon(&dark_img, "moon", dark_now);
+        super::set_seg_icon(&light_img, "sun", !dark_now);
         seg.append(&dark_seg);
         seg.append(&light_seg);
         row.append(&seg);
         {
             let light = light_seg.clone();
+            let dark_img_c = dark_img.clone();
+            let light_img_c = light_img.clone();
             dark_seg.connect_clicked(move |me| {
                 crate::control_center::set_dark_mode(true);
                 me.add_css_class("set-seg-active");
                 light.remove_css_class("set-seg-active");
+                super::set_seg_icon(&dark_img_c, "moon", true);
+                super::set_seg_icon(&light_img_c, "sun", false);
                 glib::timeout_add_local_once(
                     Duration::from_millis(900),
                     super::reload_theme,
@@ -187,10 +193,14 @@ pub fn build() -> GtkBox {
         }
         {
             let dark = dark_seg.clone();
+            let dark_img_c = dark_img.clone();
+            let light_img_c = light_img.clone();
             light_seg.connect_clicked(move |me| {
                 crate::control_center::set_dark_mode(false);
                 me.add_css_class("set-seg-active");
                 dark.remove_css_class("set-seg-active");
+                super::set_seg_icon(&dark_img_c, "moon", false);
+                super::set_seg_icon(&light_img_c, "sun", true);
                 glib::timeout_add_local_once(
                     Duration::from_millis(900),
                     super::reload_theme,

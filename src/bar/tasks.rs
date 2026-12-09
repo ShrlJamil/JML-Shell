@@ -127,9 +127,9 @@ pub(crate) fn task_menu(
     let pin_item = menu_item(
         &pop,
         if pinned {
-            "Unpin from taskbar"
+            "Unpin from Bar"
         } else {
-            "Pin to taskbar"
+            "Pin to Bar"
         },
         move || {
             {
