@@ -51,12 +51,18 @@ pub fn taps() -> Option<async_channel::Receiver<()>> {
     TAPS.get().cloned()
 }
 
-static PRESSES: OnceLock<async_channel::Receiver<()>> = OnceLock::new();
+static PRESSES: OnceLock<async_channel::Receiver<(i32, i32)>> = OnceLock::new();
 
-/// The press receiver, once start() has run. The main
-/// thread drains it and closes the panels a press
-/// landed outside of (see panels.rs).
-pub fn presses() -> Option<async_channel::Receiver<()>> {
+/// The press receiver, once start() has run. Each press
+/// carries the pointer position read in this watcher
+/// thread at the moment of the press: reading it later on
+/// the main thread raced the click's own effects, so a
+/// press on a notification's close button was judged
+/// after the card (and the panel under it) had already
+/// shrunk away from the pointer. The main thread drains
+/// it and closes the panels a press landed outside of
+/// (see panels.rs).
+pub fn presses() -> Option<async_channel::Receiver<(i32, i32)>> {
     PRESSES.get().cloned()
 }
 
@@ -164,7 +170,7 @@ struct InputEvent {
 /// Runs for the life of the shell; the device set is
 /// rescanned whenever poll goes quiet, so a keyboard
 /// plugged in later joins without a restart.
-fn watch(tx: async_channel::Sender<()>, press_tx: async_channel::Sender<()>) {
+fn watch(tx: async_channel::Sender<()>, press_tx: async_channel::Sender<(i32, i32)>) {
     let mut files = open_devices();
     let mut down: HashSet<u16> = HashSet::new();
     let mut candidate: Option<Instant> = None;
@@ -251,7 +257,9 @@ fn watch(tx: async_channel::Sender<()>, press_tx: async_channel::Sender<()>) {
                     continue;
                 }
                 if ev.value == 1 && (ev.code == BTN_LEFT || ev.code == BTN_TOUCH) {
-                    let _ = press_tx.try_send(());
+                    if let Some(pos) = crate::hypr::cursor_pos() {
+                        let _ = press_tx.try_send(pos);
+                    }
                 }
                 let is_meta = ev.code == KEY_LEFTMETA || ev.code == KEY_RIGHTMETA;
                 match ev.value {
@@ -304,7 +312,7 @@ pub fn start() {
     if TAPS.set(rx).is_err() {
         return;
     }
-    let (press_tx, press_rx) = async_channel::bounded::<()>(8);
+    let (press_tx, press_rx) = async_channel::bounded::<(i32, i32)>(8);
     if PRESSES.set(press_rx).is_err() {
         return;
     }

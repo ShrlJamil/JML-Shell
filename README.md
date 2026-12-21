@@ -90,8 +90,8 @@ whole desktop is one program with one settings surface.
 
 ## Status
 
-JML Shell is in active development. The first public beta, v0.1.0-beta.1, is
-in preparation. Releases are built by GitHub Actions in an Arch Linux
+JML Shell is in active development. The first stable release, v0.1.0, is
+out. Releases are built by GitHub Actions in an Arch Linux
 container and published from the PRODUCTION branch. Day-to-day development
 happens on the DEVELOPMENT branch, which is the default branch of this
 repository.

@@ -221,3 +221,28 @@ pub(crate) fn start() {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn release_beats_its_prereleases() {
+        assert!(is_newer("v0.1.0", "v0.1.0-beta.2"));
+        assert!(!is_newer("v0.1.0-beta.2", "v0.1.0"));
+        assert!(!is_newer("v0.1.0", "v0.1.0"));
+    }
+
+    #[test]
+    fn prereleases_order_numerically() {
+        assert!(is_newer("v0.1.0-beta.2", "v0.1.0-beta.1"));
+        assert!(is_newer("v0.1.0-beta.10", "v0.1.0-beta.2"));
+        assert!(!is_newer("v0.1.0-beta.1", "v0.1.0-beta.2"));
+    }
+
+    #[test]
+    fn numbers_dominate() {
+        assert!(is_newer("v0.2.0-beta.1", "v0.1.0"));
+        assert!(!is_newer("v0.1.9", "v0.2.0"));
+    }
+}

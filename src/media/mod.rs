@@ -701,6 +701,62 @@ fn draw_bars(cr: &gtk4::cairo::Context, w: f64, h: f64, count: usize, c: crate::
     }
 }
 
+/// Placeholder cover for a track with no artwork:
+/// the themed raised surface with a music note in
+/// the muted icon tone, drawn into the same slot
+/// (and corner radius) real art occupies, so the
+/// chip and the popover keep their shape whether
+/// or not the player ships a cover.
+fn draw_art_placeholder(cr: &gtk4::cairo::Context, w: f64, h: f64) {
+    let t = crate::palette::current_theme();
+    let set = |c: crate::theme::Rgb, a: f64| {
+        cr.set_source_rgba(
+            c.0 as f64 / 255.0,
+            c.1 as f64 / 255.0,
+            c.2 as f64 / 255.0,
+            a,
+        );
+    };
+    set(t.panel_raised, 1.0);
+    let _ = cr.paint();
+    // Two eighth notes: heads, stems, and the beam
+    // joining them, sized off the slot so the chip
+    // (28px) and the popover (72px) share the art.
+    let u = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let head_rx = u * 0.11;
+    let head_ry = u * 0.082;
+    let stem_h = u * 0.34;
+    let gap = u * 0.30;
+    let x1 = cx - gap / 2.0;
+    let x2 = cx + gap / 2.0;
+    let head_y = cy + stem_h / 2.0;
+    set(t.icon, 0.85);
+    for x in [x1, x2] {
+        cr.save().ok();
+        cr.translate(x, head_y);
+        cr.rotate(-0.35);
+        cr.scale(head_rx, head_ry);
+        cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
+        cr.restore().ok();
+        let _ = cr.fill();
+    }
+    cr.set_line_width((u * 0.045).max(1.2));
+    for x in [x1, x2] {
+        cr.move_to(x + head_rx * 0.92, head_y - head_ry * 0.4);
+        cr.line_to(x + head_rx * 0.92, head_y - stem_h);
+    }
+    let _ = cr.stroke();
+    // Beam across the stem tops, slanted like the
+    // note pair it joins.
+    cr.move_to(x1 + head_rx * 0.92, head_y - stem_h);
+    cr.line_to(x2 + head_rx * 0.92, head_y - stem_h - u * 0.06);
+    cr.line_to(x2 + head_rx * 0.92, head_y - stem_h - u * 0.06 + u * 0.09);
+    cr.line_to(x1 + head_rx * 0.92, head_y - stem_h + u * 0.09);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
 struct ChipParts {
     row: GtkBox,
     button: Button,
@@ -734,14 +790,14 @@ fn refresh_chip(parts: &ChipParts) {
             }
             parts.playing.set(p.status == Playback::Playing);
             // Cover art follows the track: load on
-            // change, hide the slot when the track
-            // carries none.
+            // change; a track with none keeps the
+            // slot and draws the placeholder.
             if *parts.art_seen.borrow() != p.art_url {
                 parts.art_seen.borrow_mut().clone_from(&p.art_url);
                 let tex = art_file_path(&p.art_url).and_then(|path| {
                     gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 128, 128, true).ok()
                 });
-                parts.art_area.set_visible(tex.is_some());
+                parts.art_area.set_visible(true);
                 *parts.art_tex.borrow_mut() = tex;
                 parts.art_area.queue_draw();
             }
@@ -825,7 +881,6 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     let art_area = DrawingArea::new();
     art_area.set_size_request(28, 28);
     art_area.set_valign(gtk4::Align::Center);
-    art_area.set_visible(false);
     {
         let tex_c = art_tex.clone();
         art_area.set_draw_func(move |_, cr, w, h| {
@@ -842,6 +897,8 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
                 cr.set_source_pixbuf(pb, 0.0, 0.0);
                 cr.paint().ok();
                 cr.restore().ok();
+            } else {
+                draw_art_placeholder(cr, w, h);
             }
         });
     }
@@ -1069,9 +1126,8 @@ fn refresh_pop(ui: &PopUi) {
         let tex = path
             .as_ref()
             .and_then(|p| gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 288, 288, true).ok());
-        let has = tex.is_some();
         *ui.art_tex.borrow_mut() = tex;
-        ui.art_box.set_visible(has);
+        ui.art_box.set_visible(true);
         ui.art_area.queue_draw();
     }
     let icon = if info.status == Playback::Playing {
@@ -1188,12 +1244,15 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
                     cr.scale(scale, scale);
                     cr.set_source_pixbuf(pb, 0.0, 0.0);
                     let _ = cr.paint();
+                } else {
+                    draw_art_placeholder(cr, w, h);
                 }
+            } else {
+                draw_art_placeholder(cr, w, h);
             }
         });
     }
     art_box.append(&art_area);
-    art_box.set_visible(false);
     head.append(&art_box);
     let meta = GtkBox::new(Orientation::Vertical, 3);
     meta.set_valign(gtk4::Align::Center);
@@ -1499,7 +1558,26 @@ pub fn toggle_popover(
     // bar's long axis.
     {
         use crate::barcfg::BarPos as P;
+        use gtk4_layer_shell::{Edge, LayerShell};
         let pos = crate::barcfg::get().position;
+        // Re-anchor the card-sized window to the
+        // bar's edge on every open, like the bar
+        // popovers do: the anchors set at build time
+        // are the bottom bar's, and without this a
+        // vertical bar's card stayed glued to the
+        // bottom of the screen whatever seat margin
+        // it was given. The chip lives in the start
+        // zone, so horizontal bars anchor start and
+        // vertical ones anchor top, where the seat
+        // margin is measured from.
+        let (h_edge, v_edge) = match pos {
+            P::Bottom => (Edge::Left, Edge::Bottom),
+            P::Top | P::Left => (Edge::Left, Edge::Top),
+            P::Right => (Edge::Right, Edge::Top),
+        };
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            ui.window.set_anchor(edge, edge == h_edge || edge == v_edge);
+        }
         match pos {
             P::Top => ui.backdrop.reorder_child_after(&ui.spacer, Some(&ui.pose)),
             _ => ui.backdrop.reorder_child_after(&ui.pose, Some(&ui.spacer)),
@@ -1509,6 +1587,7 @@ pub fn toggle_popover(
             P::Bottom | P::Top => {
                 ui.pose.set_halign(gtk4::Align::Start);
                 ui.pose.set_margin_end(0);
+                ui.pose.set_margin_top(0);
                 if pos == P::Top {
                     ui.pose.set_margin_top(10);
                     ui.pose.set_margin_bottom(0);

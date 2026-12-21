@@ -127,6 +127,14 @@ fn main() {
         libc::mallopt(libc::M_ARENA_MAX, 2);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
     }
+    // Version query: `jml-shell --version` prints the build's
+    // version tag and exits. The installer uses it to verify the
+    // installed binary runs, and it is the first thing to ask
+    // for in a bug report.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("jml-shell {}", ota::current_version());
+        return;
+    }
     // Session lock mode: `jml-shell --lock` runs the built-in
     // lockscreen as its own short-lived process (see lock::run).
     // It never forwards to the running shell and never starts GTK.
@@ -303,6 +311,7 @@ pub(crate) fn repin_all() {
                 apply_pin(&window, target.as_deref());
             }
         }
+        crate::bar::refresh_bar_theme();
     });
 }
 
@@ -336,6 +345,28 @@ fn hook_monitor_changes() {
 /// preference resolves to, if it resolves at all.
 fn primary_target_name() -> Option<String> {
     crate::display::preferred_primary(&crate::display::sync())
+}
+
+/// Logical size of the monitor the primary preference
+/// resolves to (geometry is already scale-divided), for
+/// capping shrink-wrapped surfaces inside the screen.
+pub(crate) fn primary_monitor_logical_size() -> Option<(i32, i32)> {
+    let display = gdk::Display::default()?;
+    let monitors = display.monitors();
+    let mut gdk_mons: Vec<gdk::Monitor> = Vec::new();
+    for i in 0..monitors.n_items() {
+        if let Some(monitor) = monitors.item(i).and_then(|item| item.downcast::<gdk::Monitor>().ok()) {
+            gdk_mons.push(monitor);
+        }
+    }
+    let target = primary_target_name();
+    let monitor = target
+        .as_deref()
+        .and_then(|name| gdk_mons.iter().find(|m| m.connector().as_deref() == Some(name)))
+        .or_else(|| gdk_mons.iter().find(|m| m.connector().as_deref() == Some("eDP-1")))
+        .or_else(|| gdk_mons.first())?;
+    let geo = monitor.geometry();
+    Some((geo.width(), geo.height()))
 }
 
 fn apply_pin(window: &ApplicationWindow, target: Option<&str>) {
@@ -545,6 +576,106 @@ pub(crate) mod grow_slot {
 
         pub fn set_rotated(&self, rotated: bool) {
             self.imp().rotated.set(rotated);
+            self.queue_resize();
+        }
+    }
+}
+
+/// A widget that caps its child's claimed length along
+/// one axis. Island mode shrink-wraps the bar, so a long
+/// chip can stretch it past the screen edge; CSS
+/// max-width/max-height cannot help there because the
+/// children's minimum sizes win over the cap. This
+/// wrapper clamps the measure itself, so the window
+/// stops at the cap and the content squeezes/clips
+/// inside instead of leaving the monitor.
+pub(crate) mod cap_slot {
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use gtk4::subclass::prelude::*;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    pub struct CapSlot {
+        pub child: RefCell<Option<gtk4::Widget>>,
+        pub max_len: Cell<i32>,
+        pub vertical: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CapSlot {
+        const NAME: &'static str = "JmlCapSlot";
+        type Type = CapSlotWidget;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for CapSlot {
+        fn dispose(&self) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for CapSlot {
+        fn measure(
+            &self,
+            orientation: gtk4::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            let Some(child) = self.child.borrow().as_ref().cloned() else {
+                return (0, 0, -1, -1);
+            };
+            let (min, nat, min_base, nat_base) = child.measure(orientation, for_size);
+            let long_axis = (orientation == gtk4::Orientation::Vertical) == self.vertical.get();
+            if long_axis && self.max_len.get() > 0 {
+                let cap = self.max_len.get();
+                (min.min(cap), nat.min(cap), min_base, nat_base)
+            } else {
+                (min, nat, min_base, nat_base)
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                child.allocate(width, height, baseline, None);
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let obj = self.obj();
+            let rect = gtk4::graphene::Rect::new(
+                0.0,
+                0.0,
+                obj.width() as f32,
+                obj.height() as f32,
+            );
+            snapshot.push_clip(&rect);
+            if let Some(child) = self.child.borrow().as_ref() {
+                obj.snapshot_child(child, snapshot);
+            }
+            snapshot.pop();
+        }
+    }
+
+    glib::wrapper! {
+        pub struct CapSlotWidget(ObjectSubclass<CapSlot>)
+            @extends gtk4::Widget,
+            @implements gtk4::Buildable, gtk4::ConstraintTarget;
+    }
+
+    impl CapSlotWidget {
+        pub fn new(child: &impl glib::object::IsA<gtk4::Widget>) -> Self {
+            let obj: Self = glib::Object::new();
+            let widget = child.as_ref().clone();
+            widget.set_parent(&obj);
+            *obj.imp().child.borrow_mut() = Some(widget.upcast::<gtk4::Widget>());
+            obj
+        }
+
+        pub fn set_cap(&self, max_len: i32, vertical: bool) {
+            self.imp().max_len.set(max_len);
+            self.imp().vertical.set(vertical);
             self.queue_resize();
         }
     }

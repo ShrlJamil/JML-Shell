@@ -156,11 +156,25 @@ fn popover_window(
         // No backdrop is left to catch outside presses;
         // the popover closes when it loses key focus,
         // which is what a press anywhere else causes.
-        // (Focus is grabbed on show, above.)
+        // (Focus is grabbed on show, above.) The loss is
+        // judged a moment later, not on the spot: a
+        // rebuild under the click (the calendar's month
+        // switch) can drop focus for a frame, and a child
+        // popover holds it while it is up; neither is an
+        // outside press.
         let hide = hide.clone();
         window.connect_notify_local(Some("is-active"), move |win, _| {
             if !win.is_active() {
-                hide();
+                let win = win.clone();
+                let hide = hide.clone();
+                gtk4::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(250),
+                    move || {
+                        if !win.is_active() && !crate::panels::popover_open(&win) {
+                            hide();
+                        }
+                    },
+                );
             }
         });
     }

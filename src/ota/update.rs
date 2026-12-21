@@ -155,9 +155,50 @@ fn run(asset_url: Option<&str>, tag: &str) -> Result<(), String> {
             std::fs::remove_dir_all(&config_dir)
                 .map_err(|e| format!("Could not replace the Hyprland configuration. {e}"))?;
             detail = format!("{detail} Your previous configuration is backed up in {}.", backup.display());
+            copy_dir(&bundle, &config_dir)
+                .map_err(|e| format!("Could not install the bundled configuration. {e}"))?;
+            // The saved display layout is the user's
+            // arrangement, not part of the bundle: carry it
+            // over the replacement, like install.sh does.
+            let layout = backup.join("monitors.lua");
+            if layout.is_file() {
+                let _ = std::fs::copy(&layout, config_dir.join("monitors.lua"));
+            }
+        } else {
+            copy_dir(&bundle, &config_dir)
+                .map_err(|e| format!("Could not install the bundled configuration. {e}"))?;
         }
-        copy_dir(&bundle, &home.join(".config/hypr"))
-            .map_err(|e| format!("Could not install the bundled configuration. {e}"))?;
+    }
+
+    // Seed the terminal stack files the package carries
+    // when they are missing, so an update from an older
+    // release gains them; existing files are the user's
+    // and are never overwritten here (install.sh asks).
+    for (src, dst) in [
+        ("kitty/kitty.conf", ".config/kitty/kitty.conf"),
+        ("kitty/colors.conf", ".config/kitty/colors.conf"),
+        ("kitty/search.py", ".config/kitty/search.py"),
+        ("fish/config.fish", ".config/fish/config.fish"),
+        ("starship.toml", ".config/starship.toml"),
+    ] {
+        let from = pkg.join(src);
+        let to = home.join(dst);
+        if from.is_file() && !to.exists() {
+            if let Some(parent) = to.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(&from, &to);
+        }
+    }
+    // The bundled wallpaper, seeded the same way, with the
+    // state pointing at it only when nothing is chosen yet.
+    let wallpaper_src = pkg.join("wallpaper.jpg");
+    let wallpaper_dst = home.join(".local/share/jml-shell/wallpaper.jpg");
+    if wallpaper_src.is_file() && !wallpaper_dst.exists() {
+        if let Some(parent) = wallpaper_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(&wallpaper_src, &wallpaper_dst);
     }
 
     let _ = std::fs::remove_dir_all(&work);

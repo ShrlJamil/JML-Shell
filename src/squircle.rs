@@ -1,6 +1,5 @@
 //! Continuous corners — the superellipse ("squircle")
-//! shape behind the start menu's card and greeting
-//! picture.
+//! shape behind the start menu's card.
 //!
 //! A CSS border-radius is a circular arc: it meets the
 //! straight edge with matching direction but a jump in
@@ -12,19 +11,15 @@
 //! it paint through cairo, which clips to any path:
 //! the start menu's card paints its own flat backdrop
 //! (panel colour plus the rail's glass) under its
-//! content, its greeting picture paints its image and
-//! legibility shade through the same clip, and the
-//! Control Center's card (SquircleCard below) paints
+//! content, and the Control Center's card
+//! (SquircleCard below) paints
 //! one flat colour the same way.
 
 use gtk4::cairo;
-use gtk4::gdk_pixbuf::Pixbuf;
-use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 
 use crate::theme::{Rgb, Theme};
 
@@ -231,27 +226,15 @@ mod backdrop_inner {
                     // zone alpha (glass while the shell's
                     // transparency switch is on, solid
                     // while it is off) straight over the
-                    // transparent window. The wallpaper
-                    // column at the right edge is solid
-                    // surface, a frame for the picture,
-                    // never glass. Its left edge is the
-                    // picture overlay's own layout
-                    // position (body's last child).
-                    let zone_x = obj
-                        .first_child()
-                        .and_then(|panel| panel.last_child())
-                        .and_then(|body| body.last_child())
-                        .and_then(|overlay| overlay.compute_bounds(&*obj))
-                        .map(|rect| rect.x() as f64)
-                        .unwrap_or(w);
+                    // transparent window, distinct from
+                    // the panel colour the centre paints
+                    // in. The two meet exactly at the
+                    // rail's own layout width.
                     set_rgb(&cr, rail, crate::theme::zone_alpha());
                     cr.rectangle(0.0, 0.0, rail_w, h);
                     let _ = cr.fill();
-                    set_rgb(&cr, rail, 1.0);
-                    cr.rectangle(zone_x, 0.0, w - zone_x, h);
-                    let _ = cr.fill();
                     set_rgb(&cr, bg, 1.0);
-                    cr.rectangle(rail_w, 0.0, zone_x - rail_w, h);
+                    cr.rectangle(rail_w, 0.0, w - rail_w, h);
                     let _ = cr.fill();
                 }
             }
@@ -332,167 +315,6 @@ mod backdrop_inner {
 
 pub use backdrop_inner::SquircleBackdrop;
 
-// ---------- the greeting picture ----------
-
-mod picture_inner {
-    use super::*;
-
-    #[derive(Default)]
-    pub struct SquirclePictureInner {
-        pub surface: RefCell<Option<cairo::ImageSurface>>,
-        pub fixed_width: Cell<i32>,
-        pub radius: Cell<f32>,
-        /// (path, mtime) of the wallpaper the surface was
-        /// decoded from, so reopening the menu can skip
-        /// the decode when nothing changed — decoding the
-        /// full-size wallpaper cost ~390 ms on every open
-        /// before this cache existed.
-        pub loaded: RefCell<Option<(std::path::PathBuf, std::time::SystemTime)>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for SquirclePictureInner {
-        const NAME: &'static str = "JmlSquirclePicture";
-        type Type = SquirclePicture;
-        type ParentType = gtk4::Widget;
-    }
-
-    impl ObjectImpl for SquirclePictureInner {}
-
-    impl WidgetImpl for SquirclePictureInner {
-        fn measure(
-            &self,
-            orientation: gtk4::Orientation,
-            _for_size: i32,
-        ) -> (i32, i32, i32, i32) {
-            match orientation {
-                gtk4::Orientation::Horizontal => {
-                    let w = self.fixed_width.get();
-                    let w = if w > 0 { w } else { 292 };
-                    (w, w, -1, -1)
-                }
-                _ => (0, 0, -1, -1),
-            }
-        }
-
-        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-            let obj = self.obj();
-            let (w, h) = (obj.width() as f64, obj.height() as f64);
-            if w <= 0.0 || h <= 0.0 {
-                return;
-            }
-            let Some(surface) = self.surface.borrow().clone() else {
-                return;
-            };
-            let (iw, ih) = (surface.width() as f64, surface.height() as f64);
-            if iw <= 0.0 || ih <= 0.0 {
-                return;
-            }
-            let bounds = gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
-            let cr = snapshot.append_cairo(&bounds);
-            path(&cr, 0.0, 0.0, w, h, self.radius.get() as f64);
-            cr.clip();
-            // Cover-fit, the CoverPicture math.
-            let s = (w / iw).max(h / ih);
-            cr.translate((w - iw * s) / 2.0, (h - ih * s) / 2.0);
-            cr.scale(s, s);
-            let _ = cr.set_source_surface(&surface, 0.0, 0.0);
-            let _ = cr.paint();
-            // The legibility shade, same numbers the
-            // .sm-shade gradient used.
-            cr.identity_matrix();
-            let gradient = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
-            gradient.add_color_stop_rgba(0.45, 0.0, 0.0, 0.0, 0.0);
-            gradient.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.55);
-            let _ = cr.set_source(&gradient);
-            cr.rectangle(0.0, 0.0, w, h);
-            let _ = cr.fill();
-        }
-    }
-
-    glib::wrapper! {
-        pub struct SquirclePicture(ObjectSubclass<SquirclePictureInner>)
-            @extends gtk4::Widget,
-            @implements gtk4::Buildable, gtk4::ConstraintTarget;
-    }
-
-    impl SquirclePicture {
-        pub fn new(radius: f32) -> Self {
-            let obj: Self = glib::Object::new();
-            obj.imp().radius.set(radius);
-            obj
-        }
-
-        pub fn set_fixed_width(&self, width: i32) {
-            self.imp().fixed_width.set(width);
-        }
-
-        /// Load a wallpaper, decoding at a bounded size
-        /// (the same cap discipline as CoverPicture) and
-        /// converting once to a cairo surface.
-        pub fn set_wallpaper(&self, path: &Path) {
-            let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-            if let (Some(mt), Some((loaded_path, loaded_mt))) = (
-                mtime,
-                self.imp().loaded.borrow().as_ref(),
-            ) {
-                if loaded_path == path
-                    && *loaded_mt == mt
-                    && self.imp().surface.borrow().is_some()
-                {
-                    return;
-                }
-            }
-            let fw = self.imp().fixed_width.get();
-            let cap = if fw > 0 { (fw * 4).max(512) } else { 1024 };
-            let surface = Pixbuf::from_file_at_scale(path, cap, cap, true)
-                .ok()
-                .and_then(|pb| surface_from_pixbuf(&pb));
-            if surface.is_some() {
-                *self.imp().loaded.borrow_mut() =
-                    mtime.map(|mt| (path.to_path_buf(), mt));
-            }
-            *self.imp().surface.borrow_mut() = surface;
-            self.queue_draw();
-        }
-    }
-
-    /// Pixbuf pixels are RGB(A); cairo's ARGB32 in
-    /// memory is B, G, R, A. Repack once at load.
-    fn surface_from_pixbuf(pb: &Pixbuf) -> Option<cairo::ImageSurface> {
-        let (w, h) = (pb.width(), pb.height());
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        let bytes = pb.read_pixel_bytes();
-        let src: &[u8] = &bytes;
-        let channels = pb.n_channels() as usize;
-        let src_stride = pb.rowstride() as usize;
-        let mut surface =
-            cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
-        let stride = surface.stride() as usize;
-        {
-            let mut data = surface.data().ok()?;
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let s = y * src_stride + x * channels;
-                    let d = y * stride + x * 4;
-                    if s + 2 >= src.len() || d + 3 >= data.len() {
-                        continue;
-                    }
-                    data[d] = src[s + 2];
-                    data[d + 1] = src[s + 1];
-                    data[d + 2] = src[s];
-                    data[d + 3] = if channels == 4 { src[s + 3] } else { 255 };
-                }
-            }
-        }
-        surface.flush();
-        Some(surface)
-    }
-}
-
-pub use picture_inner::SquirclePicture;
 
 
 // ---------- a single-colour card ----------

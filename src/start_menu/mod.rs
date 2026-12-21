@@ -1,4 +1,4 @@
-// The start menu: a wide three-zone panel in the shell's own
+// The start menu: a wide two-zone panel in the shell's own
 // family styling. A lighter rail rides attached to the left
 // of the main body — the logo, the section nav, and the
 // account chip at the bottom — separated from the body by
@@ -8,9 +8,7 @@
 // the search pill over
 // either the home page (Recent files from GtkRecentManager,
 // then Quick Access places) or the fuzzy app results while
-// typing, and an inset picture panel at its right edge
-// showing the active wallpaper with a greeting, the date and
-// a big clock. No power or lock actions; those live in the
+// typing. No power or lock actions; those live in the
 // Control Center.
 
 use gtk4::gio;
@@ -18,11 +16,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, Entry, Grid, Image, Label,
-    Orientation,
-    Overlay, RecentManager, ScrolledWindow, Stack, StackTransitionType,
+    Orientation, RecentManager, ScrolledWindow, Stack, StackTransitionType,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
@@ -111,11 +108,6 @@ struct Ui {
     results: GtkBox,
     results_now: RefCell<Vec<Rc<AppEntry>>>,
     search: Entry,
-    greet: Label,
-    greet_date: Label,
-    greet_clock: Label,
-    wp_picture: crate::squircle::SquirclePicture,
-    wp_panel: Overlay,
     card_bg: crate::squircle::SquircleBackdrop,
     backdrop: GtkBox,
     backdrop_spacer: GtkBox,
@@ -562,48 +554,6 @@ pub(crate) fn wallpaper_path() -> Option<PathBuf> {
     None
 }
 
-/// Greeting, date and clock on the picture panel, in the
-/// bar clock's English. Called on open and on a slow timer
-/// while the menu is up.
-fn update_greeting(ui: &Rc<Ui>) {
-    let now = glib::DateTime::now_local().expect("local time");
-    let greeting = match now.hour() {
-        5..=10 => "Good morning!",
-        11..=16 => "Good afternoon!",
-        17..=21 => "Good evening!",
-        _ => "Good night!",
-    };
-    ui.greet.set_text(greeting);
-    const WD: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const MO: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let wd = WD[((now.day_of_week() + 6) % 7) as usize];
-    let mo = MO[(now.month() - 1) as usize];
-    ui.greet_date.set_text(&format!(
-        "{wd}, {mo} {}, {}",
-        now.day_of_month(),
-        now.year()
-    ));
-    ui.greet_clock
-        .set_text(&format!("{:02}:{:02}", now.hour(), now.minute()));
-}
-
-/// Refresh the picture panel: a new wallpaper may have been
-/// applied while the menu was closed.
-fn update_wallpaper(ui: &Rc<Ui>) {
-    ui.card_bg.set_colors(&crate::theme::load_theme());
-    match wallpaper_path() {
-        Some(path) => {
-            ui.wp_picture.set_wallpaper(&path);
-            ui.wp_panel.set_visible(true);
-        }
-        None => {
-            ui.wp_panel.set_visible(false);
-        }
-    }
-}
-
 /// The theme's muted text colour as a glyph tint, for the
 /// rail's inactive rows and the search pill: the bundled
 /// glyphs bake their colour into the texture, so the muted
@@ -691,13 +641,6 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> (Button, Image
     (btn, img)
 }
 
-/// The wallpaper panel's picture, drawn cover-fit by hand.
-/// A GtkPicture reports the image's own size as its natural
-/// size even with can_shrink set, and the panel's box layout
-/// honours that, so a 4K wallpaper blew the card up to most
-/// of the screen in both axes. This widget claims a fixed
-/// 292 px width and no height of its own (the row stretches
-/// it), and paints the texture cover-fit under a clip.
 mod apps;
 mod clipboard;
 pub(crate) mod cover_picture;
@@ -781,6 +724,11 @@ pub fn build_start_menu(
     window.set_anchor(Edge::Bottom, true);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 
+    // Bundled-glyph images whose baked tints the open refresh
+    // re-asks, so a palette move recolours them like the rail
+    // logo: (image, asset name, muted bake).
+    let mut glyph_refresh: Vec<(Image, &'static str, bool)> = Vec::new();
+
     // ---------- rail ----------
     let rail = GtkBox::new(Orientation::Vertical, 0);
     rail.add_css_class("sm-rail");
@@ -815,7 +763,8 @@ pub fn build_start_menu(
     nav.append(&apps_nav);
     let (clip_nav, clip_nav_img) = nav_row("sm-clipboard", "Clipboard", false);
     nav.append(&clip_nav);
-    let settings_row = nav_row("sm-settings", "Settings", false).0;
+    let (settings_row, settings_img) = nav_row("sm-settings", "Settings", false);
+    glyph_refresh.push((settings_img, "sm-settings", false));
     {
         let window = window.clone();
         settings_row.connect_clicked(move |_| {
@@ -824,7 +773,8 @@ pub fn build_start_menu(
         });
     }
     nav.append(&settings_row);
-    let about_row = nav_row("sm-about", "About", false).0;
+    let (about_row, about_img) = nav_row("sm-about", "About", false);
+    glyph_refresh.push((about_img, "sm-about", false));
     {
         let window = window.clone();
         about_row.connect_clicked(move |_| {
@@ -863,10 +813,6 @@ pub fn build_start_menu(
     rail_in.append(&chip);
 
     // ---------- body: search + pages ----------
-    // Bundled-glyph images whose baked tints the open refresh
-    // re-asks, so a palette move recolours them like the rail
-    // logo: (image, asset name, muted bake).
-    let mut glyph_refresh: Vec<(Image, &'static str, bool)> = Vec::new();
     let search = Entry::new();
     search.add_css_class("sm-search");
     search.set_placeholder_text(Some("Search anything..."));
@@ -974,56 +920,18 @@ pub fn build_start_menu(
     let center = GtkBox::new(Orientation::Vertical, 0);
     center.set_hexpand(true);
     center.set_margin_start(26);
-    center.set_margin_end(22);
+    center.set_margin_end(26);
     center.set_margin_top(22);
     center.set_margin_bottom(22);
     center.append(&pill);
     center.append(&stack);
 
-    // ---------- body: picture panel ----------
-    // The picture paints itself through a superellipse
-    // (continuous) corner, shade included — see
-    // squircle.rs. The greeting text floats above it.
-    let wp_picture = crate::squircle::SquirclePicture::new(32.0); // near-concentric: card radius 36, 5 px inset, eased up a touch on taste
-    wp_picture.set_fixed_width(195);
-    let greet_box = GtkBox::new(Orientation::Vertical, 2);
-    greet_box.set_valign(gtk4::Align::End);
-    greet_box.set_margin_start(18);
-    greet_box.set_margin_end(18);
-    greet_box.set_margin_bottom(18);
-    let greet = Label::new(None);
-    greet.add_css_class("sm-greet");
-    greet.set_halign(gtk4::Align::Start);
-    greet_box.append(&greet);
-    let greet_date = Label::new(None);
-    greet_date.add_css_class("sm-greetdate");
-    greet_date.set_halign(gtk4::Align::Start);
-    greet_box.append(&greet_date);
-    let greet_clock = Label::new(None);
-    greet_clock.add_css_class("sm-greetclock");
-    greet_clock.set_halign(gtk4::Align::Start);
-    greet_box.append(&greet_clock);
-    let overlay = Overlay::new();
-    overlay.set_child(Some(&wp_picture));
-    overlay.add_overlay(&greet_box);
-    overlay.set_size_request(195, -1);
-    overlay.set_margin_top(5);
-    overlay.set_margin_bottom(5);
-    overlay.set_margin_end(5);
-    let wp_panel = overlay.clone();
-
-    let body = GtkBox::new(Orientation::Horizontal, 0);
-    body.add_css_class("sm-body");
-    body.set_hexpand(true);
-    body.append(&center);
-    body.append(&wp_panel);
-
     // ---------- panel ----------
     let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("sm-panel");
-    panel.set_size_request(950, 613);
+    panel.set_size_request(750, 613);
     panel.append(&rail);
-    panel.append(&body);
+    panel.append(&center);
 
     // The card's silhouette is a superellipse
     // (continuous) corner, painted by the backdrop
@@ -1093,11 +1001,6 @@ pub fn build_start_menu(
         results,
         results_now: RefCell::new(Vec::new()),
         search: search.clone(),
-        greet,
-        greet_date,
-        greet_clock,
-        wp_picture,
-        wp_panel,
         card_bg,
         backdrop,
         backdrop_spacer,
@@ -1226,18 +1129,6 @@ pub fn build_start_menu(
         });
         window.add_controller(keys);
     }
-    {
-        // The greeting clock stays honest while the menu sits
-        // open across a minute change.
-        let ui2 = ui.clone();
-        glib::timeout_add_seconds_local(20, move || {
-            if ui2.window.is_visible() {
-                update_greeting(&ui2);
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-
     let refresh_ui = ui.clone();
     let logo_refresh = logo.clone();
     let glyph_refresh = Rc::new(glyph_refresh);
@@ -1258,7 +1149,7 @@ pub fn build_start_menu(
         refresh_ui.search.set_text("");
         set_page(&refresh_ui, SmPage::Search);
         refresh_ui.stack.set_visible_child_name("home");
-        update_greeting(&refresh_ui);
+        refresh_ui.card_bg.set_colors(&crate::theme::load_theme());
         let entry = refresh_ui.search.clone();
         glib::idle_add_local_once(move || {
             entry.grab_focus();
@@ -1266,15 +1157,13 @@ pub fn build_start_menu(
     });
     // The heavy half of the open refresh, run after
     // the entrance lands (see the toggle): the Recent
-    // list stats every recent file on disk and the
-    // greeting wallpaper re-decodes, and doing both
+    // list stats every recent file on disk, and doing it
     // before the first animation frame stalled the
     // menu's opening into visible stutter.
     let refresh_heavy: Rc<dyn Fn()> = {
         let ui_h = ui.clone();
         Rc::new(move || {
             rebuild_recent(&ui_h);
-            update_wallpaper(&ui_h);
         })
     };
 

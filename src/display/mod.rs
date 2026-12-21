@@ -112,6 +112,33 @@ impl DispMon {
         format!("{base}@{hz}")
     }
 
+    /// Adopt the output's preferred mode: the first
+    /// advertised mode is the EDID preferred one, the
+    /// same mode Hyprland's own "preferred" token
+    /// resolves to. Used when an output leaves mirror
+    /// mode, where its current mode may be a leftover
+    /// low mirror resolution instead of its full one.
+    pub fn apply_preferred_mode(&mut self) {
+        let Some(first) = self.modes.first() else {
+            return;
+        };
+        let Some((res, hz)) = first.split_once('@') else {
+            return;
+        };
+        let Some((w, h)) = res.split_once('x') else {
+            return;
+        };
+        if let (Ok(w), Ok(h), Ok(hz)) = (
+            w.parse::<i32>(),
+            h.parse::<i32>(),
+            hz.trim_end_matches("Hz").parse::<f64>(),
+        ) {
+            self.width = w;
+            self.height = h;
+            self.refresh = hz;
+        }
+    }
+
     /// One hl.monitor spec table literal, the exact text
     /// used for both the live eval and monitors.lua.
     pub fn spec_lua(&self) -> String {
@@ -129,8 +156,14 @@ impl DispMon {
             fields.push(format!("transform = {}", self.transform));
         }
         // Always emitted: omitting the field does NOT
-        // clear an existing mirror on this build.
+        // clear an existing mirror on this build. The
+        // disabled field has the same trap in reverse:
+        // a spec without it never re-enables an output
+        // that was disabled, which left a hotplugged
+        // HDMI output dark and hidden from clients
+        // while Hyprland reported it as extending.
         fields.push(format!("mirror = \"{}\"", self.mirror_of));
+        fields.push("disabled = false".to_string());
         format!("{{ {} }}", fields.join(", "))
     }
 }

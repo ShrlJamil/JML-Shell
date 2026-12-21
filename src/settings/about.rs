@@ -347,8 +347,7 @@ pub fn build() -> GtkBox {
 
             let tag = tag.clone();
             let asset = info.asset_url.clone();
-            let download_tex = crate::assets::asset_texture("download");
-            let reboot_tex = crate::assets::asset_texture("system-reboot");
+
             // Paint the button and the note from the shared
             // update state, once now and then twice a second
             // while this page exists.
@@ -360,6 +359,10 @@ pub fn build() -> GtkBox {
                 let note_row = note_row.clone();
                 let tag = tag.clone();
                 Rc::new(move || {
+                    // Baked fresh on every paint so the icons
+                    // follow palette moves like the rest.
+                    let download_tex = crate::assets::asset_texture("download");
+                    let reboot_tex = crate::assets::asset_texture("system-reboot");
                     let st = crate::ota::update::status();
                     use crate::ota::update::Phase::*;
                     let (tex, short, tooltip, sensitive, note_text) = match st.phase {

@@ -607,13 +607,11 @@ fn disengage_mirror(state: &Rc<PageState>) {
             let _ = psrc;
             x += pw;
         }
-        let w = mons
-            .iter()
-            .find(|m| &m.name == name)
-            .map(|m| m.logical_size().0)
-            .unwrap_or(0);
         if let Some(mon) = mons.iter_mut().find(|m| &m.name == name) {
             mon.mirror_of.clear();
+            // Full resolution again: mirror mode may have
+            // left this output at a low leftover mode.
+            mon.apply_preferred_mode();
             if let Some((_, px, py)) =
                 saved_pos.iter().find(|(n, _, _)| n == &mon.name)
             {
@@ -624,6 +622,11 @@ fn disengage_mirror(state: &Rc<PageState>) {
                 mon.y = *sy;
             }
         }
+        let w = mons
+            .iter()
+            .find(|m| &m.name == name)
+            .map(|m| m.logical_size().0)
+            .unwrap_or(0);
         placed.push((src_name, w));
     }
     *state.mons.borrow_mut() = mons;

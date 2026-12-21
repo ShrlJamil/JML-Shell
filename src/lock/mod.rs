@@ -50,12 +50,16 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
 };
 use xkbcommon::xkb;
 
-/// PAM service whose stack performs the password check. The laptop
-/// already ships /etc/pam.d/hyprlock with `auth include login`, so
-/// reusing that service needs no new system file; a dedicated
-/// jml-shell service can replace it later without code changes
-/// beyond this constant.
-const PAM_SERVICE: &str = "hyprlock";
+/// PAM service whose stack performs the password check. This is
+/// the "login" service on purpose: it exists on every system,
+/// and its auth stack is exactly what /etc/pam.d/hyprlock used
+/// to include, so the check behaves the same without depending
+/// on the hyprlock package being installed. Depending on that
+/// file was a lockout trap on a bare Hyprland install, where
+/// PAM would fall back to the "other" service and deny every
+/// password. A dedicated jml-shell service can replace this
+/// later without code changes beyond this constant.
+const PAM_SERVICE: &str = "login";
 /// Black overlay strength over the wallpaper.
 const DIM_ALPHA: f64 = 0.52;
 
@@ -100,6 +104,8 @@ const MAX_PASSWORD: usize = 128;
 /// How long the failure feedback (red ring, message, shake) lasts.
 const FAIL_FEEDBACK: Duration = Duration::from_millis(1500);
 const SHAKE_SPAN: Duration = Duration::from_millis(380);
+/// How long a password mark takes to pop and rotate in.
+const PW_POP_SPAN: Duration = Duration::from_millis(180);
 
 /// The three small power actions offered as clickable buttons in
 /// the corner of the primary output. They run unauthenticated by
@@ -173,6 +179,7 @@ struct UiSnapshot {
     layout: String,
     hover: Option<HoverTarget>,
     pw_len: usize,
+    pw_ages: Vec<f64>,
     auth: AuthState,
     caps_on: bool,
     shake_dx: f64,
@@ -269,6 +276,7 @@ struct State {
     xkb_state: Option<xkb::State>,
     caps_on: bool,
     password: String,
+    pw_born: Vec<Instant>,
     auth: AuthState,
     auth_tx: Sender<bool>,
     auth_rx: Receiver<bool>,
@@ -312,6 +320,11 @@ impl State {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default(),
             pw_len: self.password.chars().count(),
+            pw_ages: self
+                .pw_born
+                .iter()
+                .map(|t| t.elapsed().as_secs_f64())
+                .collect(),
             auth: self.auth,
             caps_on: self.caps_on,
             shake_dx,
@@ -372,6 +385,7 @@ pub fn run() -> ! {
         xkb_state: None,
         caps_on: false,
         password: String::new(),
+        pw_born: Vec::new(),
         auth: AuthState::Idle,
         auth_tx,
         auth_rx,
@@ -466,6 +480,7 @@ impl State {
             } else {
                 self.auth = AuthState::Failed(Instant::now());
                 self.password.clear();
+                self.pw_born.clear();
                 self.repeat = None;
                 self.bump();
             }
@@ -518,6 +533,13 @@ impl State {
             consider(Duration::from_millis(60), &mut best);
         }
         if self.shaking() {
+            consider(Duration::from_millis(16), &mut best);
+        }
+        if self
+            .pw_born
+            .iter()
+            .any(|t| t.elapsed() < PW_POP_SPAN)
+        {
             consider(Duration::from_millis(16), &mut best);
         }
         if matches!(self.auth, AuthState::Failed(t) if t.elapsed() < FAIL_FEEDBACK) {
@@ -626,6 +648,7 @@ fn apply_key(state: &mut State, code: u32, from_repeat: bool) -> bool {
             false
         }
         KEY_BACKSPACE => {
+            state.pw_born.pop();
             if state.password.pop().is_some() {
                 state.bump();
             }
@@ -634,6 +657,7 @@ fn apply_key(state: &mut State, code: u32, from_repeat: bool) -> bool {
         KEY_ESCAPE => {
             if !state.password.is_empty() {
                 state.password.clear();
+                state.pw_born.clear();
                 state.bump();
             }
             false
@@ -644,6 +668,7 @@ fn apply_key(state: &mut State, code: u32, from_repeat: bool) -> bool {
                 // Ctrl+U clears the field, the usual lockscreen habit.
                 if !state.password.is_empty() {
                     state.password.clear();
+                state.pw_born.clear();
                     state.bump();
                 }
                 return false;
@@ -653,6 +678,7 @@ fn apply_key(state: &mut State, code: u32, from_repeat: bool) -> bool {
             if let (Some(c), None) = (chars.next(), chars.next()) {
                 if !c.is_control() && state.password.chars().count() < MAX_PASSWORD {
                     state.password.push(c);
+                    state.pw_born.push(Instant::now());
                     state.bump();
                     return true;
                 }
@@ -1180,6 +1206,42 @@ fn load_glyph(name: &str) -> Option<(ImageSurface, i32, i32)> {
     pixbuf_to_surface(&pixbuf)
 }
 
+/// One password progress mark: the start menu icon's centre
+/// sparkle, a solid concave star, drawn with the given point
+/// count at the given rotation. The waist ratio matches the
+/// original mark, so four, six, and eight points read as one
+/// family at one size.
+fn draw_pw_mark(
+    cr: &CairoContext,
+    cx: f64,
+    cy: f64,
+    size: f64,
+    points: usize,
+    rot: f64,
+    color: (f64, f64, f64),
+    alpha: f64,
+) {
+    if size <= 0.5 {
+        return;
+    }
+    let outer = size / 2.0;
+    let waist = outer * 0.30;
+    cr.set_source_rgba(color.0, color.1, color.2, 0.95 * alpha);
+    for k in 0..points * 2 {
+        let a = rot - std::f64::consts::FRAC_PI_2
+            + k as f64 * std::f64::consts::PI / points as f64;
+        let r = if k % 2 == 0 { outer } else { waist };
+        let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+        if k == 0 {
+            cr.move_to(x, y);
+        } else {
+            cr.line_to(x, y);
+        }
+    }
+    cr.close_path();
+    let _ = cr.fill();
+}
+
 /// Paints one bundled glyph as a white mask centred on (cx, cy)
 /// at the given optical size.
 fn paint_glyph(
@@ -1365,9 +1427,15 @@ impl State {
             render_output(self, qh, idx, primary, &snap, &wallpaper, &avatar, &glyphs, prefs, &mut hit);
         }
         self.hit_areas = hit;
-        if self.shaking() {
-            // The shake animates continuously; force the next loop
-            // iteration to redraw by keeping the version ahead.
+        if self.shaking()
+            || self
+                .pw_born
+                .iter()
+                .any(|t| t.elapsed() < PW_POP_SPAN)
+        {
+            // The shake and the password pop animate
+            // continuously; force the next loop iteration to
+            // redraw by keeping the version ahead.
             self.bump();
         }
     }
@@ -1613,7 +1681,7 @@ fn draw_ui(
     }
 
     // Password pill: frosted fill, a padlock at the left, a row
-    // of progress circles left-aligned after it, and a circular
+    // of progress marks left-aligned after it, and a circular
     // submit arrow at the right end.
     let pill_w = (w * 0.30).clamp(300.0, 430.0);
     let pill_h = 58.0;
@@ -1639,39 +1707,52 @@ fn draw_ui(
     paint_glyph(cr, &glyphs.lock, pill_x + 27.0, pill_cy, 19.0, 0.92);
     let content_x = pill_x + 48.0;
 
-    // Password progress as a row of circles: one filled circle
-    // per typed character, up to PW_SLOTS. Past the cap the
-    // row stays full, so the exact length of a longer password is
-    // never displayed. Unfilled slots stay as faint outlines, and
-    // during the failure feedback the squares turn red together
-    // with the pill ring.
+    // Password progress as a row of sparkles: the four-point
+    // star from the start menu icon, one shape at one size,
+    // varied only by resting orientation in rotation, upright,
+    // thirty degrees, sixty degrees. No empty hint slots.
+    // Each mark pops in with a
+    // slight overshoot. Past the
+    // cap the row stays full, so the exact length of a
+    // longer password is never displayed. During the failure
+    // feedback the marks turn red together with the pill ring.
     const PW_SLOTS: usize = 12;
     let filled = snap.pw_len.min(PW_SLOTS);
     let submit_r = pill_h / 2.0 - 7.0;
     let submit_cx = pill_x + pill_w - pill_h / 2.0;
     let avail = (submit_cx - submit_r - 12.0) - content_x;
     let pitch = (avail / PW_SLOTS as f64).min(21.0);
-    let sq = pitch * 0.62;
-    let (fill_col, line_col) = match snap.auth {
-        AuthState::Failed(_) => ((1.0, 0.45, 0.45, 0.95), (1.0, 0.45, 0.45, 0.38)),
-        _ => ((1.0, 1.0, 1.0, 0.95), (1.0, 1.0, 1.0, 0.35)),
+    let mark = pitch * 0.92;
+    let (mr, mg, mb) = match snap.auth {
+        AuthState::Failed(_) => (1.0, 0.45, 0.45),
+        _ => (1.0, 1.0, 1.0),
     };
-    for i in 0..PW_SLOTS {
+    for i in 0..filled {
         let cx = content_x + i as f64 * pitch + pitch / 2.0;
-        cr.arc(cx, pill_cy, sq / 2.0, 0.0, std::f64::consts::TAU);
-        if i < filled {
-            cr.set_source_rgba(fill_col.0, fill_col.1, fill_col.2, fill_col.3);
-            let _ = cr.fill();
-        } else {
-            cr.set_source_rgba(line_col.0, line_col.1, line_col.2, line_col.3);
-            cr.set_line_width(1.4);
-            let _ = cr.stroke();
-        }
+        let age = snap.pw_ages.get(i).copied().unwrap_or(1.0);
+        let p = (age / PW_POP_SPAN.as_secs_f64()).clamp(0.0, 1.0);
+        // A quick pop with a slight overshoot, no rotation:
+        // every animation frame redraws the whole lock
+        // surface in software, so the span stays short.
+        let back = 2.2;
+        let q = p - 1.0;
+        let scale = (1.0 + (back + 1.0) * q * q * q + back * q * q).max(0.0);
+        let rot = [0.0_f64, 30.0, 60.0][i % 3].to_radians();
+        draw_pw_mark(
+            cr,
+            cx,
+            pill_cy,
+            mark * scale,
+            4,
+            rot,
+            (mr, mg, mb),
+            0.35 + 0.65 * p,
+        );
     }
-    // Caret resting in the next unfilled slot.
+    // Caret resting after the last mark.
     if filled < PW_SLOTS && snap.auth != AuthState::Checking {
         let caret_x = content_x + filled as f64 * pitch + pitch / 2.0;
-        rounded_rect(cr, caret_x - 1.1, pill_cy - sq * 0.46, 2.2, sq * 0.92, 1.1);
+        rounded_rect(cr, caret_x - 1.1, pill_cy - mark * 0.42, 2.2, mark * 0.84, 1.1);
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
         let _ = cr.fill();
     }

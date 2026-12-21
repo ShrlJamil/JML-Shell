@@ -94,6 +94,8 @@ popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .ws-name {{ color: {text}; }}
 .batt-pct {{ color: {text}; }}
 .win-title-sm {{ color: {text}; }}
+.tray-menu-row {{ background-image: none; background-color: transparent; border: none; box-shadow: none; }}
+.tray-icon-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; }}
 .tray-menu-row label {{ color: {text}; }}
 .osd-label {{ color: {text}; }}
 .flat-btn:hover {{ background: {hover}; }}
@@ -141,6 +143,7 @@ pub(crate) fn refresh_bar_theme() {
             f();
         }
     });
+    crate::tray::refresh_icons();
 }
 
 /// The live bar's moving parts, registered by build_bar
@@ -149,6 +152,7 @@ pub(crate) fn refresh_bar_theme() {
 struct BarUi {
     window: ApplicationWindow,
     bar: CenterBox,
+    cap: crate::cap_slot::CapSlotWidget,
     left: GtkBox,
     left_full: LeftWidget,
     cc_pill: GtkBox,
@@ -426,6 +430,25 @@ pub(crate) fn apply_bar_settings() {
             ui.spacer_right.set_size_request(spacer_w, -1);
             ui.bar.set_size_request(-1, cfg.height);
         }
+        // Island: the zone size group doubles any stretch
+        // (a chip growing the system zone forces the start
+        // zone to match, and the island grows by both), so
+        // release it there; the CenterBox still centres
+        // the app group in the shrink-wrapped island.
+        if island {
+            ui.zone_group.set_mode(gtk4::SizeGroupMode::None);
+        }
+        // Island cap: keep the shrink-wrapped bar inside
+        // the primary monitor with a 12px margin at each
+        // end of its long axis, whatever stretches it.
+        if island {
+            let cap_len = crate::primary_monitor_logical_size()
+                .map(|(mw, mh)| if cfg.vertical() { mh } else { mw } - 24)
+                .unwrap_or(0);
+            ui.cap.set_cap(cap_len.max(0), cfg.vertical());
+        } else {
+            ui.cap.set_cap(0, cfg.vertical());
+        }
         ui.left.set_visible(cfg.show_workspace);
         ui.mic.set_visible(cfg.show_mic);
         ui.battery.set_visible(cfg.show_battery);
@@ -484,6 +507,8 @@ pub(crate) fn build_bar(app: &Application) {
     }
 
     // ---------- Control Center panel ----------
+    // Focus and Caffeine reset before the panel reads them.
+    control_center::reset_session_toggles();
     let cc = control_center::build_control_center(app);
 
     // ---------- Wallpaper engine ----------
@@ -605,10 +630,8 @@ pub(crate) fn build_bar(app: &Application) {
         // here, on the main thread.
         if let Some(rx) = superkey::presses() {
             glib::MainContext::default().spawn_local(async move {
-                while rx.recv().await.is_ok() {
-                    if let Some((x, y)) = crate::hypr::cursor_pos() {
-                        panels::press_at(x, y);
-                    }
+                while let Ok((x, y)) = rx.recv().await {
+                    panels::press_at(x, y);
                 }
             });
         }
@@ -873,11 +896,13 @@ pub(crate) fn build_bar(app: &Application) {
     bar.set_margin_end(12);
     bar.set_margin_top(4);
     bar.set_margin_bottom(4);
+    let cap = crate::cap_slot::CapSlotWidget::new(&bar);
 
     BAR_UI.with(|slot| {
         *slot.borrow_mut() = Some(BarUi {
             window: window.clone(),
             bar: bar.clone(),
+            cap: cap.clone(),
             left: left_widget.widget.clone(),
             left_full: left_widget.clone(),
             cc_pill: cluster.widget.clone(),
@@ -922,7 +947,7 @@ pub(crate) fn build_bar(app: &Application) {
         });
     }
 
-    window.set_child(Some(&bar));
+    window.set_child(Some(&cap));
     window.present();
 
     // The screen frame (side rails and rounded corners) was

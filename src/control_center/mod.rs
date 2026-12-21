@@ -727,6 +727,34 @@ fn dnd_path() -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}/.config/jml-shell/state.json", home()))
 }
 
+/// Focus and Caffeine are per-session switches: they reset
+/// on every shell start, so a reboot always begins with
+/// notifications flowing and the idle stages armed, no
+/// matter how the previous session ended. Wi-Fi and
+/// Bluetooth are system state and keep theirs; Dark Mode
+/// is an appearance preference and keeps its own. Called
+/// before the Control Center reads either flag, or its
+/// tiles would load the previous session's values.
+pub(crate) fn reset_session_toggles() {
+    let path = dnd_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let mut changed = false;
+    for key in ["dnd", "idle_caffeine"] {
+        if value[key].as_bool() == Some(true) {
+            value[key] = serde_json::json!(false);
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = std::fs::write(&path, value.to_string());
+    }
+}
+
 fn load_dnd() -> bool {
     read_json(&dnd_path())
         .and_then(|v| v["dnd"].as_bool())
@@ -2322,6 +2350,9 @@ struct Notif {
     summary: String,
     body: String,
     actions: Vec<(String, String)>,
+    /// Placeholder for the inline-reply entry, from the
+    /// x-kde-reply-placeholder-text hint.
+    reply_placeholder: Option<String>,
     received: std::time::SystemTime,
 }
 
@@ -2348,6 +2379,35 @@ fn emit_action_invoked(conn: &NotifConn, id: u32, key: &str) {
             NOTIF_IFACE,
             "ActionInvoked",
             Some(&(id, key.to_string()).to_variant()),
+        );
+    }
+}
+
+/// The inline-reply answer, the KDE extension signal
+/// chat apps listen for after offering the inline-reply
+/// action.
+/// Whether an action label is a reply action in one of the
+/// languages senders commonly ship. Phone forwarders send
+/// the phone's own reply button beside the inline-reply
+/// action; that button stays, with its own label, and
+/// pressing it opens the inline entry instead of firing
+/// the plain action.
+fn is_reply_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_lowercase().as_str(),
+        "reply" | "balas" | "responder" | "répondre" | "antworten" | "rispondi"
+            | "responderen" | "odpowiedz" | "yanıtla" | "ответить" | "返信" | "回复" | "답장"
+    )
+}
+
+fn emit_notification_replied(conn: &NotifConn, id: u32, text: &str) {
+    if let Some(c) = conn.borrow().as_ref() {
+        let _ = c.emit_signal(
+            None,
+            NOTIF_PATH,
+            NOTIF_IFACE,
+            "NotificationReplied",
+            Some(&(id, text.to_string()).to_variant()),
         );
     }
 }
@@ -2525,14 +2585,15 @@ impl Banners {
         app_label.add_css_class("qs-csub");
         app_label.set_halign(gtk4::Align::Start);
         app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        app_label.set_max_width_chars(38);
+        app_label.set_max_width_chars(34);
         middle.append(&app_label);
         let summary = Label::new(Some(&n.summary));
         summary.add_css_class("qs-ctitle");
         summary.set_halign(gtk4::Align::Start);
         summary.set_wrap(true);
+        summary.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         summary.set_lines(2);
-        summary.set_max_width_chars(38);
+        summary.set_max_width_chars(30);
         summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         middle.append(&summary);
         if !n.body.is_empty() {
@@ -2540,23 +2601,46 @@ impl Banners {
             body.add_css_class("qs-hsub");
             body.set_halign(gtk4::Align::Start);
             body.set_wrap(true);
+            body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             body.set_lines(2);
-            body.set_max_width_chars(38);
+            body.set_max_width_chars(34);
             body.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             middle.append(&body);
         }
         let named: Vec<(String, String)> = n
             .actions
             .iter()
-            .filter(|(key, _)| key != "default")
+            .filter(|(key, label)| {
+                key != "default"
+                    && key != "inline-reply"
+                    && !(n.actions.iter().any(|(k, _)| k == "inline-reply")
+                        && is_reply_label(label))
+            })
             .cloned()
             .collect();
-        if !named.is_empty() {
+        let reply_label = n
+            .actions
+            .iter()
+            .find(|(key, _)| key == "inline-reply")
+            .map(|(_, label)| label.clone());
+        // Every action on one row, the reply button
+        // included; the entry opens below the row.
+        let actions_row = if !named.is_empty() || reply_label.is_some() {
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.set_margin_top(6);
+            middle.append(&row);
+            Some(row)
+        } else {
+            None
+        };
+        if let Some(row) = &actions_row {
             for (key, label) in named {
                 let btn = Button::with_label(&label);
                 btn.add_css_class("qs-smallbtn");
+                if let Some(l) = btn.child().and_downcast::<Label>() {
+                    l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    l.set_max_width_chars(18);
+                }
                 btn.set_focusable(false);
                 let me = self.clone();
                 let conn = self.conn.clone();
@@ -2567,7 +2651,63 @@ impl Banners {
                 });
                 row.append(&btn);
             }
+        }
+        if reply_label.is_some() {
+            // The reply action first, like every other
+            // action; the entry appears when it is pressed.
+            // A sender's own reply button (a forwarded
+            // phone notification's Balas) keeps its label.
+            let btn_label = n
+                .actions
+                .iter()
+                .find(|(key, label)| key != "inline-reply" && is_reply_label(label))
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| "Reply".to_string());
+            let reply_btn = Button::with_label(&btn_label);
+            reply_btn.add_css_class("qs-smallbtn");
+            reply_btn.set_focusable(false);
+            if let Some(row) = &actions_row {
+                row.append(&reply_btn);
+            }
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            row.set_margin_top(6);
+            row.set_visible(false);
+            let entry = gtk4::Entry::new();
+            entry.add_css_class("qs-reply-entry");
+            entry.set_hexpand(true);
+            let placeholder = n
+                .reply_placeholder
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Write a reply...".to_string());
+            entry.set_placeholder_text(Some(&placeholder));
+            let send = Button::with_label("Send");
+            send.add_css_class("qs-smallbtn");
+            send.set_focusable(false);
+            let me = self.clone();
+            let conn = self.conn.clone();
+            let id = n.id;
+            let entry_c = entry.clone();
+            let submit = move || {
+                let text = entry_c.text().to_string();
+                if !text.trim().is_empty() {
+                    emit_notification_replied(&conn, id, &text);
+                    me.dismiss(id);
+                }
+            };
+            let submit_c = submit.clone();
+            entry.connect_activate(move |_| submit_c());
+            send.connect_clicked(move |_| submit());
+            row.append(&entry);
+            row.append(&send);
             middle.append(&row);
+            let row_c = row.clone();
+            let entry_c = entry.clone();
+            reply_btn.connect_clicked(move |btn| {
+                btn.set_visible(false);
+                row_c.set_visible(true);
+                entry_c.grab_focus();
+            });
         }
         if n.actions.iter().any(|(key, _)| key == "default") {
             let me = self.clone();
@@ -2619,7 +2759,16 @@ fn build_banners(
     window.set_anchor(Edge::Left, false);
     window.set_margin(Edge::Right, 12);
     window.set_margin(Edge::Bottom, 10);
-    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+    // On demand, so the inline-reply entry can take the
+    // keyboard when clicked; the focus guard keeps the
+    // Control Center open while a reply is being typed.
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
+    crate::panels::register_focus_guard(&window);
+    // Presses on a toast are presses on the Control
+    // Center's own surface for the outside-press watcher:
+    // dismissing or acting on a banner must not close the
+    // panel behind it.
+    crate::panels::track_window("control-center", &window);
     let list = GtkBox::new(Orientation::Vertical, 8);
     list.set_size_request(368, -1);
     window.set_child(Some(&list));
@@ -2689,7 +2838,7 @@ fn start_notification_server(
                   invocation: gio::DBusMethodInvocation| {
             match method {
                 "GetCapabilities" => {
-                    let caps: Vec<String> = ["actions", "body", "icon-static", "persistence"]
+                    let caps: Vec<String> = ["actions", "body", "icon-static", "persistence", "inline-reply"]
                         .iter()
                         .map(|s| s.to_string())
                         .collect();
@@ -2735,6 +2884,9 @@ fn start_notification_server(
                     while let (Some(k), Some(v)) = (it.next(), it.next()) {
                         actions.push((k.clone(), v.clone()));
                     }
+                    let reply_placeholder = hints
+                        .get("x-kde-reply-placeholder-text")
+                        .and_then(|v| v.get::<String>());
                     let app_name = if app_name.is_empty() {
                         hints
                             .get("desktop-entry")
@@ -2754,6 +2906,7 @@ fn start_notification_server(
                                 existing.summary = summary.clone();
                                 existing.body = body.clone();
                                 existing.actions = actions.clone();
+                                existing.reply_placeholder = reply_placeholder.clone();
                                 existing.received = std::time::SystemTime::now();
                                 replaces_id
                             } else {
@@ -2766,6 +2919,7 @@ fn start_notification_server(
                                     summary: summary.clone(),
                                     body: body.clone(),
                                     actions: actions.clone(),
+                                    reply_placeholder: reply_placeholder.clone(),
                                     received: std::time::SystemTime::now(),
                                 });
                                 id
@@ -2780,6 +2934,7 @@ fn start_notification_server(
                                 summary: summary.clone(),
                                 body: body.clone(),
                                 actions: actions.clone(),
+                                reply_placeholder: reply_placeholder.clone(),
                                 received: std::time::SystemTime::now(),
                             });
                             id
@@ -3282,6 +3437,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     notif_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     notif_scroll.set_max_content_height(478);
     notif_scroll.set_propagate_natural_height(true);
+    notif_scroll.set_propagate_natural_width(false);
     notif_scroll.set_child(Some(&notif_list));
     notif_scroll.set_visible(false);
     notif_page.append(&notif_scroll);
@@ -3390,6 +3546,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 app_label.add_css_class("qs-hsub");
                 app_label.set_halign(gtk4::Align::Start);
                 app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                app_label.set_max_width_chars(32);
                 meta.append(&app_label);
                 let time_label = Label::new(Some(&rel_time(n.received)));
                 time_label.add_css_class("qs-hsub");
@@ -3400,6 +3557,11 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 let title_label = Label::new(Some(&n.summary));
                 title_label.add_css_class("qs-ctitle");
                 title_label.set_halign(gtk4::Align::Start);
+                title_label.set_xalign(0.0);
+                title_label.set_wrap(true);
+                title_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                title_label.set_lines(2);
+                title_label.set_max_width_chars(34);
                 title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 texts.append(&title_label);
                 if !n.body.is_empty() {
@@ -3410,21 +3572,36 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     body_label.set_wrap(true);
                     body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                     body_label.set_lines(2);
+                    body_label.set_max_width_chars(38);
                     body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                     texts.append(&body_label);
                 }
                 let named: Vec<&(String, String)> = n
                     .actions
                     .iter()
-                    .filter(|(key, _)| key != "default")
+                    .filter(|(key, label)| {
+                        key != "default"
+                            && key != "inline-reply"
+                            && !(n.actions.iter().any(|(k, _)| k == "inline-reply")
+                                && is_reply_label(label))
+                    })
                     .collect();
+                let reply_label = n
+                    .actions
+                    .iter()
+                    .find(|(key, _)| key == "inline-reply")
+                    .map(|(_, label)| label.clone());
                 let mut actions_row: Option<GtkBox> = None;
-                if !named.is_empty() {
+                if !named.is_empty() || reply_label.is_some() {
                     let row = GtkBox::new(Orientation::Horizontal, 6);
                     row.set_margin_top(6);
                     for (key, label) in named {
                         let btn = Button::with_label(label);
                         btn.add_css_class("qs-smallbtn");
+                        if let Some(l) = btn.child().and_downcast::<Label>() {
+                            l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                            l.set_max_width_chars(18);
+                        }
                         btn.set_focusable(false);
                         let store_c = store.clone();
                         let conn_c = conn.clone();
@@ -3460,8 +3637,67 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     });
                 }
                 middle.append(&texts);
-                if let Some(row) = actions_row {
+                if let Some(row) = &actions_row {
+                    middle.append(row);
+                }
+                if reply_label.is_some() {
+                    let btn_label = n
+                        .actions
+                        .iter()
+                        .find(|(key, label)| key != "inline-reply" && is_reply_label(label))
+                        .map(|(_, label)| label.clone())
+                        .unwrap_or_else(|| "Reply".to_string());
+                    let reply_btn = Button::with_label(&btn_label);
+                    reply_btn.add_css_class("qs-smallbtn");
+                    reply_btn.set_focusable(false);
+                    if let Some(row) = &actions_row {
+                        row.append(&reply_btn);
+                    }
+                    let row = GtkBox::new(Orientation::Horizontal, 6);
+                    row.set_margin_top(6);
+                    row.set_visible(false);
+                    let entry = gtk4::Entry::new();
+                    entry.add_css_class("qs-reply-entry");
+                    entry.set_hexpand(true);
+                    let placeholder = n
+                        .reply_placeholder
+                        .clone()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Write a reply...".to_string());
+                    entry.set_placeholder_text(Some(&placeholder));
+                    let send = Button::with_label("Send");
+                    send.add_css_class("qs-smallbtn");
+                    send.set_focusable(false);
+                    let store_c = store.clone();
+                    let conn_c = conn.clone();
+                    let changed_c = changed.clone();
+                    let banners_c = banners.clone();
+                    let id = n.id;
+                    let entry_c = entry.clone();
+                    let submit = move || {
+                        let text = entry_c.text().to_string();
+                        if !text.trim().is_empty() {
+                            emit_notification_replied(&conn_c, id, &text);
+                            if notif_remove(&store_c, id) {
+                                emit_notif_closed(&conn_c, id, 2);
+                            }
+                            banners_c.hide(id);
+                            changed_c();
+                        }
+                    };
+                    let submit_c = submit.clone();
+                    entry.connect_activate(move |_| submit_c());
+                    send.connect_clicked(move |_| submit());
+                    row.append(&entry);
+                    row.append(&send);
                     middle.append(&row);
+                    let row_c = row.clone();
+                    let entry_c = entry.clone();
+                    reply_btn.connect_clicked(move |btn| {
+                        btn.set_visible(false);
+                        row_c.set_visible(true);
+                        entry_c.grab_focus();
+                    });
                 }
                 card.append(&middle);
                 let close_btn = Button::new();
@@ -3625,14 +3861,26 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         // left to catch presses outside it. Instead the
         // panel closes when it loses key focus, which
         // is what a press anywhere else causes; a press
-        // inside the card keeps the focus here. hide()
-        // is a no-op while the panel is not open, so
-        // the focus loss caused by the close itself is
-        // harmless.
+        // inside the card keeps the focus here. The loss
+        // is judged a moment later, not on the spot, the
+        // same grace the start menu gets: a page switch
+        // or a child popover can drop focus for a frame,
+        // and that is not an outside press. hide() is a
+        // no-op while the panel is not open, so the focus
+        // loss caused by the close itself is harmless.
         let anim = cc_anim.clone();
         window.connect_notify_local(Some("is-active"), move |win, _| {
             if !win.is_active() {
-                anim.hide();
+                let win = win.clone();
+                let anim = anim.clone();
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(250),
+                    move || {
+                        if !win.is_active() && !crate::panels::popover_open(&win) {
+                            anim.hide();
+                        }
+                    },
+                );
             }
         });
     }

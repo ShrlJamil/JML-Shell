@@ -107,10 +107,38 @@ fn align_cards(shared: &Shared) {
     {
         use crate::barcfg::BarPos as P;
         let pos = crate::barcfg::get().position;
-        for (backdrop, spacer, pose) in [
-            (&shared.flyout_backdrop, &shared.flyout_spacer, &shared.flyout_pose),
-            (&shared.menu_backdrop, &shared.menu_spacer, &shared.menu_pose),
+        for (window, backdrop, spacer, pose) in [
+            (
+                &shared.window,
+                &shared.flyout_backdrop,
+                &shared.flyout_spacer,
+                &shared.flyout_pose,
+            ),
+            (
+                &shared.menu_window,
+                &shared.menu_backdrop,
+                &shared.menu_spacer,
+                &shared.menu_pose,
+            ),
         ] {
+            // Re-anchor the card-sized windows to
+            // the bar's edge, like the bar popovers
+            // do: the anchors set at build time are
+            // the bottom bar's, and without this a
+            // vertical bar's flyout stayed glued to
+            // the bottom-right corner. The tray
+            // lives in the end zone, so horizontal
+            // bars anchor end and vertical ones
+            // anchor bottom, where the seat margin
+            // below is measured from.
+            let (h_edge, v_edge) = match pos {
+                P::Bottom | P::Top => (Edge::Right, if pos == P::Top { Edge::Top } else { Edge::Bottom }),
+                P::Left => (Edge::Left, Edge::Bottom),
+                P::Right => (Edge::Right, Edge::Bottom),
+            };
+            for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                window.set_anchor(edge, edge == h_edge || edge == v_edge);
+            }
             match pos {
                 P::Top => backdrop.reorder_child_after(spacer, Some(pose)),
                 _ => backdrop.reorder_child_after(pose, Some(spacer)),
@@ -150,6 +178,44 @@ fn align_cards(shared: &Shared) {
             }
         }
         if pos.vertical() {
+            // Centre each card on the chevron along
+            // the vertical axis, the same seat the
+            // battery and clock popovers take: the
+            // bottom margin that puts the card's
+            // middle over the button's middle,
+            // clamped to the output. The button's
+            // bounds are in the bar window's frame;
+            // the margin is in the monitor's, so
+            // the centre is shifted by the bar
+            // window's own offset first.
+            let Some(bounds) = shared.button.compute_bounds(&shared.bar_window)
+            else {
+                return;
+            };
+            let Some(monitor) = shared.window.monitor() else {
+                return;
+            };
+            let geo = monitor.geometry();
+            let off =
+                crate::panels::bar_axis_offset(&shared.bar_window, &geo, false);
+            let center = off as f32 + bounds.y() + bounds.height() / 2.0;
+            for pose in [&shared.flyout_pose, &shared.menu_pose] {
+                let card_h = if shared.real_widths.get() && pose.height() > 0 {
+                    pose.height()
+                } else {
+                    pose.measure(gtk4::Orientation::Vertical, -1).1
+                };
+                if card_h <= 0 {
+                    continue;
+                }
+                let margin =
+                    (geo.height() as f32 - (center + card_h as f32 / 2.0))
+                        .round() as i32;
+                let margin =
+                    margin.clamp(8, (geo.height() - card_h - 8).max(8));
+                pose.set_margin_bottom(margin);
+                pose.set_margin_top(0);
+            }
             return;
         }
     }
@@ -210,10 +276,79 @@ fn item_title(proxy: &gio::DBusProxy, service: &str) -> String {
 /// One tray icon as a widget: the themed icon when the item
 /// names one, else its pixmap (ARGB wire bytes reordered to
 /// the RGBA a pixbuf wants), else a question mark.
+/// Recolour an RGBA buffer into the theme's icon colour:
+/// alpha is kept, and each pixel's luminance shades the
+/// tint, so a colourful brand mark (Steam's blue disc and
+/// white arm) becomes a dark mark on a light bar and a
+/// light one on a dark bar, with its internal contrast
+/// intact instead of a flat silhouette.
+fn tint_rgba(rgba: &mut [u8]) {
+    let tint = crate::theme::load_theme().icon;
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let lum = (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) / 255.0;
+        let shade = 0.30 + 0.70 * lum;
+        px[0] = (tint.0 as f32 * shade).round() as u8;
+        px[1] = (tint.1 as f32 * shade).round() as u8;
+        px[2] = (tint.2 as f32 * shade).round() as u8;
+    }
+}
+
+/// A named tray icon, rasterised and tinted like the
+/// pixmap path. Symbolic names already follow the theme
+/// through GTK, so they keep the plain themed rendering.
+fn tinted_named_icon(name: &str) -> Option<gtk4::Widget> {
+    if name.ends_with("-symbolic") {
+        return None;
+    }
+    let theme = crate::icon_theme();
+    let paintable = theme.lookup_icon(
+        name,
+        &[],
+        48,
+        1,
+        gtk4::TextDirection::None,
+        gtk4::IconLookupFlags::empty(),
+    );
+    let file = paintable.file()?;
+    let path = file.path()?;
+    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 48, 48, true).ok()?;
+    let (w, h) = (pixbuf.width(), pixbuf.height());
+    if w <= 0 || h <= 0 || !pixbuf.has_alpha() {
+        return None;
+    }
+    let stride = pixbuf.rowstride() as usize;
+    let pixels = pixbuf.read_pixel_bytes();
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        let start = y * stride;
+        rgba.extend_from_slice(&pixels[start..start + (w * 4) as usize]);
+    }
+    tint_rgba(&mut rgba);
+    let out = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from(&rgba),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        w,
+        h,
+        w * 4,
+    );
+    let texture = gtk4::gdk::Texture::for_pixbuf(&out);
+    let img = Image::from_paintable(Some(&texture));
+    img.set_pixel_size(22);
+    Some(img.upcast())
+}
+
 fn item_icon(proxy: &gio::DBusProxy) -> gtk4::Widget {
     if let Some(v) = proxy.cached_property("IconName") {
         if let Some(name) = v.get::<String>() {
             if !name.is_empty() {
+                if let Some(widget) = tinted_named_icon(&name) {
+                    return widget;
+                }
                 let img = Image::from_icon_name(&name);
                 img.set_pixel_size(22);
                 return img.upcast();
@@ -233,6 +368,7 @@ fn item_icon(proxy: &gio::DBusProxy) -> gtk4::Widget {
                     for px in argb.chunks_exact(4) {
                         rgba.extend_from_slice(&[px[1], px[2], px[3], px[0]]);
                     }
+                    tint_rgba(&mut rgba);
                     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
                         &glib::Bytes::from(&rgba),
                         gtk4::gdk_pixbuf::Colorspace::Rgb,
@@ -777,6 +913,21 @@ fn start_watcher(shared: &Rc<Shared>) {
 }
 
 thread_local! {
+    static TRAY_SHARED: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
+}
+
+/// Rebuild the tray icons under the current theme; the
+/// bar calls this on every palette regeneration so the
+/// tinted marks follow light and dark mode at once.
+pub fn refresh_icons() {
+    TRAY_SHARED.with(|slot| {
+        if let Some(shared) = slot.borrow().as_ref() {
+            rebuild(shared);
+        }
+    });
+}
+
+thread_local! {
     /// (chevron button, has items), refreshed by every
     /// tray rebuild so the Bar page's tray toggle can
     /// re-derive the button's visibility on demand.
@@ -873,6 +1024,7 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
         real_widths: Cell::new(false),
         bar_window: bar_window.clone(),
     });
+    TRAY_SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
     crate::panels::register("tray", {
         let anim = anim.clone();
         let menu = menu_window.clone();

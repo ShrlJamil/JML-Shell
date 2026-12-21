@@ -136,6 +136,17 @@ fn drive_indicator(
                 if all.iter().all(|a| !a.slot.is_visible()) {
                     indicators.set_visible(false);
                 }
+                // Island shrink-wrap: a layer window that
+                // grew for the chip keeps its grown size
+                // unless its default size is released and
+                // a resize is queued, so hand the size
+                // back to the content here.
+                if let Some(root) = anim.slot.root() {
+                    if let Ok(win) = root.downcast::<gtk4::Window>() {
+                        win.set_default_size(-1, -1);
+                        win.queue_resize();
+                    }
+                }
             }
             return glib::ControlFlow::Break;
         }

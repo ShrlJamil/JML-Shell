@@ -85,6 +85,7 @@ pub fn open_settings_at(id: &'static str) {
                 show(id);
             }
         });
+        refresh_glyphs();
         win.present();
         return;
     }
@@ -96,6 +97,7 @@ pub fn open_settings_at(id: &'static str) {
 pub fn open_settings() {
     let existing = SETTINGS_WIN.with(|slot| slot.borrow().clone());
     if let Some(win) = existing {
+        refresh_glyphs();
         win.present();
         return;
     }
@@ -125,6 +127,7 @@ pub(crate) fn reload_theme() {
             provider.load_from_data(&theme_css(&load_theme()));
         }
     });
+    refresh_glyphs();
 }
 
 /// A modal child of the Settings window, for flows
@@ -195,6 +198,34 @@ fn set_seg_icon(img: &Image, asset: &str, active: bool) {
     }
 }
 
+thread_local! {
+    /// Every baked glyph image in the Settings window, with
+    /// the asset and bake it came from, so a palette move can
+    /// re-bake them all instead of leaving the colours of
+    /// whenever the window was built.
+    static GLYPH_REGISTRY: RefCell<Vec<(Image, String, bool)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Re-bake every registered glyph at the current palette.
+/// Called when the window is presented and whenever the
+/// theme provider reloads, so the icons follow wallpaper
+/// and light/dark moves in real time like the CSS does.
+pub(crate) fn refresh_glyphs() {
+    GLYPH_REGISTRY.with(|slot| {
+        for (img, asset, muted) in slot.borrow().iter() {
+            let tex = if *muted {
+                crate::assets::asset_texture_tinted(asset, muted_tint())
+            } else {
+                crate::assets::asset_texture(asset)
+            };
+            if let Some(tex) = tex {
+                img.set_paintable(Some(&tex));
+            }
+        }
+    });
+}
+
 fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
     let img = Image::new();
     img.set_pixel_size(size);
@@ -204,7 +235,13 @@ fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
         crate::assets::asset_texture(asset)
     };
     match tex {
-        Some(tex) => img.set_paintable(Some(&tex)),
+        Some(tex) => {
+            img.set_paintable(Some(&tex));
+            GLYPH_REGISTRY.with(|slot| {
+                slot.borrow_mut()
+                    .push((img.clone(), asset.to_string(), muted));
+            });
+        }
         None => img.set_icon_name(Some(fallback)),
     }
     img

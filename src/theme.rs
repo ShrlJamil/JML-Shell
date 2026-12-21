@@ -204,6 +204,8 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-entry {{ background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; min-height: 34px; padding: 0 10px; font-size: 12px; }}
 .qs-smallbtn {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 7px 14px; font-size: 12px; }}
 .qs-smallbtn:hover {{ background-color: {raised}; }}
+.qs-reply-entry {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; min-height: 0; }}
+.qs-reply-entry:focus {{ background-color: {raised}; }}
 .qs-smallbtn.accent {{ background-color: {active}; color: {on_active}; }}
 .media-app {{ font-size: 10.5px; font-weight: 700; letter-spacing: 1px; opacity: 0.55; }}
 .media-title {{ font-size: 14px; font-weight: 600; }}
@@ -309,9 +311,6 @@ popover.menu modelbutton label {{ color: {text}; }}
 .sm-avatar {{ background-color: {active}; border-radius: 999px; }}
 .sm-avatar-label {{ font-size: 13px; font-weight: 700; color: {on_active}; }}
 .sm-username {{ font-size: 13.5px; font-weight: 700; color: {text}; }}
-.sm-greet {{ font-size: 17px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 8px rgba(0,0,0,0.45); }}
-.sm-greetdate {{ font-size: 12.5px; color: rgba(255,255,255,0.88); text-shadow: 0 1px 6px rgba(0,0,0,0.45); }}
-.sm-greetclock {{ font-size: 42px; font-weight: 700; color: #ffffff; text-shadow: 0 1px 10px rgba(0,0,0,0.45); }}
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
 .set-window {{ background-color: transparent; color: {text}; font-family: '{font}'; }}
 .set-rail {{ background-color: {surface_zone}; }}
