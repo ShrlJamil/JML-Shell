@@ -17,7 +17,25 @@ require("modules.env")
 require("modules.execs")
 require("modules.rules")
 
--- Any connected output that has no explicit rule anywhere gets its
--- preferred mode, placed automatically, at scale 1. Add your own
--- hl.monitor calls above this line for fixed multi-monitor layouts.
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+-- Display layout. Settings > Display persists the arrangement it
+-- applies to monitors.lua next to this file; re-apply those specs
+-- here so the layout survives restarts, and again whenever an
+-- output is plugged or unplugged. Any connected output with no
+-- saved spec (a monitor never seen before) falls through to the
+-- empty-output rule: preferred mode, placed automatically to the
+-- right, at scale 1, so a new display extends at full resolution
+-- with no setup. Explicit specs always win over the fallback.
+local function apply_layout()
+    package.loaded["monitors"] = nil
+    local ok, specs = pcall(require, "monitors")
+    if ok and type(specs) == "table" then
+        for _, spec in ipairs(specs) do
+            hl.monitor(spec)
+        end
+    end
+    hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+end
+
+apply_layout()
+hl.on("monitor.added", apply_layout)
+hl.on("monitor.removed", apply_layout)

@@ -1,0 +1,78 @@
+# Initial prompt configuration. The shell regenerates this
+# file from the template in ~/.config/jml-shell/templates/
+# whenever the wallpaper palette changes, so edit that
+# template instead of this file.
+"$schema" = 'https://starship.rs/config-schema.json'
+
+format = """
+$username\
+$hostname\
+$directory\
+$git_branch\
+$git_state\
+$git_status\
+$cmd_duration\
+$line_break\
+$python\
+$character"""
+
+palette = "jml"
+
+[palettes.jml]
+background = "#16191c"
+foreground = "#e8ece6"
+
+black = "#101214"
+red = "#e06c5b"
+green = "#8fce62"
+yellow = "#d8b45a"
+blue = "#6ea8d8"
+purple = "#c586c0"
+cyan = "#5fc2b8"
+white = "#e8ece6"
+
+bright-black = "#969c96"
+bright-red = "#f08a76"
+bright-green = "#a8e07e"
+bright-yellow = "#e8c97a"
+bright-blue = "#8fc0e8"
+bright-purple = "#d8a4d4"
+bright-cyan = "#7fd8ce"
+bright-white = "#e8ece6"
+
+[directory]
+style = "bright-blue"
+
+[character]
+success_symbol = "[❯](bright-cyan)"
+error_symbol = "[❯](bright-red)"
+vimcmd_symbol = "[❮](bright-green)"
+
+[git_branch]
+format = "[$branch]($style)"
+style = "bright-black"
+
+[git_status]
+format = "[[(*$conflicted$untracked$modified$staged$renamed$deleted)](218) ($ahead_behind$stashed)]($style)"
+style = "bright-cyan"
+conflicted = ""
+untracked = ""
+modified = ""
+staged = ""
+renamed = ""
+deleted = ""
+stashed = "≡"
+
+[git_state]
+format = '\([$state( $progress_current/$progress_total)]($style)\) '
+style = "bright-black"
+
+[cmd_duration]
+format = "[$duration]($style) "
+style = "bright-yellow"
+
+[python]
+format = "[$virtualenv]($style) "
+style = "bright-black"
+detect_extensions = []
+detect_files = []

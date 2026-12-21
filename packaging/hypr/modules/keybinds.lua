@@ -16,6 +16,7 @@ local main_mod = state.main_mod or "SUPER"
 local terminal = state.terminal or "kitty"
 local fileManager = state.fileManager or "nautilus"
 local browser = state.browser or "firefox"
+local monitor = state.monitor or "btop"
 local menu = state.menu
 local shell = state.shell
 
@@ -40,7 +41,7 @@ end
 hl.bind(main_mod .. " + Return", hl.dsp.exec_cmd(terminal, { tile = true, fullscreen_state = "0 0" }))
 hl.bind(main_mod .. " + E", hl.dsp.exec_cmd(fileManager))
 hl.bind(main_mod .. " + W", hl.dsp.exec_cmd(browser))
-hl.bind("CTRL + SHIFT + Escape", hl.dsp.exec_cmd("gnome-system-monitor"))
+hl.bind("CTRL + SHIFT + Escape", hl.dsp.exec_cmd(terminal .. " -e " .. monitor))
 hl.bind(main_mod .. " + Space", hl.dsp.exec_cmd(menu))
 hl.bind(main_mod .. " + R", hl.dsp.exec_cmd(menu))
 

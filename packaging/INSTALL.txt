@@ -4,20 +4,54 @@ The easy way is the installer. Inside this folder, run:
 
   ./install.sh
 
-It checks the machine and the runtime libraries, installs the
-companion tools hyprpicker and hyprsunset when they are missing,
-copies the binary to ~/.local/bin, and installs the Hyprland
-configuration bundled in the hypr folder of this tarball. An existing
-~/.config/hypr is first backed up to a timestamped folder such as
-~/.config/hypr.bak-20261207-210000, and the installer asks before
-installing any system package. Restart Hyprland afterwards.
+It is written for a bare Hyprland install where nothing is set up
+yet. It checks the machine, the Hyprland version, and the runtime
+libraries; offers to install the tools the shell calls at runtime
+(NetworkManager, Bluetooth, brightness, audio, capture, the Color
+Picker and Night Light companions, and the Adwaita icon theme) and
+to enable the services behind them; offers to install the default
+applications the keybinds open (kitty, nautilus, firefox, btop)
+and the terminal stack behind them (fish, starship, zoxide, eza,
+JetBrains Mono Nerd Font); copies the binary to ~/.local/bin;
+installs the Hyprland configuration bundled in the hypr folder of
+this tarball, plus its kitty, fish, and starship configurations;
+and seeds a default
+wallpaper when the shell has none yet. An existing ~/.config/hypr
+is first backed up to a timestamped folder such as
+~/.config/hypr.bak-20261207-210000, and a configuration you edited
+since the last install is only replaced after asking. The
+installer asks before installing any system package or enabling
+any service, verifies the installed binary at the end, and offers
+to restart the shell or the Hyprland session.
+
+To uninstall, run ./uninstall.sh from this folder. It removes the
+binary and offers to restore your newest configuration backup.
 
 Requirements
 
-- Hyprland running on an Arch Linux based system
-- The gtk4 and gtk4-layer-shell runtime libraries
-- hyprpicker and hyprsunset for the Color Picker and Night Light
-  features (the installer offers to add them)
+- Hyprland 0.57 or newer on an Arch Linux based system. The
+  bundled configuration uses Hyprland's Lua API, which older
+  versions do not have.
+- The gtk4 and gtk4-layer-shell runtime libraries (the installer
+  offers to add them).
+- For the full feature set: networkmanager, bluez-utils,
+  brightnessctl, wireplumber, pipewire-pulse, grim, libnotify,
+  curl, xdg-utils, hyprpicker, hyprsunset, and adwaita-icon-theme
+  (the installer offers to add them and enable the NetworkManager,
+  bluetooth, and PipeWire services).
+- The default applications kitty, nautilus, firefox, and btop,
+  with fish, starship, zoxide, eza, and the JetBrains Mono Nerd
+  Font for the terminal (the installer offers to add them). The
+  shell regenerates kitty's colors and starship's palette from
+  your wallpaper.
+- The Kora icon theme (AUR package kora-icon-theme), the icon
+  theme of the reference setup. The installer offers it when an
+  AUR helper is present and sets it as the icon theme; without
+  it the shell uses Adwaita.
+- Optional but recommended on a bare install: hyprpolkitagent for
+  graphical authentication prompts and
+  xdg-desktop-portal-hyprland for screen sharing and file pickers
+  (the installer offers them separately).
 
 Manual install, if you prefer it
 
@@ -27,11 +61,15 @@ Manual install, if you prefer it
      cp jml-shell ~/.local/bin/
 
 2. Back up your ~/.config/hypr, then copy the bundled hypr folder
-   into its place as ~/.config/hypr.
+   into its place as ~/.config/hypr. The keybinds open kitty,
+   nautilus, firefox, and btop; edit modules/state.lua to name
+   other programs instead. Copy the bundled kitty and fish
+   folders and starship.toml into ~/.config for the matching
+   terminal setup.
 
 3. Restart Hyprland. The configuration autostarts the shell; make
    sure no other shell or bar is autostarted at the same time.
 
-This is a beta release for Arch Linux and compatible systems. The binary is
+This is a release for Arch Linux and compatible systems. The binary is
 built against the library versions of the Arch Linux container that
 produced it, so it is not a universal Linux binary.

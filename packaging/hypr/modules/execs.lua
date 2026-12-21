@@ -18,4 +18,9 @@ hl.on("hyprland.start", function()
 
 	-- The default cursor theme and size.
 	hl.exec_cmd("hyprctl setcursor Adwaita 24")
+
+	-- Graphical authentication prompts need a polkit agent. Start
+	-- Hyprland's own when it is installed; the guard keeps this
+	-- silent on systems without it.
+	hl.exec_cmd("sh -c 'command -v hyprpolkitagent >/dev/null && systemctl --user start hyprpolkitagent'")
 end)

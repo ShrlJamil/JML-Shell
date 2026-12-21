@@ -11,6 +11,7 @@ return {
 	fileManager = "nautilus",
 	terminal = "kitty",
 	browser = "firefox",
+	monitor = "btop",
 
 	-- The installed shell binary and the start menu command the
 	-- keybinds call.
