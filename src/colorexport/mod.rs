@@ -337,7 +337,51 @@ pub(crate) fn start() {
             let _ = std::fs::write(&kitty_template, KITTY_TEMPLATE);
         }
     }
+    ensure_kitty_include();
     apply();
+}
+
+/// Make sure kitty actually reads the generated colors.
+/// A kitty.conf kept from before JML Shell (matugen's
+/// themes/Colors.conf, kitty's own current-theme.conf)
+/// never includes colors.conf, so the palette renders
+/// into a file nothing reads. Known theme includes are
+/// swapped for ours; otherwise ours is appended. The
+/// original is backed up once beside it.
+fn ensure_kitty_include() {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = PathBuf::from(format!("{home}/.config/kitty/kitty.conf"));
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if text.lines().any(|l| l.trim() == "include colors.conf") {
+        return;
+    }
+    let backup = path.with_extension("conf.jml-bak");
+    if !backup.exists() {
+        let _ = std::fs::write(&backup, &text);
+    }
+    let mut out = String::new();
+    let mut swapped = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t == "include themes/Colors.conf" || t == "include current-theme.conf" {
+            if !swapped {
+                out.push_str("include colors.conf\n");
+                swapped = true;
+            }
+            continue;
+        }
+        if t == "# BEGIN_KITTY_THEME" || t == "# END_KITTY_THEME" {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !swapped {
+        out.push_str("\n# JML Shell color scheme\ninclude colors.conf\n");
+    }
+    let _ = std::fs::write(&path, out);
 }
 
 fn colors() -> HashMap<&'static str, String> {

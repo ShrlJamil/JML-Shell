@@ -43,6 +43,7 @@ mod clipboard;
 mod colorexport;
 mod control_center;
 mod hypr;
+mod hyprconnect;
 mod ipc;
 mod idle;
 mod overview;
@@ -133,6 +134,20 @@ fn main() {
     // for in a bug report.
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("jml-shell {}", ota::current_version());
+        return;
+    }
+    // Headless HyprConnect install: the same download the
+    // Connected device page runs, for scripts and tests.
+    if std::env::args().any(|a| a == "--install-hyprconnect") {
+        match hyprconnect::install(|fraction, message| {
+            println!("{:.0}% {message}", fraction * 100.0);
+        }) {
+            Ok(()) => println!("HyprConnect installed."),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     // Session lock mode: `jml-shell --lock` runs the built-in
@@ -246,6 +261,19 @@ fn main() {
             None => "settings".to_string(),
         };
         match ipc::send_command(&command) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("jml-shell: cannot reach the running shell: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // IPC client mode: `jml-shell --bar-mode island` switches
+    // the running shell's bar mode (attached, float, island),
+    // the same change the Settings Bar page makes.
+    if let Some(pos) = argv.iter().position(|a| a == "--bar-mode") {
+        let mode = argv.get(pos + 1).map(|s| s.as_str()).unwrap_or("attached");
+        match ipc::send_command(&format!("bar-mode {mode}")) {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("jml-shell: cannot reach the running shell: {e}");

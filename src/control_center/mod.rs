@@ -119,6 +119,20 @@ pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "bell-off" => include_bytes!("../../assets/bell-off-svgrepo-com.svg"),
         "sliders" => include_bytes!("../../assets/sliders.svg"),
         "bell" => include_bytes!("../../assets/bell.svg"),
+        "set-connected" => {
+            include_bytes!("../../assets/link-connect-connection-seo-svgrepo-com.svg")
+        }
+        "device-ring" => include_bytes!("../../assets/bell.svg"),
+        "device-clipboard" => {
+            include_bytes!("../../assets/clipboard-text-svgrepo-com.svg")
+        }
+        "device-pause" => include_bytes!("../../assets/pause.svg"),
+        "device-play" => include_bytes!("../../assets/play.svg"),
+        "device-camera" => include_bytes!("../../assets/camera-alt-1-svgrepo-com.svg"),
+        "trash" => include_bytes!("../../assets/trash-svgrepo-com.svg"),
+        "hourglass" => {
+            include_bytes!("../../assets/hourglass-simple-low-fill-svgrepo-com.svg")
+        }
         "moon" => include_bytes!("../../assets/moon-svgrepo-com.svg"),
         "coffee" => include_bytes!("../../assets/coffee-svgrepo-com.svg"),
         "display-mode" => include_bytes!("../../assets/display-mode.svg"),
@@ -846,6 +860,12 @@ struct Ui {
     sound_val: Label,
     sound_img: Image,
     tiles: HashMap<&'static str, Tile>,
+    nav_device: Button,
+    nav_device_img: Image,
+    device_name: Label,
+    device_sub: Label,
+    device_pause_label: Label,
+    device_pause_img: Image,
     wifi_list: GtkBox,
     bt_list: GtkBox,
     audio_list: GtkBox,
@@ -1687,7 +1707,11 @@ fn refresh_widgets(ui: &Ui) {
     let sys = ui.sys.borrow();
 
     ui.uptime
-        .set_text(&format!("Uptime {}", uptime_pretty(sys.uptime)));
+        .set_text(
+            &uptime_pretty(sys.uptime)
+                .to_uppercase()
+                .replace(' ', "\n"),
+        );
 
     // Wi-Fi hero.
     if sys.wifi_on {
@@ -1810,6 +1834,46 @@ fn refresh_widgets(ui: &Ui) {
     set_tile(ui, "zoom", sys.zoom, "zoom");
     set_tile(ui, "profile", false, "speedometer");
 
+    // Connected device rail button and page: read from
+    // the HyprConnect daemon's control socket, hidden
+    // entirely when HyprConnect is not installed.
+    if crate::hyprconnect::installed() {
+        ui.nav_device.set_visible(true);
+        match crate::hyprconnect::connected_device() {
+            Some(device) => {
+                ui.device_name.set_text(&device.name);
+                ui.device_sub.set_text(&match device.battery {
+                    Some(b) => format!(
+                        "Connected · Battery {b}%{}",
+                        if device.charging { ", charging" } else { "" }
+                    ),
+                    None => "Connected".to_string(),
+                });
+                ui.nav_device.set_tooltip_text(Some(&device.name));
+            }
+            None => {
+                ui.device_name.set_text("Connected device");
+                ui.device_sub.set_text("Not connected");
+                ui.nav_device
+                    .set_tooltip_text(Some("Connected device · Not connected"));
+            }
+        }
+        let paused = crate::hyprconnect::clipboard_paused();
+        ui.device_pause_label.set_text(if paused {
+            "Resume clipboard sync"
+        } else {
+            "Pause clipboard sync"
+        });
+        if let Some(tex) = glyph(
+            if paused { "device-play" } else { "device-pause" },
+            t.icon,
+        ) {
+            ui.device_pause_img.set_paintable(Some(&tex));
+        }
+    } else {
+        ui.nav_device.set_visible(false);
+    }
+
     // Header + power glyphs share the theme icon tint.
     for (img, name) in &ui.power_imgs {
         if let Some(tex) = glyph(name, t.icon) {
@@ -1872,28 +1936,32 @@ fn apply_theme_inner(ui: &Ui, force: bool) {
 /// glyph tints are baked into the textures, so this runs on
 /// page switches as well as theme changes.
 fn paint_nav(ui: &Ui) {
-    let on_notifs = ui.pager.visible_child_name().as_deref() == Some("notifs");
+    let page = ui.pager.visible_child_name();
+    let page = page.as_deref().unwrap_or("cc");
     let (icon, on_active) = {
         let t = ui.theme.borrow();
         (t.icon, t.on_active)
     };
-    let (cc_tint, nt_tint) = if on_notifs {
-        (icon, on_active)
-    } else {
-        (on_active, icon)
-    };
-    if let Some(tex) = glyph("sliders", cc_tint) {
+    let tint = |active: bool| if active { on_active } else { icon };
+    if let Some(tex) = glyph("sliders", tint(page == "cc")) {
         ui.nav_cc_img.set_paintable(Some(&tex));
     }
-    if let Some(tex) = glyph("bell", nt_tint) {
+    if let Some(tex) = glyph("bell", tint(page == "notifs")) {
         ui.nav_notif_img.set_paintable(Some(&tex));
     }
-    if on_notifs {
-        ui.nav_cc.remove_css_class("on");
-        ui.nav_notif.add_css_class("on");
-    } else {
-        ui.nav_notif.remove_css_class("on");
-        ui.nav_cc.add_css_class("on");
+    if let Some(tex) = glyph("set-connected", tint(page == "device")) {
+        ui.nav_device_img.set_paintable(Some(&tex));
+    }
+    for (btn, active) in [
+        (&ui.nav_cc, page == "cc"),
+        (&ui.nav_notif, page == "notifs"),
+        (&ui.nav_device, page == "device"),
+    ] {
+        if active {
+            btn.add_css_class("on");
+        } else {
+            btn.remove_css_class("on");
+        }
     }
 }
 
@@ -1905,11 +1973,8 @@ fn show_pager_page(ui: &Rc<Ui>, page: &str) {
     if ui.pager.visible_child_name().as_deref() == Some(page) {
         return;
     }
-    ui.pager.set_transition_type(if page == "notifs" {
-        gtk4::StackTransitionType::SlideRight
-    } else {
-        gtk4::StackTransitionType::SlideLeft
-    });
+    ui.pager
+        .set_transition_type(gtk4::StackTransitionType::Crossfade);
     ui.pager.set_visible_child_name(page);
     paint_nav(ui);
 }
@@ -2503,6 +2568,26 @@ impl Banners {
             let oldest = self.order.borrow()[0];
             self.hide(oldest);
         }
+        // Anchor follows the bar, like the panel: the
+        // toast stack hugs the corner nearest the bar's
+        // Control Center seat.
+        {
+            use crate::barcfg::BarPos as P;
+            let (top, bottom, left, right) = match crate::barcfg::get().position {
+                P::Top => (true, false, false, true),
+                P::Left => (false, true, true, false),
+                P::Right => (false, true, false, true),
+                P::Bottom => (false, true, false, true),
+            };
+            self.window.set_anchor(Edge::Top, top);
+            self.window.set_anchor(Edge::Bottom, bottom);
+            self.window.set_anchor(Edge::Left, left);
+            self.window.set_anchor(Edge::Right, right);
+            self.window.set_margin(Edge::Top, if top { 10 } else { 0 });
+            self.window.set_margin(Edge::Bottom, if bottom { 10 } else { 0 });
+            self.window.set_margin(Edge::Left, if left { 12 } else { 0 });
+            self.window.set_margin(Edge::Right, if right { 12 } else { 0 });
+        }
         self.window.set_visible(true);
         let me = self.clone();
         let id = n.id;
@@ -3036,25 +3121,11 @@ fn place_cc(ui: &Rc<Ui>) {
     use crate::barcfg::BarPos as P;
     use gtk4_layer_shell::{Edge, LayerShell};
     let win = &ui.window;
-    match crate::barcfg::get().position {
-        P::Top => {
-            win.set_anchor(Edge::Right, true);
-            win.set_anchor(Edge::Top, true);
-            win.set_anchor(Edge::Bottom, false);
-            win.set_anchor(Edge::Left, false);
-        }
-        P::Left => {
-            win.set_anchor(Edge::Left, true);
-            win.set_anchor(Edge::Bottom, true);
-            win.set_anchor(Edge::Right, false);
-            win.set_anchor(Edge::Top, false);
-        }
-        _ => {
-            win.set_anchor(Edge::Right, true);
-            win.set_anchor(Edge::Bottom, true);
-            win.set_anchor(Edge::Top, false);
-            win.set_anchor(Edge::Left, false);
-        }
+    // Fullscreen backdrop: the transparent area around
+    // the card catches outside presses itself, so no
+    // focus-loss guessing is needed.
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        win.set_anchor(edge, true);
     }
     let pose = &ui.pose;
     match crate::barcfg::get().position {
@@ -3250,10 +3321,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     header.set_margin_end(22);
     header.set_margin_top(14);
     header.set_size_request(-1, 30);
-    let uptime = Label::new(None);
-    uptime.add_css_class("qs-uptime");
-    uptime.set_valign(gtk4::Align::Center);
-    header.append(&uptime);
+    let cc_title = Label::new(Some("Control Center"));
+    cc_title.add_css_class("qs-ptitle");
+    cc_title.set_valign(gtk4::Align::Center);
+    header.append(&cc_title);
     let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
     header.append(&header_spacer);
@@ -3407,9 +3478,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     // dismisses everything, and action buttons invoke for real.
     let notif_page = GtkBox::new(Orientation::Vertical, 0);
     let notif_header = GtkBox::new(Orientation::Horizontal, 0);
-    notif_header.set_margin_start(14);
-    notif_header.set_margin_end(14);
+    notif_header.set_margin_start(22);
+    notif_header.set_margin_end(22);
     notif_header.set_margin_top(14);
+    notif_header.set_size_request(-1, 30);
     let notif_title = Label::new(Some("Notifications"));
     notif_title.add_css_class("qs-ptitle");
     notif_title.set_valign(gtk4::Align::Center);
@@ -3422,9 +3494,27 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     let notif_spacer = GtkBox::new(Orientation::Horizontal, 0);
     notif_spacer.set_hexpand(true);
     notif_header.append(&notif_spacer);
-    let clear_btn = Button::with_label("Clear all");
-    clear_btn.add_css_class("qs-smallbtn");
+    let clear_btn = Button::new();
+    clear_btn.add_css_class("qs-ghost");
+    let clear_content = GtkBox::new(Orientation::Horizontal, 6);
+    let clear_img = Image::new();
+    clear_img.set_pixel_size(15);
+    clear_img.set_valign(gtk4::Align::Center);
+    if let Some(tex) = glyph("trash", theme0.icon) {
+        clear_img.set_paintable(Some(&tex));
+    }
+    clear_content.append(&clear_img);
+    let clear_label = Label::new(Some("Clear all"));
+    clear_label.add_css_class("qs-hint");
+    clear_label.set_valign(gtk4::Align::Center);
+    clear_content.append(&clear_label);
+    clear_btn.set_child(Some(&clear_content));
     clear_btn.set_focusable(false);
+    // Pin the height: the button's natural height is
+    // taller than the 30px header the other pages use,
+    // which centred this page's title a few pixels lower.
+    clear_btn.set_size_request(-1, 30);
+    clear_btn.set_valign(gtk4::Align::Center);
     notif_header.append(&clear_btn);
     notif_page.append(&notif_header);
 
@@ -3768,9 +3858,89 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
 
     // ---------- pager: Control Center page + notifications page -----
     let pager = Stack::new();
-    pager.set_transition_duration(250);
+    pager.set_transition_duration(200);
+    // Device page: the phone at a glance with its quick
+    // actions, inside the panel like Wi-Fi and Bluetooth.
+    let device_page = GtkBox::new(Orientation::Vertical, 0);
+    let device_header = GtkBox::new(Orientation::Horizontal, 0);
+    device_header.set_margin_start(22);
+    device_header.set_margin_end(22);
+    device_header.set_margin_top(14);
+    device_header.set_size_request(-1, 30);
+    let device_title = Label::new(Some("Connected device"));
+    device_title.add_css_class("qs-ptitle");
+    device_title.set_valign(gtk4::Align::Center);
+    device_header.append(&device_title);
+    device_page.append(&device_header);
+    let device_card = GtkBox::new(Orientation::Vertical, 4);
+    device_card.add_css_class("qs-card");
+    device_card.set_margin_start(14);
+    device_card.set_margin_end(14);
+    device_card.set_margin_top(14);
+    let device_card_in = GtkBox::new(Orientation::Vertical, 2);
+    device_card_in.set_margin_start(18);
+    device_card_in.set_margin_end(18);
+    device_card_in.set_margin_top(16);
+    device_card_in.set_margin_bottom(16);
+    let device_name = Label::new(Some("Connected device"));
+    device_name.add_css_class("qs-htitle");
+    device_name.set_halign(gtk4::Align::Start);
+    device_card_in.append(&device_name);
+    let device_sub = Label::new(None);
+    device_sub.add_css_class("qs-hsub");
+    device_sub.set_halign(gtk4::Align::Start);
+    device_card_in.append(&device_sub);
+    device_card.append(&device_card_in);
+    device_page.append(&device_card);
+    let device_actions = Grid::new();
+    device_actions.set_column_spacing(5);
+    device_actions.set_row_spacing(5);
+    device_actions.set_column_homogeneous(true);
+    device_actions.set_margin_start(14);
+    device_actions.set_margin_end(14);
+    device_actions.set_margin_top(12);
+    let device_action = |label: &str, glyph_name: &'static str| {
+        let btn = Button::new();
+        btn.add_css_class("qs-tile");
+        // Near-square: the page is 464 wide inside its
+        // margins, so each column lands around 229.
+        btn.set_size_request(-1, 168);
+        btn.set_focusable(false);
+        let content = GtkBox::new(Orientation::Vertical, 0);
+        content.set_valign(gtk4::Align::Center);
+        let img = Image::new();
+        img.set_pixel_size(44);
+        img.set_halign(gtk4::Align::Center);
+        if let Some(tex) = glyph(glyph_name, theme0.icon) {
+            img.set_paintable(Some(&tex));
+        }
+        content.append(&img);
+        let l = Label::new(Some(label));
+        l.add_css_class("qs-tile-label");
+        l.set_halign(gtk4::Align::Center);
+        l.set_justify(gtk4::Justification::Center);
+        l.set_wrap(true);
+        l.set_margin_top(12);
+        l.set_margin_start(14);
+        l.set_margin_end(14);
+        content.append(&l);
+        btn.set_child(Some(&content));
+        (btn, l, img)
+    };
+    let (device_ring, _, _) = device_action("Ring phone", "device-ring");
+    device_actions.attach(&device_ring, 0, 0, 1, 1);
+    let (device_send, _, _) = device_action("Send clipboard", "device-clipboard");
+    device_actions.attach(&device_send, 1, 0, 1, 1);
+    let (device_pause, device_pause_label, device_pause_img) =
+        device_action("Pause clipboard sync", "device-pause");
+    device_actions.attach(&device_pause, 0, 1, 1, 1);
+    let (device_shot, _, _) = device_action("Send screenshot", "device-camera");
+    device_actions.attach(&device_shot, 1, 1, 1, 1);
+    device_page.append(&device_actions);
+
     pager.add_named(&stack, Some("cc"));
     pager.add_named(&notif_page, Some("notifs"));
+    pager.add_named(&device_page, Some("device"));
     pager.set_visible_child_name("cc");
 
     // ---------- rail: the panel's page navigation ----------
@@ -3809,11 +3979,44 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     nav_notif_wrap.set_child(Some(&nav_notif));
     nav_notif_wrap.add_overlay(&nav_badge);
     *badge_slot.borrow_mut() = Some(nav_badge);
+    // Connected device rides the rail too: no panel
+    // dimension changes, the tooltip carries the phone
+    // name and battery, and a tap lands on Settings >
+    // Connected device. Hidden when HyprConnect is not
+    // installed.
+    // 19, not 23: the connect glyph fills its whole
+    // canvas while the slider and bell glyphs carry
+    // padding, so at equal pixel size it reads bigger.
+    let nav_device_img = glyph_image("set-connected", theme0.icon, 19);
+    let nav_device = Button::new();
+    nav_device.add_css_class("cc-nav");
+    nav_device.set_focusable(false);
+    nav_device.set_halign(gtk4::Align::Center);
+    nav_device.set_child(Some(&nav_device_img));
+    nav_device.set_tooltip_text(Some("Connected device"));
+    nav_device.set_visible(false);
     let rail = GtkBox::new(Orientation::Vertical, 10);
     rail.set_size_request(68, -1);
     rail.set_margin_top(16);
     rail.append(&nav_cc);
     rail.append(&nav_notif_wrap);
+    rail.append(&nav_device);
+    let rail_spacer = GtkBox::new(Orientation::Vertical, 0);
+    rail_spacer.set_vexpand(true);
+    rail.append(&rail_spacer);
+    let uptime_img = Image::new();
+    uptime_img.set_pixel_size(23);
+    uptime_img.set_halign(gtk4::Align::Center);
+    if let Some(tex) = glyph("hourglass", theme0.icon) {
+        uptime_img.set_paintable(Some(&tex));
+    }
+    rail.append(&uptime_img);
+    let uptime = Label::new(None);
+    uptime.add_css_class("qs-uptime");
+    uptime.set_halign(gtk4::Align::Center);
+    uptime.set_justify(gtk4::Justification::Center);
+    uptime.set_margin_bottom(18);
+    rail.append(&uptime);
 
     let panel = GtkBox::new(Orientation::Horizontal, 0);
     panel.add_css_class("qs-panel");
@@ -3857,32 +4060,26 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         window.add_controller(keys);
     }
     {
-        // The window hugs the card, so no backdrop is
-        // left to catch presses outside it. Instead the
-        // panel closes when it loses key focus, which
-        // is what a press anywhere else causes; a press
-        // inside the card keeps the focus here. The loss
-        // is judged a moment later, not on the spot, the
-        // same grace the start menu gets: a page switch
-        // or a child popover can drop focus for a frame,
-        // and that is not an outside press. hide() is a
-        // no-op while the panel is not open, so the focus
-        // loss caused by the close itself is harmless.
+        // Outside press: the fullscreen backdrop catches
+        // it directly. A press inside the card's pose
+        // bounds is the panel's own business.
         let anim = cc_anim.clone();
-        window.connect_notify_local(Some("is-active"), move |win, _| {
-            if !win.is_active() {
-                let win = win.clone();
-                let anim = anim.clone();
-                glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(250),
-                    move || {
-                        if !win.is_active() && !crate::panels::popover_open(&win) {
-                            anim.hide();
-                        }
-                    },
-                );
+        let pose2 = pose.clone();
+        let backdrop2 = backdrop.clone();
+        let press = gtk4::GestureClick::new();
+        press.set_button(gdk::BUTTON_PRIMARY);
+        press.connect_pressed(move |_, _, x, y| {
+            let inside = pose2.compute_bounds(&backdrop2).is_some_and(|b| {
+                x >= b.x() as f64
+                    && x <= (b.x() + b.width()) as f64
+                    && y >= b.y() as f64
+                    && y <= (b.y() + b.height()) as f64
+            });
+            if !inside {
+                anim.hide();
             }
         });
+        backdrop.add_controller(press);
     }
     window.set_visible(false);
 
@@ -3929,6 +4126,12 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         sound_val,
         sound_img,
         tiles,
+        nav_device,
+        nav_device_img,
+        device_name,
+        device_sub,
+        device_pause_label,
+        device_pause_img,
         wifi_list,
         bt_list,
         audio_list,
@@ -3957,6 +4160,11 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let ui2 = ui.clone();
         power_btn.connect_clicked(move |_| {
             ui2.stack.set_visible_child_name("power");
+            // The clicked button held focus and just got
+            // hidden with its page; without this the
+            // window reads inactive and the panel closes
+            // itself a moment later.
+            ui2.window.grab_focus();
         });
     }
     {
@@ -3966,6 +4174,57 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     {
         let ui2 = ui.clone();
         ui.nav_notif.connect_clicked(move |_| show_pager_page(&ui2, "notifs"));
+    }
+    {
+        let ui2 = ui.clone();
+        ui.nav_device.connect_clicked(move |_| {
+            show_pager_page(&ui2, "device");
+            refresh_widgets(&ui2);
+        });
+    }
+    device_ring.connect_clicked(|_| {
+        if let Some(device) = crate::hyprconnect::connected_device() {
+            crate::hyprconnect::command(
+                serde_json::json!({"cmd": "ring", "deviceId": device.id}),
+            );
+        }
+    });
+    device_send.connect_clicked(|_| {
+        if let Some(device) = crate::hyprconnect::connected_device() {
+            crate::hyprconnect::command(
+                serde_json::json!({"cmd": "send_clipboard", "deviceId": device.id}),
+            );
+            crate::hyprconnect::notify(
+                &format!("Clipboard sent to {}", device.name),
+                "",
+            );
+        }
+    });
+    device_shot.connect_clicked(|_| {
+        let Some(device) = crate::hyprconnect::connected_device() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let path = std::env::temp_dir().join("jml-screenshot.png");
+            let shot = std::process::Command::new("grim")
+                .arg(&path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if shot {
+                crate::hyprconnect::send_file_with_feedback(device, path);
+            } else {
+                crate::hyprconnect::notify("Screenshot failed", "");
+            }
+        });
+    });
+    {
+        let ui2 = ui.clone();
+        device_pause.connect_clicked(move |_| {
+            let paused = crate::hyprconnect::clipboard_paused();
+            crate::hyprconnect::set_clipboard_paused(!paused);
+            refresh_widgets(&ui2);
+        });
     }
     paint_nav(&ui);
     {
@@ -3989,6 +4248,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         back.connect_clicked(move |_| {
             stop_bt_scan(&ui2);
             ui2.stack.set_visible_child_name("main");
+            ui2.window.grab_focus();
         });
     }
     if let Some(rescan) = &wifi_rescan {

@@ -86,6 +86,9 @@ fn bar_css(t: &crate::theme::Theme) -> String {
     format!(
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
+window.bar-window.bar-island {{ background-color: transparent; }}
+.bar-island-surface {{ background-color: {bar_bg}; border-radius: 18px; padding: 4px 12px; }}
+.bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
 .tray-card {{ background-color: {bar_bg}; }}
@@ -220,7 +223,17 @@ pub(crate) fn apply_bar_settings() {
             use crate::barcfg::BarPos as P;
             let edge_m = if cfg.mode == M::Attached { 0 } else { 10 };
             let side_m = if cfg.mode == M::Float { 10 } else { 0 };
-            let span = cfg.mode != M::Island;
+            // Island used to release the long-axis anchors
+            // and trust the compositor to centre the
+            // shrink-wrapped surface. That held on the
+            // development machine but not everywhere (a
+            // fresh install elsewhere sat at the left
+            // edge), so the window now always spans the
+            // monitor and GTK centres the island inside
+            // it; the window paints nothing in island
+            // mode and its input region follows the
+            // island (see build_bar).
+            let span = true;
             match cfg.position {
                 P::Bottom | P::Top => {
                     let bottom = cfg.position == P::Bottom;
@@ -274,6 +287,41 @@ pub(crate) fn apply_bar_settings() {
             ui.bar.set_margin_end(12);
             ui.bar.set_margin_top(4);
             ui.bar.set_margin_bottom(4);
+        }
+        {
+            let island = cfg.mode == crate::barcfg::BarMode::Island;
+            if island {
+                ui.window.add_css_class("bar-island");
+                ui.bar.add_css_class("bar-island-surface");
+                if vertical {
+                    ui.bar.add_css_class("bar-island-surface-v");
+                } else {
+                    ui.bar.remove_css_class("bar-island-surface-v");
+                }
+                ui.bar.set_margin_start(0);
+                ui.bar.set_margin_end(0);
+                ui.bar.set_margin_top(0);
+                ui.bar.set_margin_bottom(0);
+                if vertical {
+                    ui.bar.set_halign(gtk4::Align::Fill);
+                    ui.bar.set_hexpand(true);
+                    ui.bar.set_valign(gtk4::Align::Center);
+                    ui.bar.set_vexpand(false);
+                } else {
+                    ui.bar.set_halign(gtk4::Align::Center);
+                    ui.bar.set_hexpand(false);
+                    ui.bar.set_valign(gtk4::Align::Fill);
+                    ui.bar.set_vexpand(true);
+                }
+            } else {
+                ui.window.remove_css_class("bar-island");
+                ui.bar.remove_css_class("bar-island-surface");
+                ui.bar.remove_css_class("bar-island-surface-v");
+                ui.bar.set_halign(gtk4::Align::Fill);
+                ui.bar.set_hexpand(true);
+                ui.bar.set_valign(gtk4::Align::Fill);
+                ui.bar.set_vexpand(true);
+            }
         }
         ui.start_box.set_orientation(orient);
         ui.zone_group.set_mode(if vertical {
@@ -421,14 +469,18 @@ pub(crate) fn apply_bar_settings() {
         ui.center_zone.set_spacing(if island { 2 } else { 4 });
         ui.tasks.set_spacing(if island { 2 } else { 4 });
         let spacer_w = if island { 22 } else { 0 };
+        // Island padding replaces the old 4px cross-axis
+        // margins, so its requested thickness grows by
+        // 8 to keep the island the same height it was.
+        let thickness = if island { cfg.height + 8 } else { cfg.height };
         if cfg.vertical() {
             ui.spacer_left.set_size_request(-1, spacer_w);
             ui.spacer_right.set_size_request(-1, spacer_w);
-            ui.bar.set_size_request(cfg.height, -1);
+            ui.bar.set_size_request(thickness, -1);
         } else {
             ui.spacer_left.set_size_request(spacer_w, -1);
             ui.spacer_right.set_size_request(spacer_w, -1);
-            ui.bar.set_size_request(-1, cfg.height);
+            ui.bar.set_size_request(-1, thickness);
         }
         // Island: the zone size group doubles any stretch
         // (a chip growing the system zone forces the start
@@ -472,10 +524,15 @@ pub(crate) fn preview_bar_height() {
     let cfg = crate::barcfg::get();
     BAR_UI.with(|slot| {
         if let Some(ui) = slot.borrow().as_ref() {
-            if cfg.vertical() {
-                ui.bar.set_size_request(cfg.height, -1);
+            let thickness = if cfg.mode == crate::barcfg::BarMode::Island {
+                cfg.height + 8
             } else {
-                ui.bar.set_size_request(-1, cfg.height);
+                cfg.height
+            };
+            if cfg.vertical() {
+                ui.bar.set_size_request(thickness, -1);
+            } else {
+                ui.bar.set_size_request(-1, thickness);
             }
         }
     });
@@ -897,6 +954,49 @@ pub(crate) fn build_bar(app: &Application) {
     bar.set_margin_top(4);
     bar.set_margin_bottom(4);
     let cap = crate::cap_slot::CapSlotWidget::new(&bar);
+    // Island mode: the window spans the monitor but
+    // only the centred island may catch clicks; the
+    // transparent flanks belong to whatever is under
+    // them. Track the island allocation and keep the
+    // surface input region on it.
+    {
+        let bar_ref = bar.clone();
+        let last = std::cell::Cell::new((i32::MIN, 0, 0, 0));
+        window.add_tick_callback(move |win, _clock| {
+            let island =
+                crate::barcfg::get().mode == crate::barcfg::BarMode::Island;
+            let rect = if island {
+                let alloc = bar_ref.allocation();
+                let (ox, oy) = bar_ref
+                    .translate_coordinates(win, 0.0, 0.0)
+                    .unwrap_or((0.0, 0.0));
+                (
+                    ox.round() as i32,
+                    oy.round() as i32,
+                    alloc.width(),
+                    alloc.height(),
+                )
+            } else {
+                (i32::MIN, 0, 0, 0)
+            };
+            if rect != last.get() {
+                last.set(rect);
+                if let Some(surface) = win.surface() {
+                    if island {
+                        let region = gtk4::cairo::Region::create_rectangle(
+                            &gtk4::cairo::RectangleInt::new(
+                                rect.0, rect.1, rect.2, rect.3,
+                            ),
+                        );
+                        surface.set_input_region(Some(&region));
+                    } else {
+                        surface.set_input_region(None);
+                    }
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     BAR_UI.with(|slot| {
         *slot.borrow_mut() = Some(BarUi {
@@ -1172,6 +1272,7 @@ pub(crate) fn build_bar(app: &Application) {
                 settings::open_settings_at(match page {
                     "display" => "display",
                     "about" => "about",
+                    "connected-device" => "connected-device",
                     _ => "appearance",
                 });
             } else if let Some(mode) = command.strip_prefix("capture ") {
@@ -1180,6 +1281,15 @@ pub(crate) fn build_bar(app: &Application) {
                 crate::lock::spawn_lock();
             } else if command == "power-menu" {
                 cc_power_ipc();
+            } else if let Some(mode) = command.strip_prefix("bar-mode ") {
+                crate::barcfg::update(|cfg| {
+                    cfg.mode = match mode {
+                        "float" => crate::barcfg::BarMode::Float,
+                        "island" => crate::barcfg::BarMode::Island,
+                        _ => crate::barcfg::BarMode::Attached,
+                    };
+                });
+                apply_bar_settings();
             } else if command == "toggle-overview" {
                 overview::toggle(&app_ipc);
             }

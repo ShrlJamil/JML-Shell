@@ -147,7 +147,7 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .pop-day {{ font-size: 12px; font-weight: 500; color: {text}; border-radius: 999px; }}
 .pop-day.dim {{ color: {muted}; }}
 .pop-day.today {{ background-color: {active}; color: {on_active}; font-weight: 700; }}
-.qs-uptime {{ font-size: 13px; font-weight: 500; color: {muted}; }}
+.qs-uptime {{ font-size: 13px; font-weight: 700; color: {muted}; }}
 .qs-iconbtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-iconbtn:hover {{ background-color: {surface}; }}
 .qs-card {{ background-color: {sunken}; border-radius: 26px; }}
@@ -202,7 +202,7 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-popbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; color: {text}; }}
 .qs-popbtn:hover {{ background-color: {hover}; }}
 .qs-entry {{ background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; min-height: 34px; padding: 0 10px; font-size: 12px; }}
-.qs-smallbtn {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 7px 14px; font-size: 12px; }}
+.qs-smallbtn {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 7px 14px; font-size: 12px; min-height: 0; }}
 .qs-smallbtn:hover {{ background-color: {raised}; }}
 .qs-reply-entry {{ background-image: none; background-color: {surface}; color: {text}; border: none; box-shadow: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; min-height: 0; }}
 .qs-reply-entry:focus {{ background-color: {raised}; }}
@@ -337,6 +337,18 @@ levelbar.set-level block.filled {{ background-color: {active}; border-radius: 3p
 levelbar.set-level block.empty {{ background-color: transparent; border: none; }}
 .set-row-label {{ font-size: 13px; color: {muted}; }}
 .set-row-value {{ font-size: 13px; font-weight: 600; color: {text}; }}
+.set-hero-well {{ background-color: {sunken}; border-radius: 999px; }}
+.set-hero-title {{ font-size: 17px; font-weight: 700; color: {text}; }}
+.set-battery-badge {{ background-color: {sunken}; color: {muted}; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 700; }}
+.set-status-dot {{ background-color: {active}; border-radius: 999px; }}
+.set-qr-frame {{ background-color: #ffffff; border-radius: 14px; }}
+.set-primary {{ background-image: none; background-color: {active}; border: none; box-shadow: none; border-radius: 10px; padding: 8px 18px; color: #ffffff; font-size: 13px; font-weight: 700; }}
+.set-primary:hover {{ background-color: {active}; opacity: 0.88; }}
+.set-primary:disabled {{ opacity: 0.5; }}
+.set-action {{ background-image: none; background-color: {raised}; border: none; box-shadow: none; border-radius: 10px; padding: 8px 16px; color: {text}; font-size: 13px; font-weight: 600; }}
+.set-action:hover {{ background-color: {hover}; }}
+progressbar trough {{ min-height: 6px; border-radius: 3px; background-color: {sunken}; border: none; }}
+progressbar progress {{ min-height: 6px; border-radius: 3px; background-color: {active}; border: none; }}
 .set-wp-card {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
 .set-wp-name {{ font-size: 11px; color: {muted}; }}
 .set-mode-emblem {{ background-color: {sunken}; border-radius: 999px; }}

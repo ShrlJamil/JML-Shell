@@ -1262,7 +1262,13 @@ fn paint_glyph(
         cy - *ih as f64 * scale / 2.0,
     );
     cr.scale(scale, scale);
-    cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+    let t = crate::theme::load_theme();
+    cr.set_source_rgba(
+        t.icon.0 as f64 / 255.0,
+        t.icon.1 as f64 / 255.0,
+        t.icon.2 as f64 / 255.0,
+        alpha,
+    );
     let _ = cr.mask_surface(img, 0.0, 0.0);
     cr.restore();
 }
@@ -1581,6 +1587,7 @@ fn draw_left(
     layout.set_text(text);
     let (_, ph) = layout.size();
     let scale = pangocairo::pango::SCALE as f64;
+    cr.new_path();
     cr.move_to(x, cy - ph as f64 / scale / 2.0);
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     pangocairo::functions::show_layout(cr, &layout);
@@ -1595,6 +1602,7 @@ fn draw_keyboard_glyph(cr: &CairoContext, cx: f64, cy: f64) {
     let _ = cr.stroke();
     for row in 0..2 {
         for col in 0..4 {
+            cr.new_path();
             cr.arc(
                 cx - 6.0 + col as f64 * 4.0,
                 cy - 2.6 + row as f64 * 4.2,
@@ -1621,19 +1629,43 @@ fn draw_ui(
 ) {
     hit.clear();
 
-    // Two sections side by side with open space between them and
-    // no separator line: the sign-in section on the left and the
-    // clock on the right. A frosted bar along the bottom carries
-    // the layout indicator and the three power actions.
-    let field_cx = w * 0.30;
-    let clock_cx = w * 0.70;
+    // One centred card: avatar, username and the password
+    // pill inside it, a small clock above, and the power
+    // actions as bare icons under the card.
+    let field_cx = w * 0.50;
+    let card_w = 420.0_f64.min(w - 48.0);
+    let card_h = if prefs.show_avatar { 348.0 } else { 190.0 };
+    let card_x = field_cx - card_w / 2.0;
+    let card_y = h * 0.50 - card_h / 2.0 + 24.0;
+    let theme = crate::theme::load_theme();
+    let rgb = |c: crate::theme::Rgb| {
+        (
+            c.0 as f64 / 255.0,
+            c.1 as f64 / 255.0,
+            c.2 as f64 / 255.0,
+        )
+    };
+    let (bg, surface, sunken, text, muted, active) = (
+        rgb(theme.panel_bg),
+        rgb(theme.panel_surface),
+        rgb(theme.sunken),
+        rgb(theme.text),
+        rgb(theme.text_muted),
+        rgb(theme.active),
+    );
+    rounded_rect(cr, card_x, card_y, card_w, card_h, 28.0);
+    cr.set_source_rgb(bg.0, bg.1, bg.2);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(surface.0, surface.1, surface.2, 1.0);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
 
     // ---- Sign-in section (shaken as one block on failure) ----
     cr.save();
     cr.translate(snap.shake_dx, 0.0);
 
-    let avatar_r = (h * 0.058).clamp(30.0, 58.0);
-    let avatar_cy = h * 0.40;
+    let avatar_r = 52.0;
+    let avatar_cy = card_y + 84.0;
     let username_cy = avatar_cy + avatar_r + 34.0;
     if prefs.show_avatar {
     match avatar {
@@ -1641,6 +1673,7 @@ fn draw_ui(
             let d = avatar_r * 2.0;
             let scale = (d / *iw as f64).max(d / *ih as f64);
             cr.save();
+            cr.new_path();
             cr.arc(field_cx, avatar_cy, avatar_r, 0.0, std::f64::consts::TAU);
             cr.clip();
             cr.scale(scale, scale);
@@ -1651,12 +1684,14 @@ fn draw_ui(
             );
             let _ = cr.paint();
             cr.restore();
+            cr.new_path();
             cr.arc(field_cx, avatar_cy, avatar_r - 0.75, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.28);
             cr.set_line_width(1.5);
             let _ = cr.stroke();
         }
         None => {
+            cr.new_path();
             cr.arc(field_cx, avatar_cy, avatar_r, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(0.14, 0.18, 0.26, 0.92);
             let _ = cr.fill();
@@ -1676,29 +1711,29 @@ fn draw_ui(
         "Roboto Medium 19",
         field_cx,
         username_cy,
-        (1.0, 1.0, 1.0, 0.95),
+        (text.0, text.1, text.2, 0.95),
     );
     }
 
     // Password pill: frosted fill, a padlock at the left, a row
     // of progress marks left-aligned after it, and a circular
     // submit arrow at the right end.
-    let pill_w = (w * 0.30).clamp(300.0, 430.0);
+    let pill_w = card_w - 72.0;
     let pill_h = 58.0;
     let pill_x = field_cx - pill_w / 2.0;
     let pill_y = if prefs.show_avatar {
-        username_cy + 28.0
+        username_cy + 30.0
     } else {
-        avatar_cy + 16.0
+        card_y + 56.0
     };
     let pill_cy = pill_y + pill_h / 2.0;
     rounded_rect(cr, pill_x, pill_y, pill_w, pill_h, pill_h / 2.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+    cr.set_source_rgb(sunken.0, sunken.1, sunken.2);
     let _ = cr.fill_preserve();
     let (ring, lw) = match snap.auth {
         AuthState::Failed(_) => ((0.96, 0.40, 0.40, 0.95), 1.8),
         AuthState::Checking => ((0.45, 0.68, 1.0, 0.95), 1.8),
-        AuthState::Idle => ((1.0, 1.0, 1.0, 0.35), 1.2),
+        AuthState::Idle => ((active.0, active.1, active.2, 0.55), 1.2),
     };
     cr.set_source_rgba(ring.0, ring.1, ring.2, ring.3);
     cr.set_line_width(lw);
@@ -1725,7 +1760,7 @@ fn draw_ui(
     let mark = pitch * 0.92;
     let (mr, mg, mb) = match snap.auth {
         AuthState::Failed(_) => (1.0, 0.45, 0.45),
-        _ => (1.0, 1.0, 1.0),
+        _ => text,
     };
     for i in 0..filled {
         let cx = content_x + i as f64 * pitch + pitch / 2.0;
@@ -1753,16 +1788,18 @@ fn draw_ui(
     if filled < PW_SLOTS && snap.auth != AuthState::Checking {
         let caret_x = content_x + filled as f64 * pitch + pitch / 2.0;
         rounded_rect(cr, caret_x - 1.1, pill_cy - mark * 0.42, 2.2, mark * 0.84, 1.1);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
+        cr.set_source_rgba(text.0, text.1, text.2, 0.6);
         let _ = cr.fill();
     }
 
     // Submit arrow at the pill's right end.
     let submit_hovered = snap.hover == Some(HoverTarget::Submit);
-    cr.arc(submit_cx, pill_cy, submit_r, 0.0, std::f64::consts::TAU);
-    cr.set_source_rgba(1.0, 1.0, 1.0, if submit_hovered { 1.0 } else { 0.88 });
+    cr.new_path();
+            cr.arc(submit_cx, pill_cy, submit_r, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(active.0, active.1, active.2, if submit_hovered { 1.0 } else { 0.9 });
     let _ = cr.fill();
-    cr.set_source_rgba(0.07, 0.13, 0.24, 0.95);
+    let on_active = rgb(theme.on_active);
+    cr.set_source_rgba(on_active.0, on_active.1, on_active.2, 0.95);
     cr.set_line_width(2.4);
     cr.set_line_cap(pangocairo::cairo::LineCap::Round);
     cr.move_to(submit_cx - 7.0, pill_cy);
@@ -1786,10 +1823,10 @@ fn draw_ui(
             Some("Incorrect password"),
             (1.0, 0.58, 0.58, 0.95),
         ),
-        AuthState::Checking => (Some("Verifying..."), (1.0, 1.0, 1.0, 0.65)),
+        AuthState::Checking => (Some("Verifying..."), (muted.0, muted.1, muted.2, 0.9)),
         AuthState::Idle => {
             if snap.caps_on {
-                (Some("Caps Lock is on"), (1.0, 1.0, 1.0, 0.65))
+                (Some("Caps Lock is on"), (muted.0, muted.1, muted.2, 0.9))
             } else {
                 (None, (0.0, 0.0, 0.0, 0.0))
             }
@@ -1807,125 +1844,65 @@ fn draw_ui(
     }
     cr.restore();
 
-    // ---- Clock section ----
-    let clock_size = (h * 0.17).clamp(64.0, 190.0);
-    let clock_cy = h * 0.45;
-    let clock_font = format!("Roboto Bold {clock_size:.0}");
-    match snap.time.split_once(' ') {
-        // 12-hour format: the AM or PM suffix rides
-        // smaller, sitting on the digits' baseline.
-        Some((main, suffix)) => {
-            let suffix_size = clock_size * 0.30;
-            let suffix_font = format!("Roboto Bold {suffix_size:.0}");
-            let main_w = text_width(cr, main, &clock_font);
-            let total = main_w + 12.0 + text_width(cr, suffix, &suffix_font);
-            let x0 = clock_cx - total / 2.0;
-            draw_left(cr, main, &clock_font, x0, clock_cy, (1.0, 1.0, 1.0, 1.0));
-            draw_left(
-                cr,
-                suffix,
-                &suffix_font,
-                x0 + main_w + 12.0,
-                clock_cy + clock_size * 0.32,
-                (1.0, 1.0, 1.0, 1.0),
-            );
-        }
-        None => {
-            draw_centered(cr, &snap.time, &clock_font, clock_cx, clock_cy, (1.0, 1.0, 1.0, 1.0));
-        }
-    }
-    let date_size = (clock_size * 0.19).clamp(13.0, 32.0);
-    let date_cy = clock_cy + clock_size / 2.0 + 18.0 + date_size / 2.0;
+    // ---- Clock: small, above the card ----
+    draw_centered(
+        cr,
+        &snap.time,
+        "Roboto Bold 44",
+        field_cx,
+        card_y - 64.0,
+        (1.0, 1.0, 1.0, 0.95),
+    );
     draw_centered(
         cr,
         &snap.date,
-        &format!("Roboto {date_size:.0}"),
-        clock_cx,
-        date_cy,
-        (1.0, 1.0, 1.0, 0.78),
+        "Roboto 15",
+        field_cx,
+        card_y - 28.0,
+        (1.0, 1.0, 1.0, 0.75),
     );
 
-    // ---- Bottom bar: layout indicator and power actions ----
-    let font = "Roboto 14";
-    let kb_text = if snap.layout.is_empty() {
-        "Keyboard".to_string()
-    } else {
-        snap.layout.clone()
-    };
-    let mut segs: Vec<(Option<PowerBtn>, f64)> = Vec::new();
-    segs.push((None, 20.0 + 9.0 + text_width(cr, &kb_text, font)));
+    // ---- Power actions: bare icons under the card ----
     if prefs.show_power {
-        for btn in [PowerBtn::Suspend, PowerBtn::Restart, PowerBtn::Shutdown] {
-            segs.push((Some(btn), 27.0 + text_width(cr, btn.label(), font)));
+        let btns = [PowerBtn::Suspend, PowerBtn::Restart, PowerBtn::Shutdown];
+        let gap = 22.0;
+        let r = 21.0;
+        let total = btns.len() as f64 * r * 2.0 + (btns.len() - 1) as f64 * gap;
+        let mut cx = field_cx - total / 2.0 + r;
+        let cy = card_y + card_h + 44.0;
+        for btn in btns {
+            let hovered = snap.hover == Some(HoverTarget::Power(btn));
+            cr.new_path();
+            cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+            if hovered {
+                cr.set_source_rgb(active.0, active.1, active.2);
+            } else {
+                cr.set_source_rgb(bg.0, bg.1, bg.2);
+            }
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(surface.0, surface.1, surface.2, 1.0);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            let glyph = match btn {
+                PowerBtn::Suspend => &glyphs.suspend,
+                PowerBtn::Restart => &glyphs.restart,
+                PowerBtn::Shutdown => &glyphs.shutdown,
+            };
+            paint_glyph(cr, glyph, cx, cy, 18.0, 0.95);
+            hit.push((HoverTarget::Power(btn), cx - r, cy - r, r * 2.0, r * 2.0));
+            cx += r * 2.0 + gap;
         }
     }
-    let gap = 36.0;
-    let pad = 26.0;
-    let bar_h = 52.0;
-    let bar_cy = h * 0.85;
-    let total: f64 = segs.iter().map(|(_, sw)| sw).sum::<f64>()
-        + gap * (segs.len() - 1) as f64
-        + pad * 2.0;
-    let bar_x = (w - total) / 2.0;
-    let bar_y = bar_cy - bar_h / 2.0;
-    rounded_rect(cr, bar_x, bar_y, total, bar_h, bar_h / 2.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.13);
-    let _ = cr.fill_preserve();
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
-
-    let mut x = bar_x + pad;
-    for (kind, seg_w) in &segs {
-        match kind {
-            None => {
-                draw_keyboard_glyph(cr, x + 10.0, bar_cy);
-                draw_left(
-                    cr,
-                    &kb_text,
-                    font,
-                    x + 29.0,
-                    bar_cy,
-                    (1.0, 1.0, 1.0, 0.92),
-                );
-            }
-            Some(btn) => {
-                if snap.hover == Some(HoverTarget::Power(*btn)) {
-                    rounded_rect(
-                        cr,
-                        x - 13.0,
-                        bar_y + 7.0,
-                        seg_w + 26.0,
-                        bar_h - 14.0,
-                        (bar_h - 14.0) / 2.0,
-                    );
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
-                    let _ = cr.fill();
-                }
-                let glyph = match btn {
-                    PowerBtn::Suspend => &glyphs.suspend,
-                    PowerBtn::Restart => &glyphs.restart,
-                    PowerBtn::Shutdown => &glyphs.shutdown,
-                };
-                paint_glyph(cr, glyph, x + 9.0, bar_cy, 18.0, 0.95);
-                draw_left(
-                    cr,
-                    btn.label(),
-                    font,
-                    x + 27.0,
-                    bar_cy,
-                    (1.0, 1.0, 1.0, 0.95),
-                );
-                hit.push((
-                    HoverTarget::Power(*btn),
-                    x - 13.0,
-                    bar_y + 5.0,
-                    seg_w + 26.0,
-                    bar_h - 10.0,
-                ));
-            }
-        }
-        x += seg_w + gap;
+    // Keyboard layout, quiet, bottom centre.
+    if !snap.layout.is_empty() {
+        draw_centered(
+            cr,
+            &snap.layout,
+            "Roboto 12",
+            field_cx,
+            h - 28.0,
+            (1.0, 1.0, 1.0, 0.55),
+        );
     }
 }
 
@@ -1953,6 +1930,7 @@ fn draw_centered(
     layout.set_text(text);
     let (pw, ph) = layout.size();
     let scale = pangocairo::pango::SCALE as f64;
+    cr.new_path();
     cr.move_to(cx - pw as f64 / scale / 2.0, cy - ph as f64 / scale / 2.0);
     cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
     pangocairo::functions::show_layout(cr, &layout);

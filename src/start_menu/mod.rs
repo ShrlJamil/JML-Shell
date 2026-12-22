@@ -654,31 +654,11 @@ mod files;
 fn place_sm(ui: &Rc<Ui>) {
     use crate::barcfg::BarPos as P;
     let win = &ui.window;
-    match crate::barcfg::get().position {
-        P::Top => {
-            win.set_anchor(Edge::Top, true);
-            win.set_anchor(Edge::Bottom, false);
-            win.set_anchor(Edge::Left, false);
-            win.set_anchor(Edge::Right, false);
-        }
-        P::Left => {
-            win.set_anchor(Edge::Left, true);
-            win.set_anchor(Edge::Right, false);
-            win.set_anchor(Edge::Top, false);
-            win.set_anchor(Edge::Bottom, false);
-        }
-        P::Right => {
-            win.set_anchor(Edge::Right, true);
-            win.set_anchor(Edge::Left, false);
-            win.set_anchor(Edge::Top, false);
-            win.set_anchor(Edge::Bottom, false);
-        }
-        P::Bottom => {
-            win.set_anchor(Edge::Bottom, true);
-            win.set_anchor(Edge::Top, false);
-            win.set_anchor(Edge::Left, false);
-            win.set_anchor(Edge::Right, false);
-        }
+    // Fullscreen backdrop, same as the Control Center:
+    // the transparent area around the card catches
+    // outside presses itself.
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        win.set_anchor(edge, true);
     }
     let card = &ui.card_bg;
     let (top_vexpand, tail_vexpand, halign, ms, me, mt, mb, ax, ay) =
@@ -721,7 +701,9 @@ pub fn build_start_menu(
     // at any refresh rate. Outside presses close the
     // menu through key-focus loss (see the is-active
     // watcher below).
-    window.set_anchor(Edge::Bottom, true);
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        window.set_anchor(edge, true);
+    }
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 
     // Bundled-glyph images whose baked tints the open refresh
@@ -844,9 +826,8 @@ pub fn build_start_menu(
     let clear_label = Label::new(Some("Clear all"));
     clear_label.add_css_class("sm-clear-label");
     clear_row.append(&clear_label);
-    let trash = Image::from_icon_name("user-trash-symbolic");
-    trash.set_pixel_size(13);
-    trash.add_css_class("qs-ic-muted");
+    let trash = glyph_img("sm-trash", 13, true);
+    glyph_refresh.push((trash.clone(), "sm-trash", true));
     clear_row.append(&trash);
     clear_btn.set_child(Some(&clear_row));
     recent_head.append(&clear_btn);
@@ -953,31 +934,25 @@ pub fn build_start_menu(
     backdrop.append(&backdrop_tail);
     window.set_child(Some(&backdrop));
     {
-        // The window hugs the card, so no backdrop is
-        // left to catch presses outside it; the menu
-        // closes when it loses key focus, which is
-        // what a press anywhere else causes. The loss
-        // is judged a moment later, not on the spot:
-        // a popover opened from inside the menu (the
-        // Files row menu) holds key focus for as long
-        // as it is up, and a page switch can drop
-        // focus for a frame; neither is an outside
-        // press, so the hide lands only if the window
-        // is still inactive then and no popover of
-        // its own is open.
-        window.connect_notify_local(Some("is-active"), move |win, _| {
-            if !win.is_active() {
-                let win = win.clone();
-                glib::timeout_add_local_once(
-                    std::time::Duration::from_millis(250),
-                    move || {
-                        if !win.is_active() && !popover_open(&win) {
-                            request_hide();
-                        }
-                    },
-                );
+        // Outside press: the fullscreen backdrop catches
+        // it directly. A press inside the card's bounds
+        // is the menu's own business.
+        let card2 = card_bg.clone();
+        let backdrop2 = backdrop.clone();
+        let press = gtk4::GestureClick::new();
+        press.set_button(gtk4::gdk::BUTTON_PRIMARY);
+        press.connect_pressed(move |_, _, x, y| {
+            let inside = card2.compute_bounds(&backdrop2).is_some_and(|b| {
+                x >= b.x() as f64
+                    && x <= (b.x() + b.width()) as f64
+                    && y >= b.y() as f64
+                    && y <= (b.y() + b.height()) as f64
+            });
+            if !inside {
+                request_hide();
             }
         });
+        backdrop.add_controller(press);
     }
 
     let ui = Rc::new(Ui {

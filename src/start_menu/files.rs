@@ -438,6 +438,19 @@ impl FilesPage {
                             Some(&target),
                         );
                         menu.append_item(&fm_item);
+                        if path.is_file() {
+                            if let Some(device) = crate::hyprconnect::connected_device() {
+                            let send_item = gio::MenuItem::new(
+                                Some(&format!("Send to {}", device.name)),
+                                None,
+                            );
+                            send_item.set_action_and_target_value(
+                                Some("files.sendto"),
+                                Some(&target),
+                            );
+                            menu.append_item(&send_item);
+                            }
+                        }
                         mb.set_menu_model(Some(&menu));
                     }
                 }
@@ -614,6 +627,19 @@ impl FilesPage {
                 });
             }
             group.add_action(&reveal);
+            let sendto =
+                gio::SimpleAction::new("sendto", Some(glib::VariantTy::STRING));
+            sendto.connect_activate(move |_, target| {
+                if let Some(p) = target.and_then(|v| v.str()) {
+                    if let Some(device) = crate::hyprconnect::connected_device() {
+                        crate::hyprconnect::send_file_with_feedback(
+                            device,
+                            std::path::PathBuf::from(p),
+                        );
+                    }
+                }
+            });
+            group.add_action(&sendto);
             page.root.insert_action_group("files", Some(&group));
         }
 

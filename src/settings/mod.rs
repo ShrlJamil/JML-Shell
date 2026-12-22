@@ -32,6 +32,7 @@ mod lock;
 mod icons;
 mod sound;
 mod clock;
+mod connected;
 mod quick;
 mod contain_picture;
 
@@ -71,6 +72,7 @@ const PAGES: &[Page] = &[
     Page { id: "icons", icon: "set-icons", title: "Icons" },
     Page { id: "clock-date", icon: "set-clock", title: "Clock & Date" },
     Page { id: "lock-screen", icon: "set-lock", title: "Lock Screen" },
+    Page { id: "connected-device", icon: "set-connected", title: "Connected device" },
     Page { id: "about", icon: "sm-about", title: "About" },
 ];
 
@@ -226,7 +228,7 @@ pub(crate) fn refresh_glyphs() {
     });
 }
 
-fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
+pub(super) fn glyph_icon(asset: &str, fallback: &str, size: i32, muted: bool) -> Image {
     let img = Image::new();
     img.set_pixel_size(size);
     let tex = if muted {
@@ -393,6 +395,9 @@ fn build_window(app: &Application) -> Window {
             "sound" => stack.add_named(&scrolled(&sound::build()), Some(page.id)),
             "clock-date" => stack.add_named(&scrolled(&clock::build()), Some(page.id)),
             "quick-settings" => stack.add_named(&scrolled(&quick::build()), Some(page.id)),
+            "connected-device" => {
+                stack.add_named(&scrolled(&connected::build()), Some(page.id))
+            }
             _ => stack.add_named(&placeholder(page), Some(page.id)),
         };
         let btn = nav_row(page);

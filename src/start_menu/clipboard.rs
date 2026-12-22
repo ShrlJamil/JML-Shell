@@ -219,9 +219,7 @@ impl ClipboardPage {
                 let p2 = page.clone();
                 let p3 = page.clone();
                 let e1 = entry.clone();
-                crate::control_center::pop_menu(
-                    btn,
-                    vec![
+                let mut items: Vec<(String, Rc<dyn Fn()>)> = vec![
                         (
                             "Copy".to_string(),
                             Rc::new(move || p1.copy(&e1)) as Rc<dyn Fn()>,
@@ -240,8 +238,31 @@ impl ClipboardPage {
                                 p3.reload();
                             }) as Rc<dyn Fn()>,
                         ),
-                    ],
-                );
+                ];
+                if let Some(device) = crate::hyprconnect::connected_device() {
+                    let entry = entry.clone();
+                    items.insert(
+                        1,
+                        (
+                            format!("Send clipboard to {}", device.name),
+                            Rc::new(move || match &entry.data {
+                                ClipData::Text(text) => {
+                                    crate::hyprconnect::send_clipboard_with_feedback(
+                                        device.clone(),
+                                        text.clone(),
+                                    );
+                                }
+                                ClipData::Image { file, .. } => {
+                                    crate::hyprconnect::send_file_with_feedback(
+                                        device.clone(),
+                                        clipboard::data_dir().join(file),
+                                    );
+                                }
+                            }) as Rc<dyn Fn()>,
+                        ),
+                    );
+                }
+                crate::control_center::pop_menu(btn, items);
             });
         }
         row.append(&more);
