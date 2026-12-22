@@ -87,6 +87,8 @@ fn bar_css(t: &crate::theme::Theme) -> String {
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 window.bar-window.bar-island {{ background-color: transparent; }}
+.bar-upload-field {{ background-color: {upload_bg}; border-radius: 14px; padding: 10px 22px; }}
+.bar-upload-label {{ color: {upload_fg}; font-size: 14px; font-weight: 700; }}
 .bar-island-surface {{ background-color: {bar_bg}; border-radius: 18px; padding: 4px 12px; }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
@@ -115,6 +117,8 @@ levelbar.osd-level block.filled {{ background-color: {text}; }}
 levelbar.osd-level block.empty {{ background-color: {empty}; }}
 ",
         bar_bg = bar_bg_css,
+        upload_bg = t.active.css(),
+        upload_fg = t.on_active.css(),
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         text = t.text.css(),
@@ -544,6 +548,40 @@ pub(crate) fn preview_bar_icons() {
             refresh(&ui.state, &ui.tasks);
         }
     });
+}
+
+thread_local! {
+    static DROP_WINDOW: RefCell<Option<ApplicationWindow>> =
+        const { RefCell::new(None) };
+}
+
+fn drop_files(value: &glib::Value) -> bool {
+    let Some(device) = crate::hyprconnect::connected_device() else {
+        return false;
+    };
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(list) = value.get::<gdk::FileList>() {
+        for file in list.files() {
+            if let Some(path) = file.path() {
+                paths.push(path);
+            }
+        }
+    } else if let Ok(text) = value.get::<String>() {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("file://") {
+                paths.push(std::path::PathBuf::from(percent_decode(rest)));
+            }
+        }
+    }
+    let mut sent = false;
+    for path in paths {
+        if path.is_file() {
+            crate::hyprconnect::send_file_with_feedback(device.clone(), path);
+            sent = true;
+        }
+    }
+    sent
 }
 
 pub(crate) fn build_bar(app: &Application) {
@@ -1047,7 +1085,86 @@ pub(crate) fn build_bar(app: &Application) {
         });
     }
 
-    window.set_child(Some(&cap));
+    // Drag a file onto the bar to send it to the phone:
+    // the bar content swaps for an upload field while the
+    // drag hovers, at the same size, so the layer surface
+    // never resizes mid-drag. COPY only, never MOVE, so
+    // the source file is never deleted after the drop.
+    let upload = GtkBox::new(gtk4::Orientation::Horizontal, 10);
+    upload.add_css_class("bar-upload-field");
+    upload.set_halign(gtk4::Align::Center);
+    upload.set_valign(gtk4::Align::Center);
+    let upload_label = gtk4::Label::new(Some("Drop to send to phone"));
+    upload_label.add_css_class("bar-upload-label");
+    upload.append(&upload_label);
+    upload.set_visible(false);
+    let overlay = gtk4::Overlay::new();
+    overlay.set_child(Some(&cap));
+    overlay.add_overlay(&upload);
+    let dt = gtk4::DropTarget::new(
+        gdk::FileList::static_type(),
+        gdk::DragAction::COPY,
+    );
+    dt.set_preload(true);
+    dt.set_types(&[
+        gdk::FileList::static_type(),
+        String::static_type(),
+    ]);
+    let up = upload.clone();
+    let lbl = upload_label.clone();
+    let cap_hide = cap.clone();
+    dt.connect_enter(move |_, _, _| {
+        if let Some(d) = crate::hyprconnect::connected_device() {
+            lbl.set_text(&format!("Drop to send to {}", d.name));
+        }
+        up.set_visible(true);
+        gdk::DragAction::COPY
+    });
+    let up = upload.clone();
+    let cap_show = cap.clone();
+    dt.connect_leave(move |_| {
+        up.set_visible(false);
+    });
+    let up = upload.clone();
+    let cap_show = cap.clone();
+    dt.connect_drop(move |_, value, _, _| {
+        up.set_visible(false);
+        let Some(device) = crate::hyprconnect::connected_device() else {
+            return false;
+        };
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(list) = value.get::<gdk::FileList>() {
+            for file in list.files() {
+                if let Some(path) = file.path() {
+                    paths.push(path);
+                }
+            }
+        } else if let Ok(text) = value.get::<String>() {
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("file://") {
+                    let decoded = percent_decode(rest);
+                    paths.push(std::path::PathBuf::from(decoded));
+                }
+            }
+        }
+        let mut sent = false;
+        for path in paths {
+            if path.is_file() {
+                crate::hyprconnect::send_file_with_feedback(
+                    device.clone(),
+                    path,
+                );
+                sent = true;
+            }
+        }
+        sent
+    });
+    // Accept explicitly: without this handler GTK
+    // rejects the drag before enter ever fires.
+    dt.connect_accept(|_, _| true);
+    overlay.add_controller(dt);
+    window.set_child(Some(&overlay));
     window.present();
 
     // The screen frame (side rails and rounded corners) was
@@ -1295,4 +1412,22 @@ pub(crate) fn build_bar(app: &Application) {
             }
         }
     });
+}
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
