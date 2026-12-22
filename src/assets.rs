@@ -412,6 +412,7 @@ pub(crate) fn asset_bytes(name: &str) -> Option<&'static [u8]> {
         "bluetooth-signal" => include_bytes!("../assets/bluetooth-signal-svgrepo-com.svg"),
         "bluetooth-connect" => include_bytes!("../assets/bluetooth-connect-svgrepo-com.svg"),
         "set-connected" => include_bytes!("../assets/link-connect-connection-seo-svgrepo-com.svg"),
+        "bar-upload" => include_bytes!("../assets/upload-folder-svgrepo-com.svg"),
         "volume-off" => include_bytes!("../assets/volume-off-svgrepo-com.svg"),
         "volume-low" => include_bytes!("../assets/volume-low-svgrepo-com.svg"),
         "volume-medium" => include_bytes!("../assets/volume-medium-svgrepo-com.svg"),

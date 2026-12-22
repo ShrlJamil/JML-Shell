@@ -866,6 +866,7 @@ struct Ui {
     device_sub: Label,
     device_pause_label: Label,
     device_pause_img: Image,
+    device_imgs: Vec<(Image, &'static str)>,
     wifi_list: GtkBox,
     bt_list: GtkBox,
     audio_list: GtkBox,
@@ -1874,6 +1875,15 @@ fn refresh_widgets(ui: &Ui) {
         ui.nav_device.set_visible(false);
     }
 
+    // Device action glyphs follow the theme too.
+    for (img, name) in &ui.device_imgs {
+        if *name == "device-pause" {
+            continue;
+        }
+        if let Some(tex) = glyph(name, t.icon) {
+            img.set_paintable(Some(&tex));
+        }
+    }
     // Header + power glyphs share the theme icon tint.
     for (img, name) in &ui.power_imgs {
         if let Some(tex) = glyph(name, t.icon) {
@@ -3927,14 +3937,14 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         btn.set_child(Some(&content));
         (btn, l, img)
     };
-    let (device_ring, _, _) = device_action("Ring phone", "device-ring");
+    let (device_ring, _, device_ring_img) = device_action("Ring phone", "device-ring");
     device_actions.attach(&device_ring, 0, 0, 1, 1);
-    let (device_send, _, _) = device_action("Send clipboard", "device-clipboard");
+    let (device_send, _, device_send_img) = device_action("Send clipboard", "device-clipboard");
     device_actions.attach(&device_send, 1, 0, 1, 1);
     let (device_pause, device_pause_label, device_pause_img) =
         device_action("Pause clipboard sync", "device-pause");
     device_actions.attach(&device_pause, 0, 1, 1, 1);
-    let (device_shot, _, _) = device_action("Send screenshot", "device-camera");
+    let (device_shot, _, device_shot_img) = device_action("Send screenshot", "device-camera");
     device_actions.attach(&device_shot, 1, 1, 1, 1);
     device_page.append(&device_actions);
 
@@ -4131,7 +4141,13 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         device_name,
         device_sub,
         device_pause_label,
-        device_pause_img,
+        device_pause_img: device_pause_img.clone(),
+        device_imgs: vec![
+            (device_ring_img, "device-ring"),
+            (device_send_img, "device-clipboard"),
+            (device_pause_img, "device-pause"),
+            (device_shot_img, "device-camera"),
+        ],
         wifi_list,
         bt_list,
         audio_list,
@@ -4206,7 +4222,27 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         };
         std::thread::spawn(move || {
             let path = std::env::temp_dir().join("jml-screenshot.png");
-            let shot = std::process::Command::new("grim")
+            // Active monitor only, not the whole desktop.
+            let active = std::process::Command::new("hyprctl")
+                .args(["monitors", "-j"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let v: serde_json::Value =
+                        serde_json::from_slice(&o.stdout).ok()?;
+                    v.as_array()?.iter().find_map(|m| {
+                        if m.get("focused").and_then(|f| f.as_bool()) == Some(true) {
+                            m.get("name")?.as_str().map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let mut cmd = std::process::Command::new("grim");
+            if let Some(name) = active {
+                cmd.args(["-o", &name]);
+            }
+            let shot = cmd
                 .arg(&path)
                 .status()
                 .map(|s| s.success())

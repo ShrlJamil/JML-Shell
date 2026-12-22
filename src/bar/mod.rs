@@ -87,8 +87,9 @@ fn bar_css(t: &crate::theme::Theme) -> String {
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 window.bar-window.bar-island {{ background-color: transparent; }}
-.bar-upload-field {{ background-color: {upload_bg}; border-radius: 14px; padding: 10px 22px; }}
-.bar-upload-label {{ color: {upload_fg}; font-size: 14px; font-weight: 700; }}
+.bar-upload-field {{ background-color: {bar_bg}; border-radius: 18px; padding: 10px 22px; }}
+.bar-upload-label {{ color: {text}; font-size: 14px; font-weight: 700; }}
+.bar-upload-label-v {{ transform: rotate(-90deg); }}
 .bar-island-surface {{ background-color: {bar_bg}; border-radius: 18px; padding: 4px 12px; }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
@@ -117,8 +118,6 @@ levelbar.osd-level block.filled {{ background-color: {text}; }}
 levelbar.osd-level block.empty {{ background-color: {empty}; }}
 ",
         bar_bg = bar_bg_css,
-        upload_bg = t.active.css(),
-        upload_fg = t.on_active.css(),
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         text = t.text.css(),
@@ -498,6 +497,16 @@ pub(crate) fn apply_bar_settings() {
         // the primary monitor with a 12px margin at each
         // end of its long axis, whatever stretches it.
         if island {
+            // Pin the window to the monitor's long axis:
+            // content changes otherwise shrink-wrap the
+            // layer surface to the island at the left edge.
+            if let Some((mw, mh)) = crate::primary_monitor_logical_size() {
+                if cfg.vertical() {
+                    ui.window.set_size_request(-1, mh);
+                } else {
+                    ui.window.set_size_request(mw, -1);
+                }
+            }
             let cap_len = crate::primary_monitor_logical_size()
                 .map(|(mw, mh)| if cfg.vertical() { mh } else { mw } - 24)
                 .unwrap_or(0);
@@ -991,7 +1000,11 @@ pub(crate) fn build_bar(app: &Application) {
     bar.set_margin_end(12);
     bar.set_margin_top(4);
     bar.set_margin_bottom(4);
-    let cap = crate::cap_slot::CapSlotWidget::new(&bar);
+    let bar_overlay = gtk4::Overlay::new();
+    bar_overlay.set_child(Some(&bar));
+    let cap = crate::cap_slot::CapSlotWidget::new(&bar_overlay);
+    cap.set_hexpand(true);
+    cap.set_vexpand(true);
     // Island mode: the window spans the monitor but
     // only the centred island may catch clicks; the
     // transparent flanks belong to whatever is under
@@ -1094,13 +1107,34 @@ pub(crate) fn build_bar(app: &Application) {
     upload.add_css_class("bar-upload-field");
     upload.set_halign(gtk4::Align::Center);
     upload.set_valign(gtk4::Align::Center);
-    let upload_label = gtk4::Label::new(Some("Drop to send to phone"));
+    let upload_icon = gtk4::Image::new();
+    upload_icon.set_pixel_size(22);
+    upload_icon.set_halign(gtk4::Align::Center);
+    upload_icon.set_valign(gtk4::Align::Center);
+    if let Some(tex) = crate::assets::asset_texture("bar-upload") {
+        upload_icon.set_paintable(Some(&tex));
+    }
+    upload.append(&upload_icon);
+    {
+        let icon = upload_icon.clone();
+        let refresh: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(tex) = crate::assets::asset_texture("bar-upload") {
+                icon.set_paintable(Some(&tex));
+            }
+        });
+        BAR_REFRESHERS.with(|list| list.borrow_mut().push(refresh));
+    }
+    let upload_label = gtk4::Label::new(Some("Drop to phone"));
     upload_label.add_css_class("bar-upload-label");
+    upload_label.set_halign(gtk4::Align::Center);
+    upload_label.set_valign(gtk4::Align::Center);
+    upload.set_homogeneous(false);
+    upload_label.set_halign(gtk4::Align::Center);
+    upload_label.set_valign(gtk4::Align::Center);
+    upload_label.set_hexpand(true);
     upload.append(&upload_label);
     upload.set_visible(false);
-    let overlay = gtk4::Overlay::new();
-    overlay.set_child(Some(&cap));
-    overlay.add_overlay(&upload);
+    bar_overlay.add_overlay(&upload);
     let dt = gtk4::DropTarget::new(
         gdk::FileList::static_type(),
         gdk::DragAction::COPY,
@@ -1112,11 +1146,27 @@ pub(crate) fn build_bar(app: &Application) {
     ]);
     let up = upload.clone();
     let lbl = upload_label.clone();
-    let cap_hide = cap.clone();
+    let cap_size = bar.clone();
     dt.connect_enter(move |_, _, _| {
         if let Some(d) = crate::hyprconnect::connected_device() {
-            lbl.set_text(&format!("Drop to send to {}", d.name));
+            lbl.set_text(&format!("Drop to {}", d.name));
         }
+        // Match the bar's own length: island width in
+        // island mode, full width when attached, and
+        // follow its orientation on vertical bars.
+        up.set_orientation(cap_size.orientation());
+        // The label turns with the bar: reading bottom
+        // to top on a vertical bar, flat otherwise.
+        if cap_size.orientation() == gtk4::Orientation::Vertical {
+            lbl.add_css_class("bar-upload-label-v");
+            // Rotated label: reserve its turned footprint
+            // so it stays inside the bar.
+            lbl.set_size_request(cap_size.width(), 220);
+        } else {
+            lbl.remove_css_class("bar-upload-label-v");
+            lbl.set_size_request(-1, -1);
+        }
+        up.set_size_request(cap_size.width(), cap_size.height());
         up.set_visible(true);
         gdk::DragAction::COPY
     });
@@ -1124,11 +1174,13 @@ pub(crate) fn build_bar(app: &Application) {
     let cap_show = cap.clone();
     dt.connect_leave(move |_| {
         up.set_visible(false);
+        up.set_size_request(-1, -1);
     });
     let up = upload.clone();
     let cap_show = cap.clone();
     dt.connect_drop(move |_, value, _, _| {
         up.set_visible(false);
+        up.set_size_request(-1, -1);
         let Some(device) = crate::hyprconnect::connected_device() else {
             return false;
         };
@@ -1163,8 +1215,8 @@ pub(crate) fn build_bar(app: &Application) {
     // Accept explicitly: without this handler GTK
     // rejects the drag before enter ever fires.
     dt.connect_accept(|_, _| true);
-    overlay.add_controller(dt);
-    window.set_child(Some(&overlay));
+    bar_overlay.add_controller(dt);
+    window.set_child(Some(&cap));
     window.present();
 
     // The screen frame (side rails and rounded corners) was
