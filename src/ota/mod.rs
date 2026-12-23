@@ -14,10 +14,10 @@ pub(crate) mod update;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const RELEASES_API: &str =
-    "https://api.github.com/repos/ShrlJamil/JML-Shell/releases?per_page=1";
-const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const RELEASES_LATEST: &str =
+    "https://github.com/ShrlJamil/JML-Shell/releases/latest";
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
+const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
 /// The version this build reports, as a tag. Release builds made
 /// by the workflow carry their tag in the JML_VERSION environment
@@ -152,41 +152,41 @@ fn save_check(tag: &str, asset_url: Option<&str>, notified_tag: Option<&str>) {
     }
 }
 
-/// The newest release as (tag, tarball download URL). The URL is
-/// the release asset the workflow publishes; it can be absent
-/// when a release carries no tarball, and the updater then
-/// builds the same address from the tag.
+/// The newest release tag, read from the redirect the
+/// releases/latest page answers with. That page is not
+/// rate limited the way the GitHub API is, and one HEAD
+/// request is all the check costs. The tarball address
+/// is built from the tag by the updater.
 fn fetch_latest() -> Option<(String, Option<String>)> {
     let out = std::process::Command::new("curl")
         .args([
-            "-fsSL",
+            "-fsSI",
             "--max-time",
             "20",
             "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
             "User-Agent: JML-Shell",
-            RELEASES_API,
+            RELEASES_LATEST,
         ])
         .output()
         .ok()?;
     if !out.status.success() {
         return None;
     }
-    let value = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()?;
-    let release = value.as_array()?.first()?;
-    let tag = release["tag_name"].as_str()?.to_string();
-    let asset_url = release["assets"].as_array().and_then(|assets| {
-        assets.iter().find_map(|asset| {
-            let name = asset["name"].as_str()?;
-            if name.starts_with("jml-shell-") && name.ends_with(".tar.gz") {
-                asset["browser_download_url"].as_str().map(str::to_string)
-            } else {
-                None
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(loc) = line.to_ascii_lowercase().strip_prefix("location:") {
+            let tag = loc.trim().rsplit('/').next()?.to_string();
+            if tag.starts_with('v') {
+                return Some((tag, None));
             }
-        })
-    });
-    Some((tag, asset_url))
+        }
+    }
+    None
+}
+
+/// Run one check right now, for the Settings button.
+pub(crate) fn check_now() {
+    std::thread::spawn(check_once);
 }
 
 fn check_once() {
@@ -210,8 +210,10 @@ fn check_once() {
     save_check(&tag, asset_url.as_deref(), notified);
 }
 
-/// Start the checker thread: a first check a minute after the
-/// shell starts, then one check every six hours, four a day.
+/// Start the checker thread: a first check half a minute
+/// after the shell starts, then one check every half hour.
+/// Each check is a single HEAD request, so the cost stays
+/// negligible while a new release surfaces the same hour.
 pub(crate) fn start() {
     std::thread::spawn(|| {
         std::thread::sleep(FIRST_CHECK_DELAY);

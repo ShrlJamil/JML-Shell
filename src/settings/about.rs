@@ -291,7 +291,9 @@ pub fn build() -> GtkBox {
     // it is newer than this build, the in-app updater's icon
     // button at the end of the same row.
     let info = crate::ota::update_info();
-    if let Some(tag) = &info.latest_tag {
+    {
+        let tag_owned = info.latest_tag.clone().unwrap_or_default();
+        let tag = &tag_owned;
         let r = GtkBox::new(Orientation::Horizontal, 8);
         r.set_margin_start(14);
         r.set_margin_end(14);
@@ -303,12 +305,28 @@ pub fn build() -> GtkBox {
         lab.set_halign(gtk4::Align::Start);
         lab.set_xalign(0.0);
         r.append(&lab);
-        let val = Label::new(Some(tag));
+        let val = Label::new(Some(if tag.is_empty() { "Unknown" } else { tag }));
         val.add_css_class("set-row-value");
         val.set_hexpand(true);
         val.set_halign(gtk4::Align::End);
         val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         r.append(&val);
+        let check_btn = Button::with_label("Check for updates");
+        check_btn.add_css_class("set-browse");
+        check_btn.connect_clicked(move |btn| {
+            btn.set_label("Checking...");
+            btn.set_sensitive(false);
+            crate::ota::check_now();
+            let btn2 = btn.clone();
+            gtk4::glib::timeout_add_local_once(
+                std::time::Duration::from_millis(2500),
+                move || {
+                    btn2.set_label("Check for updates");
+                    btn2.set_sensitive(true);
+                },
+            );
+        });
+        r.append(&check_btn);
         list_in.append(&r);
 
         if info.update_available {
