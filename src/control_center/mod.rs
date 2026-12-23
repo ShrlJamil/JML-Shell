@@ -129,6 +129,18 @@ pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "device-pause" => include_bytes!("../../assets/pause.svg"),
         "device-play" => include_bytes!("../../assets/play.svg"),
         "device-camera" => include_bytes!("../../assets/camera-alt-1-svgrepo-com.svg"),
+        "battery-0" => include_bytes!("../../assets/battery-0-svgrepo-com.svg"),
+        "battery-1" => include_bytes!("../../assets/battery-1-svgrepo-com.svg"),
+        "battery-2" => include_bytes!("../../assets/battery-2-svgrepo-com.svg"),
+        "battery-3" => include_bytes!("../../assets/battery-3-svgrepo-com.svg"),
+        "battery-4" => include_bytes!("../../assets/battery-4-svgrepo-com.svg"),
+        "battery-5" => include_bytes!("../../assets/battery-5-svgrepo-com.svg"),
+        "battery-6" => include_bytes!("../../assets/battery-6-svgrepo-com.svg"),
+        "battery-7" => include_bytes!("../../assets/battery-7-svgrepo-com.svg"),
+        "battery-8" => include_bytes!("../../assets/battery-8-svgrepo-com.svg"),
+        "battery-9" => include_bytes!("../../assets/battery-9-svgrepo-com.svg"),
+        "battery-full" => include_bytes!("../../assets/battery-full-svgrepo-com.svg"),
+        "battery-charge" => include_bytes!("../../assets/battery-charge-svgrepo-com.svg"),
         "trash" => include_bytes!("../../assets/trash-svgrepo-com.svg"),
         "hourglass" => {
             include_bytes!("../../assets/hourglass-simple-low-fill-svgrepo-com.svg")
@@ -156,6 +168,10 @@ pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "capture-window" => include_bytes!("../../assets/window-alt.svg"),
         "capture-screen" => include_bytes!("../../assets/fullscreen.svg"),
         "capture-cancel" => include_bytes!("../../assets/close-square-svgrepo-com.svg"),
+        "up-arrow" => include_bytes!("../../assets/up-arrow-svgrepo-com.svg"),
+        "left-arrow" => include_bytes!("../../assets/left-arrow-svgrepo-com.svg"),
+        "right-arrow" => include_bytes!("../../assets/right-arrow-svgrepo-com.svg"),
+        "down-arrow" => include_bytes!("../../assets/down-arrow-svgrepo-com.svg"),
         _ => return None,
     };
     Some(bytes)
@@ -224,7 +240,28 @@ pub(crate) fn glyph(name: &'static str, tint: Rgb) -> Option<gdk::Texture> {
     })
 }
 
-fn glyph_image(name: &'static str, tint: Rgb, size: i32) -> Image {
+thread_local! {
+    static DYNAMIC_ICONS: RefCell<Vec<(Image, &'static str)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Remember an icon so theme changes re-bake it live.
+pub(crate) fn register_dynamic_icon(img: &Image, name: &'static str) {
+    DYNAMIC_ICONS.with(|slot| slot.borrow_mut().push((img.clone(), name)));
+}
+
+pub(crate) fn refresh_dynamic_icons() {
+    let tint = crate::theme::load_theme().icon;
+    DYNAMIC_ICONS.with(|slot| {
+        for (img, name) in slot.borrow().iter() {
+            if let Some(tex) = glyph(name, tint) {
+                img.set_paintable(Some(&tex));
+            }
+        }
+    });
+}
+
+pub(crate) fn glyph_image(name: &'static str, tint: Rgb, size: i32) -> Image {
     let image = Image::new();
     if let Some(tex) = glyph(name, tint) {
         image.set_paintable(Some(&tex));
@@ -849,6 +886,8 @@ struct Ui {
     landing_armed: Cell<bool>,
     basics_tx: async_channel::Sender<Basics>,
     uptime: Label,
+    uptime_img: Image,
+    clear_img: Image,
     wifi: Hero,
     bt: Hero,
     dark: Hero,
@@ -864,6 +903,9 @@ struct Ui {
     nav_device_img: Image,
     device_name: Label,
     device_sub: Label,
+    device_batt_img: Image,
+    device_batt_label: Label,
+    device_batt_box: GtkBox,
     device_pause_label: Label,
     device_pause_img: Image,
     device_imgs: Vec<(Image, &'static str)>,
@@ -1063,7 +1105,8 @@ fn sub_page(
     back.add_css_class("qs-back");
     back.set_size_request(32, 32);
     back.set_focusable(false);
-    let back_img = themed_image(&["go-previous-symbolic", "go-previous"], 18, "qs-ic-text");
+    let back_img = glyph_image("left-arrow", crate::theme::load_theme().icon, 22);
+    register_dynamic_icon(&back_img, "left-arrow");
     back.set_child(Some(&back_img));
     header.append(&back);
 
@@ -1493,7 +1536,7 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
         row.append(&texts);
         row.append(&check_img(dev.connected));
 
-        if dev.paired {
+        {
             let more = Button::new();
             more.add_css_class("qs-menubtn");
             more.set_size_request(28, 28);
@@ -1507,16 +1550,46 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
             more.set_child(Some(&more_img));
             let ui2 = ui.clone();
             let addr = dev.addr.clone();
+            let dev_menu = dev.clone();
             more.connect_clicked(move |btn| {
                 let addr2 = addr.clone();
                 let ui3 = ui2.clone();
-                let items: Vec<(String, Rc<dyn Fn()>)> = vec![(
-                    "Forget Device".to_string(),
+                let dev3 = dev_menu.clone();
+                let connect_label = if dev3.connected {
+                    "Disconnect"
+                } else if dev3.paired {
+                    "Connect"
+                } else {
+                    "Pair and Connect"
+                };
+                let mut items: Vec<(String, Rc<dyn Fn()>)> = vec![(
+                    connect_label.to_string(),
                     Rc::new(move || {
-                        cmd_run("bluetoothctl", &["remove", &addr2]);
-                        later(ui3.clone(), 900, true);
+                        if dev3.connected {
+                            cmd_run("bluetoothctl", &["disconnect", &dev3.addr]);
+                        } else if dev3.paired {
+                            spawn_detached("bluetoothctl", &["connect", &dev3.addr]);
+                        } else {
+                            let script = format!(
+                                "(echo agent on; echo default-agent; echo pair {0}; sleep 2; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
+                                dev3.addr
+                            );
+                            spawn_detached("bash", &["-c", &script]);
+                        }
+                        later(ui3.clone(), 1500, true);
                     }) as Rc<dyn Fn()>,
                 )];
+                if dev_menu.paired {
+                    let addr3 = addr2.clone();
+                    let ui4 = ui2.clone();
+                    items.push((
+                        "Forget Device".to_string(),
+                        Rc::new(move || {
+                            cmd_run("bluetoothctl", &["remove", &addr3]);
+                            later(ui4.clone(), 900, true);
+                        }) as Rc<dyn Fn()>,
+                    ));
+                }
                 pop_menu(btn, items);
             });
             row.append(&more);
@@ -1530,9 +1603,12 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
             } else if dev2.paired {
                 spawn_detached("bluetoothctl", &["connect", &dev2.addr]);
             } else {
+                // Pair with an agent answering confirmations,
+                // then trust so the device reconnects on its
+                // own, then connect.
                 let script = format!(
-                    "bluetoothctl pair {} && bluetoothctl connect {}",
-                    dev2.addr, dev2.addr
+                    "(echo agent on; echo default-agent; echo pair {0}; sleep 2; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
+                    dev2.addr
                 );
                 spawn_detached("bash", &["-c", &script]);
             }
@@ -1704,9 +1780,16 @@ fn set_tile(ui: &Ui, key: &str, on: bool, glyph_name: &'static str) {
 }
 
 fn refresh_widgets(ui: &Ui) {
+    refresh_dynamic_icons();
     let t = ui.theme.borrow().clone();
     let sys = ui.sys.borrow();
 
+    if let Some(tex) = glyph("trash", t.icon) {
+        ui.clear_img.set_paintable(Some(&tex));
+    }
+    if let Some(tex) = glyph("hourglass", t.icon) {
+        ui.uptime_img.set_paintable(Some(&tex));
+    }
     ui.uptime
         .set_text(
             &uptime_pretty(sys.uptime)
@@ -1843,18 +1926,40 @@ fn refresh_widgets(ui: &Ui) {
         match crate::hyprconnect::connected_device() {
             Some(device) => {
                 ui.device_name.set_text(&device.name);
-                ui.device_sub.set_text(&match device.battery {
-                    Some(b) => format!(
-                        "Connected · Battery {b}%{}",
-                        if device.charging { ", charging" } else { "" }
-                    ),
-                    None => "Connected".to_string(),
-                });
+                ui.device_sub.set_text("Connected");
+                match device.battery {
+                    Some(b) => {
+                        let name: &'static str = if device.charging {
+                            "battery-charge"
+                        } else {
+                            match b {
+                                0..=9 => "battery-0",
+                                10..=19 => "battery-1",
+                                20..=29 => "battery-2",
+                                30..=39 => "battery-3",
+                                40..=49 => "battery-4",
+                                50..=59 => "battery-5",
+                                60..=69 => "battery-6",
+                                70..=79 => "battery-7",
+                                80..=89 => "battery-8",
+                                90..=99 => "battery-9",
+                                _ => "battery-full",
+                            }
+                        };
+                        if let Some(tex) = glyph(name, t.icon) {
+                            ui.device_batt_img.set_paintable(Some(&tex));
+                        }
+                        ui.device_batt_label.set_text(&format!("{b}%"));
+                        ui.device_batt_box.set_visible(true);
+                    }
+                    None => ui.device_batt_box.set_visible(false),
+                }
                 ui.nav_device.set_tooltip_text(Some(&device.name));
             }
             None => {
                 ui.device_name.set_text("Connected device");
                 ui.device_sub.set_text("Not connected");
+                ui.device_batt_box.set_visible(false);
                 ui.nav_device
                     .set_tooltip_text(Some("Connected device · Not connected"));
             }
@@ -2346,7 +2451,13 @@ pub(crate) fn restore_mirror_workspace(focused_name: &str) {
 fn start_bt_scan(ui: &Rc<Ui>) {
     let mut sys = ui.sys.borrow_mut();
     if sys.bt_on && sys.bt_scan.is_none() {
-        sys.bt_scan = spawn_child("bluetoothctl", &["scan", "on"]);
+        // bluetoothctl scan on exits at once outside an
+        // interactive session, so hold discovery open by
+        // feeding scan on and keeping stdin alive.
+        sys.bt_scan = spawn_child(
+            "bash",
+            &["-c", "(echo scan on; sleep infinity) | bluetoothctl"],
+        );
     }
 }
 
@@ -3892,10 +4003,23 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     device_card_in.set_margin_end(18);
     device_card_in.set_margin_top(16);
     device_card_in.set_margin_bottom(16);
+    let device_top = GtkBox::new(Orientation::Horizontal, 8);
     let device_name = Label::new(Some("Connected device"));
     device_name.add_css_class("qs-htitle");
     device_name.set_halign(gtk4::Align::Start);
-    device_card_in.append(&device_name);
+    device_name.set_hexpand(true);
+    device_top.append(&device_name);
+    let device_batt_box = GtkBox::new(Orientation::Horizontal, 4);
+    device_batt_box.set_valign(gtk4::Align::Center);
+    let device_batt_img = Image::new();
+    device_batt_img.set_pixel_size(22);
+    device_batt_box.append(&device_batt_img);
+    let device_batt_label = Label::new(None);
+    device_batt_label.add_css_class("qs-hsub");
+    device_batt_box.append(&device_batt_label);
+    device_batt_box.set_visible(false);
+    device_top.append(&device_batt_box);
+    device_card_in.append(&device_top);
     let device_sub = Label::new(None);
     device_sub.add_css_class("qs-hsub");
     device_sub.set_halign(gtk4::Align::Start);
@@ -4125,6 +4249,8 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         landing_armed: Cell::new(false),
         basics_tx,
         uptime,
+        uptime_img,
+        clear_img,
         wifi,
         bt,
         dark,
@@ -4140,6 +4266,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         nav_device_img,
         device_name,
         device_sub,
+        device_batt_img,
+        device_batt_label,
+        device_batt_box,
         device_pause_label,
         device_pause_img: device_pause_img.clone(),
         device_imgs: vec![
@@ -4296,10 +4425,21 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     }
     if let Some(rescan) = &bt_rescan {
         let ui2 = ui.clone();
+        let btn = rescan.clone();
         rescan.connect_clicked(move |_| {
             stop_bt_scan(&ui2);
             start_bt_scan(&ui2);
-            later(ui2.clone(), 1600, true);
+            btn.add_css_class("spinning");
+            let btn2 = btn.clone();
+            glib::timeout_add_local_once(Duration::from_millis(4000), move || {
+                btn2.remove_css_class("spinning");
+            });
+            // Discovery takes a few seconds to surface a
+            // device, so rebuild the list repeatedly while
+            // the scan runs instead of once too early.
+            for ms in [800, 1600, 2400, 3200, 4800, 6400, 8000] {
+                later(ui2.clone(), ms, true);
+            }
         });
     }
 
@@ -4341,6 +4481,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             load_devs(&mut ui2.sys.borrow_mut());
             rebuild_bt_list(&ui2);
             start_bt_scan(&ui2);
+            for ms in [1000, 2000, 3000, 4500, 6000, 8000] {
+                later(ui2.clone(), ms, true);
+            }
         });
     }
     {

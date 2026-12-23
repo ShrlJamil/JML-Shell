@@ -215,6 +215,10 @@ palette = \"jml\"
 
 [palettes.jml]
 background = \"{{ background }}\"
+accent = \"{{ accent }}\"
+active = \"{{ active }}\"
+icon = \"{{ icon }}\"
+muted = \"{{ muted }}\"
 foreground = \"{{ foreground }}\"
 
 black = \"{{ color0 }}\"
@@ -236,20 +240,20 @@ bright-cyan = \"{{ color14 }}\"
 bright-white = \"{{ color15 }}\"
 
 [directory]
-style = \"bright-blue\"
+style = \"active\"
 
 [character]
-success_symbol = \"[❯](bright-cyan)\"
+success_symbol = \"[❯](accent)\"
 error_symbol = \"[❯](bright-red)\"
 vimcmd_symbol = \"[❮](bright-green)\"
 
 [git_branch]
 format = \"[$branch]($style)\"
-style = \"bright-black\"
+style = \"muted\"
 
 [git_status]
 format = \"[[(*$conflicted$untracked$modified$staged$renamed$deleted)](218) ($ahead_behind$stashed)]($style)\"
-style = \"bright-cyan\"
+style = \"accent\"
 conflicted = \"\"
 untracked = \"\"
 modified = \"\"
@@ -260,7 +264,7 @@ stashed = \"≡\"
 
 [git_state]
 format = '\\([$state( $progress_current/$progress_total)]($style)\\) '
-style = \"bright-black\"
+style = \"muted\"
 
 [cmd_duration]
 format = \"[$duration]($style) \"
@@ -268,7 +272,7 @@ style = \"bright-yellow\"
 
 [python]
 format = \"[$virtualenv]($style) \"
-style = \"bright-black\"
+style = \"muted\"
 detect_extensions = []
 detect_files = []
 ";
@@ -591,6 +595,8 @@ mod tests {
             text: Rgb(232, 236, 230),
             text_muted: Rgb(150, 156, 150),
             icon: Rgb(200, 205, 200),
+            secondary: Rgb(150, 190, 120),
+            tertiary: Rgb(120, 170, 210),
             hover_rgba: String::new(),
         }
     }
@@ -632,6 +638,7 @@ mod tests {
         colors.insert("accent", t.seed.css());
         colors.insert("active", t.active.css());
         colors.insert("on_accent", t.on_active.css());
+        colors.insert("icon", t.icon.css());
         colors.insert("terminal_background", "#000000".to_string());
         for (name, value) in ansi_palette(&t) {
             colors.insert(name, value);

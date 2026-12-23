@@ -37,6 +37,7 @@ mod barcfg;
 mod caps;
 mod capture;
 mod display;
+mod greeting;
 mod cava;
 mod media;
 mod clipboard;
@@ -76,6 +77,13 @@ popover.task-menu { background: transparent; box-shadow: none; }
 popover.task-menu > contents { border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 
 window.sm-window { background: transparent; }
+window.greeting-window { background: rgba(0,0,0,0.45); }
+.greeting-title { font-size: 22px; font-weight: 800; }
+.greeting-subtitle { font-size: 13px; opacity: 0.75; }
+.greeting-note { font-size: 13.5px; }
+button.greeting-close { border-radius: 999px; padding: 8px 22px; font-weight: 700; }
+@keyframes jml-spin { from { -gtk-icon-transform: rotate(0deg); } to { -gtk-icon-transform: rotate(360deg); } }
+button.spinning image { animation: jml-spin 0.9s linear infinite; }
 window.cc-window { background: transparent; }
 .clock-time { font-size: 12.5px; font-weight: 600; }
 .ws-name { font-size: 13px; font-weight: 700; }
@@ -86,9 +94,7 @@ window.cc-window { background: transparent; }
 .batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
-button.media-chip-btn { background: #000000; border-radius: 10px; padding: 0; }
-button.media-chip-btn:hover { background: #000000; }
-button.media-chip-btn:active { background: #000000; }
+button.media-chip-btn { border-radius: 10px; padding: 0; }
 .rec-chip { background: #000000; border-radius: 999px; padding: 2px 8px; }
 .rec-dot { background: #FF453A; border-radius: 999px; }
 .rec-label { color: #FFFFFF; font-weight: 600; font-feature-settings: \"tnum\"; }
@@ -97,7 +103,7 @@ button.media-chip-btn:active { background: #000000; }
 .clock-btn { padding: 2px 10px; }
 .cluster-btn { padding: 5px 10px; }
 .task-button { background: transparent; border: none; box-shadow: none; outline: none; padding: 3px 7px 1px 7px; border-radius: 10px; }
-.dot { border-radius: 999px; background: transparent; }
+.dot { border-radius: 999px; }
 .cc-panel { background-color: #26282c; border-radius: 18px; padding: 16px; }
 .cc-title { font-size: 15px; font-weight: bold; }
 .cc-tile { background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 12px; padding: 10px 6px; }

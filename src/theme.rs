@@ -46,6 +46,8 @@ pub(crate) struct Theme {
     pub(crate) text: Rgb,
     pub(crate) text_muted: Rgb,
     pub(crate) icon: Rgb,
+    pub(crate) secondary: Rgb,
+    pub(crate) tertiary: Rgb,
     pub(crate) hover_rgba: String,
 }
 
@@ -171,6 +173,9 @@ pub(crate) fn theme_css(t: &Theme) -> String {
 .qs-tile-label {{ font-size: 11px; font-weight: 500; color: {text}; }}
 .qs-tile.on .qs-tile-label {{ color: {on_active}; }}
 .qs-ptitle {{ font-size: 16px; font-weight: 600; color: {text}; }}
+button.media-chip-btn {{ background-color: {sunken}; }}
+button.media-chip-btn:hover {{ background-color: {surface}; }}
+button.media-chip-btn:active {{ background-color: {surface}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
 .qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
 .qs-banner {{ max-width: 368px; }}

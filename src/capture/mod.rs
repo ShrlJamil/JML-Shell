@@ -92,6 +92,7 @@ struct CaptureUi {
     drag: gtk4::GestureDrag,
     click: gtk4::GestureClick,
     badge: Label,
+    picker_imgs: Vec<(Image, &'static str)>,
     sel: Rc<RefCell<Option<SelState>>>,
     preview_win: ApplicationWindow,
     preview_pic: CoverPicture,
@@ -131,6 +132,13 @@ fn open_picker(app: &Application) {
     ui.overlay_win.set_visible(false);
     *ui.sel.borrow_mut() = None;
     crate::panels::close_others("capture");
+    // Re-bake picker glyphs at the current palette.
+    let t = load_theme();
+    for (img, name) in &ui.picker_imgs {
+        if let Some(tex) = crate::control_center::glyph(name, t.text) {
+            img.set_paintable(Some(&tex));
+        }
+    }
     ui.picker.set_visible(true);
     ui.picker.grab_focus();
 }
@@ -417,7 +425,7 @@ fn draw_overlay(sel: &SelState, cr: &gtk4::cairo::Context, w: i32, h: i32) {
     let _ = (w, h);
 }
 
-fn picker_button(glyph_name: &'static str, label: &str, size: i32) -> Button {
+fn picker_button(glyph_name: &'static str, label: &str, size: i32) -> (Button, Image) {
     let btn = Button::new();
     btn.add_css_class("cap-btn");
     btn.set_focusable(false);
@@ -426,10 +434,8 @@ fn picker_button(glyph_name: &'static str, label: &str, size: i32) -> Button {
     let img = Image::new();
     img.set_pixel_size(size);
     img.set_halign(gtk4::Align::Center);
-    let tex_rest = crate::control_center::glyph(glyph_name, t.text);
-    let tex_hover = crate::control_center::glyph(glyph_name, t.active);
-    if let Some(tex) = &tex_rest {
-        img.set_paintable(Some(tex));
+    if let Some(tex) = crate::control_center::glyph(glyph_name, t.text) {
+        img.set_paintable(Some(&tex));
     }
     // QS's ColorOverlay followed the hover; ours swaps the
     // baked tint (the label follows through the button's
@@ -437,14 +443,17 @@ fn picker_button(glyph_name: &'static str, label: &str, size: i32) -> Button {
     let motion = gtk4::EventControllerMotion::new();
     let img2 = img.clone();
     motion.connect_enter(move |_, _, _| {
-        if let Some(tex) = &tex_hover {
-            img2.set_paintable(Some(tex));
+        // Bake at hover time so theme moves apply live.
+        let t = load_theme();
+        if let Some(tex) = crate::control_center::glyph(glyph_name, t.active) {
+            img2.set_paintable(Some(&tex));
         }
     });
     let img3 = img.clone();
     motion.connect_leave(move |_| {
-        if let Some(tex) = &tex_rest {
-            img3.set_paintable(Some(tex));
+        let t = load_theme();
+        if let Some(tex) = crate::control_center::glyph(glyph_name, t.text) {
+            img3.set_paintable(Some(&tex));
         }
     });
     btn.add_controller(motion);
@@ -454,7 +463,7 @@ fn picker_button(glyph_name: &'static str, label: &str, size: i32) -> Button {
     l.set_halign(gtk4::Align::Center);
     vb.append(&l);
     btn.set_child(Some(&vb));
-    btn
+    (btn, img)
 }
 
 fn layer_window(app: &Application, namespace: &str) -> ApplicationWindow {
@@ -471,23 +480,23 @@ fn layer_window(app: &Application, namespace: &str) -> ApplicationWindow {
 
 fn build(app: &Application) -> Rc<CaptureUi> {
     // ---------- picker ----------
-    let picker = layer_window(app, "jml-shell-capture-picker");
+    let picker = layer_window(app, "jml-capture-picker");
     crate::pin_to_primary(&picker);
     picker.set_anchor(Edge::Left, true);
     picker.set_anchor(Edge::Right, true);
     picker.set_anchor(Edge::Top, true);
     picker.set_anchor(Edge::Bottom, false);
     picker.set_margin(Edge::Top, 12);
-    picker.set_keyboard_mode(KeyboardMode::OnDemand);
+    picker.set_keyboard_mode(KeyboardMode::Exclusive);
     let card = GtkBox::new(Orientation::Horizontal, 6);
     card.add_css_class("cap-card");
     card.set_halign(gtk4::Align::Center);
-    let region_btn = picker_button("capture-region", "Region", 20);
-    let window_btn = picker_button("capture-window", "Window", 20);
+    let (region_btn, region_img) = picker_button("capture-region", "Region", 20);
+    let (window_btn, window_img) = picker_button("capture-window", "Window", 20);
     // QS drew the screen glyph a touch smaller (19 against
     // 20): its fullscreen mark is visually denser.
-    let screen_btn = picker_button("capture-screen", "Screen", 19);
-    let cancel_btn = picker_button("capture-cancel", "Cancel", 20);
+    let (screen_btn, screen_img) = picker_button("capture-screen", "Screen", 19);
+    let (cancel_btn, cancel_img) = picker_button("capture-cancel", "Cancel", 20);
     card.append(&region_btn);
     card.append(&window_btn);
     card.append(&screen_btn);
@@ -495,11 +504,15 @@ fn build(app: &Application) -> Rc<CaptureUi> {
     picker.set_child(Some(&card));
 
     // ---------- selection overlay ----------
-    let overlay_win = layer_window(app, "jml-shell-capture-overlay");
+    let overlay_win = layer_window(app, "jml-capture-overlay");
     for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
         overlay_win.set_anchor(edge, true);
     }
-    overlay_win.set_keyboard_mode(KeyboardMode::OnDemand);
+    overlay_win.set_keyboard_mode(KeyboardMode::Exclusive);
+    // Ignore the bar's exclusive zone: the overlay must
+    // cover the whole output or the window selector box
+    // shifts by the bar's thickness.
+    overlay_win.set_exclusive_zone(-1);
     let area = DrawingArea::new();
     area.set_hexpand(true);
     area.set_vexpand(true);
@@ -522,7 +535,7 @@ fn build(app: &Application) -> Rc<CaptureUi> {
     preview_pic.set_fixed_width(180);
     preview_pic.set_size_request(180, 112);
     let clip = RoundedClipWidget::new_with_radius(&preview_pic, 16.0);
-    let preview_win = layer_window(app, "jml-shell-capture-preview");
+    let preview_win = layer_window(app, "jml-capture-preview");
     crate::pin_to_primary(&preview_win);
     preview_win.set_anchor(Edge::Left, true);
     preview_win.set_anchor(Edge::Bottom, true);
@@ -546,6 +559,12 @@ fn build(app: &Application) -> Rc<CaptureUi> {
         drag: drag.clone(),
         click: click.clone(),
         badge,
+        picker_imgs: vec![
+            (region_img, "capture-region"),
+            (window_img, "capture-window"),
+            (screen_img, "capture-screen"),
+            (cancel_img, "capture-cancel"),
+        ],
         sel: Rc::new(RefCell::new(None)),
         preview_win,
         preview_pic,

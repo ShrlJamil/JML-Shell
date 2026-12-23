@@ -134,37 +134,17 @@ fn run(asset_url: Option<&str>, tag: &str) -> Result<(), String> {
     std::fs::rename(&staged, bin_dir.join("jml-shell"))
         .map_err(|e| format!("Could not install the new binary. {e}"))?;
 
-    // The configuration, when the package carries the bundle:
-    // back the current one up, then replace it, like install.sh.
+    // The configuration: an update never replaces an
+    // existing Hyprland configuration. The user's config
+    // may be hand-tuned far beyond the bundle, and
+    // swapping it under a running compositor can drop
+    // them into emergency mode. Seed the bundle only
+    // when no configuration exists at all.
     let mut detail = format!("JML Shell {tag} is installed.");
     let bundle = pkg.join("hypr");
     if bundle.is_dir() {
         let config_dir = home.join(".config/hypr");
-        if config_dir.is_dir() {
-            let stamp = std::process::Command::new("date")
-                .arg("+%Y%m%d-%H%M%S")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "backup".to_string());
-            let backup = home.join(format!(".config/hypr.bak-{stamp}"));
-            copy_dir(&config_dir, &backup)
-                .map_err(|e| format!("Could not back up the Hyprland configuration. {e}"))?;
-            std::fs::remove_dir_all(&config_dir)
-                .map_err(|e| format!("Could not replace the Hyprland configuration. {e}"))?;
-            detail = format!("{detail} Your previous configuration is backed up in {}.", backup.display());
-            copy_dir(&bundle, &config_dir)
-                .map_err(|e| format!("Could not install the bundled configuration. {e}"))?;
-            // The saved display layout is the user's
-            // arrangement, not part of the bundle: carry it
-            // over the replacement, like install.sh does.
-            let layout = backup.join("monitors.lua");
-            if layout.is_file() {
-                let _ = std::fs::copy(&layout, config_dir.join("monitors.lua"));
-            }
-        } else {
+        if !config_dir.is_dir() {
             copy_dir(&bundle, &config_dir)
                 .map_err(|e| format!("Could not install the bundled configuration. {e}"))?;
         }

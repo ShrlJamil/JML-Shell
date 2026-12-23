@@ -94,6 +94,9 @@ window.bar-window.bar-island {{ background-color: transparent; }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
+button.media-chip-btn {{ background-color: {sunken}; }}
+button.media-chip-btn:hover {{ background-color: {bar_surface}; }}
+button.media-chip-btn:active {{ background-color: {bar_surface}; }}
 .tray-card {{ background-color: {bar_bg}; }}
 .bar-clock-hour {{ color: {icon}; font-size: 16px; font-weight: 700; }}
 .bar-clock-min {{ color: {icon}; font-size: 16px; font-weight: 700; }}
@@ -120,6 +123,7 @@ levelbar.osd-level block.empty {{ background-color: {empty}; }}
         bar_bg = bar_bg_css,
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
+        sunken = t.sunken.css(),
         text = t.text.css(),
         icon = t.icon.css(),
         hover = rgba(t.text, 0.12),
@@ -138,6 +142,7 @@ levelbar.osd-level block.empty {{ background-color: {empty}; }}
 /// generator just produced; the palette module calls
 /// this on every regeneration.
 pub(crate) fn refresh_bar_theme() {
+    crate::control_center::refresh_dynamic_icons();
     BAR_PROVIDER.with(|slot| {
         if let Some(provider) = slot.borrow().as_ref() {
             let css = format!("{}\n{}", bar_css(&crate::theme::load_theme()), SHELL_CSS);
@@ -150,6 +155,7 @@ pub(crate) fn refresh_bar_theme() {
         }
     });
     crate::tray::refresh_icons();
+    crate::media::poke_chip_refresh();
 }
 
 /// The live bar's moving parts, registered by build_bar
@@ -595,6 +601,7 @@ fn drop_files(value: &glib::Value) -> bool {
 
 pub(crate) fn build_bar(app: &Application) {
     crate::media::start();
+    crate::greeting::maybe_show(app);
     let provider = CssProvider::new();
     provider.load_from_data(&format!(
         "{}\n{}",

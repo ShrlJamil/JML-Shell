@@ -786,13 +786,17 @@ fn seg_button(asset: &str, fallback: &str, label: &str) -> (Button, Image) {
     (btn, img)
 }
 
-fn arrow_button(icon: &str) -> Button {
+fn arrow_button(icon: &'static str) -> Button {
     let btn = Button::new();
     btn.add_css_class("set-closebtn");
     btn.set_size_request(30, 30);
     btn.set_valign(gtk4::Align::Center);
-    let img = Image::from_icon_name(icon);
-    img.set_pixel_size(15);
+    let img = crate::control_center::glyph_image(
+        icon,
+        crate::theme::load_theme().icon,
+        15,
+    );
+    crate::control_center::register_dynamic_icon(&img, icon);
     btn.set_child(Some(&img));
     btn
 }
@@ -823,8 +827,8 @@ pub fn build() -> GtkBox {
     wp_in.set_margin_top(12);
     wp_in.set_margin_bottom(12);
     let strip_row = GtkBox::new(Orientation::Horizontal, 8);
-    let prev_btn = arrow_button("go-previous-symbolic");
-    let next_btn = arrow_button("go-next-symbolic");
+    let prev_btn = arrow_button("left-arrow");
+    let next_btn = arrow_button("right-arrow");
     let strip = GtkBox::new(Orientation::Horizontal, 10);
     // Not homogeneous: the cards keep their size and
     // their 10 px gaps however wide the window is

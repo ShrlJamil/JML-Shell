@@ -772,6 +772,7 @@ struct ChipParts {
 }
 
 fn refresh_chip(parts: &ChipParts) {
+    parts.card.set_color(crate::palette::current_theme().sunken);
     let info = active();
     match &info {
         Some(p) => {
@@ -801,6 +802,10 @@ fn refresh_chip(parts: &ChipParts) {
                 *parts.art_tex.borrow_mut() = tex;
                 parts.art_area.queue_draw();
             }
+            // Placeholder colours follow the theme even
+            // when the track itself did not change.
+            parts.art_area.queue_draw();
+            parts.title_area.queue_draw();
         }
         None => {
             parts.button.set_visible(false);
@@ -933,7 +938,7 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     // Dynamic-Island-style background in black, with
     // the shell's usual G2 corners, not a full pill.
     let card = crate::squircle::SquircleCard::new(&row, 10.0);
-    card.set_color(crate::theme::Rgb(0, 0, 0));
+    card.set_color(crate::palette::current_theme().sunken);
     button.set_child(Some(&card));
 
     let parts = Rc::new(ChipParts {

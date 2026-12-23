@@ -627,9 +627,12 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> (Button, Image
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     row.append(&spacer);
-    let arrow = Image::from_icon_name("go-next-symbolic");
-    arrow.set_pixel_size(15);
-    arrow.add_css_class("qs-ic-muted");
+    let arrow = crate::control_center::glyph_image(
+        "right-arrow",
+        crate::theme::load_theme().icon,
+        15,
+    );
+    crate::control_center::register_dynamic_icon(&arrow, "right-arrow");
     arrow.set_valign(gtk4::Align::Center);
     row.append(&arrow);
     btn.set_child(Some(&row));

@@ -746,8 +746,12 @@ fn build_clock(card: &GtkBox) -> Rc<ClockUi> {
     let prev = Button::new();
     prev.add_css_class("qs-iconbtn");
     prev.set_size_request(26, 26);
-    let prev_img = Image::from_icon_name("go-previous-symbolic");
-    prev_img.set_pixel_size(14);
+    let prev_img = crate::control_center::glyph_image(
+        "left-arrow",
+        crate::theme::load_theme().icon,
+        14,
+    );
+    crate::control_center::register_dynamic_icon(&prev_img, "left-arrow");
     prev.set_child(Some(&prev_img));
     let title = Label::new(None);
     title.add_css_class("pop-cal-title");
@@ -755,8 +759,12 @@ fn build_clock(card: &GtkBox) -> Rc<ClockUi> {
     let next = Button::new();
     next.add_css_class("qs-iconbtn");
     next.set_size_request(26, 26);
-    let next_img = Image::from_icon_name("go-next-symbolic");
-    next_img.set_pixel_size(14);
+    let next_img = crate::control_center::glyph_image(
+        "right-arrow",
+        crate::theme::load_theme().icon,
+        14,
+    );
+    crate::control_center::register_dynamic_icon(&next_img, "right-arrow");
     next.set_child(Some(&next_img));
     nav.append(&prev);
     nav.append(&title);

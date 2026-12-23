@@ -331,10 +331,13 @@ impl Page {
             false,
         ));
         let qr_row = GtkBox::new(Orientation::Horizontal, 16);
-        if let Some(qr) = hyprconnect::apk_qr_png() {
+        {
             let frame = GtkBox::new(Orientation::Vertical, 0);
             frame.add_css_class("set-qr-frame");
-            let img = Image::from_file(qr);
+            let bytes = gtk4::glib::Bytes::from_static(hyprconnect::apk_qr_png());
+            let img = gtk4::gdk::Texture::from_bytes(&bytes)
+                .map(|tex| Image::from_paintable(Some(&tex)))
+                .unwrap_or_else(|_| Image::new());
             img.set_pixel_size(148);
             img.set_margin_start(8);
             img.set_margin_end(8);

@@ -163,6 +163,8 @@ pub(crate) fn theme_from(scheme: &Scheme, dark: bool, font: String, seed: Rgb) -
         text: text_palette.at(text_tone),
         text_muted: muted_palette.at(muted_tone),
         icon,
+        secondary: scheme.secondary.at(if dark { 85.0 } else { 45.0 }),
+        tertiary: scheme.tertiary.at(if dark { 85.0 } else { 45.0 }),
         hover_rgba: if dark {
             "rgba(255,255,255,0.05)".to_string()
         } else {

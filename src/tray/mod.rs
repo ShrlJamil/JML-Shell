@@ -920,6 +920,7 @@ thread_local! {
 /// bar calls this on every palette regeneration so the
 /// tinted marks follow light and dark mode at once.
 pub fn refresh_icons() {
+    apply_position();
     TRAY_SHARED.with(|slot| {
         if let Some(shared) = slot.borrow().as_ref() {
             rebuild(shared);
@@ -954,14 +955,18 @@ thread_local! {
 pub fn apply_position() {
     use crate::barcfg::BarPos;
     let name = match crate::barcfg::get().position {
-        BarPos::Bottom => "pan-up-symbolic",
-        BarPos::Top => "pan-down-symbolic",
-        BarPos::Left => "pan-end-symbolic",
-        BarPos::Right => "pan-start-symbolic",
+        BarPos::Bottom => "up-arrow",
+        BarPos::Top => "down-arrow",
+        BarPos::Left => "right-arrow",
+        BarPos::Right => "left-arrow",
     };
     CHEVRON.with(|slot| {
         if let Some(img) = slot.borrow().as_ref() {
-            img.set_icon_name(Some(name));
+            if let Some(tex) =
+                crate::control_center::glyph(name, crate::theme::load_theme().icon)
+            {
+                img.set_paintable(Some(&tex));
+            }
         }
     });
 }
@@ -972,8 +977,12 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     button.add_css_class("cluster-btn");
     button.add_css_class("side-chip");
     button.set_size_request(-1, 34);
-    let chevron = Image::from_icon_name("pan-up-symbolic");
-    chevron.set_pixel_size(16);
+    let chevron = crate::control_center::glyph_image(
+        "up-arrow",
+        crate::theme::load_theme().icon,
+        24,
+    );
+    crate::control_center::register_dynamic_icon(&chevron, "up-arrow");
     CHEVRON.with(|slot| *slot.borrow_mut() = Some(chevron.clone()));
     button.set_child(Some(&chevron));
     button.set_tooltip_text(Some("Show hidden icons"));

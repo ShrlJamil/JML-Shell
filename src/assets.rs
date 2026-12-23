@@ -27,7 +27,7 @@ pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
     let tiles = if theme.dark { "#FFFFFF" } else { "#000000" };
     let svg = String::from_utf8_lossy(raw)
         .replace("#FFFFFF", tiles)
-        .replace("#F68E66", &theme.seed.css());
+        .replace("#F68E66", &theme.tertiary.css());
     let stream =
         gtk4::gio::MemoryInputStream::from_bytes(&gtk4::glib::Bytes::from_owned(svg.into_bytes()));
     let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale(

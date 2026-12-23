@@ -166,21 +166,10 @@ pub fn send_file(device_id: &str, path: &std::path::Path) -> bool {
 pub const APK_URL: &str =
     "https://github.com/ShrlJamil/hyprconnect/releases/latest/download/app-release.apk";
 
-/// QR PNG for the APK download, when qrencode is around.
-/// The page falls back to the plain link without it.
-pub fn apk_qr_png() -> Option<PathBuf> {
-    let out = std::env::temp_dir().join("jml-shell-hyprconnect-apk-qr.png");
-    let status = std::process::Command::new("qrencode")
-        .args(["-t", "PNG", "-s", "6", "-m", "2", "-o"])
-        .arg(&out)
-        .arg(APK_URL)
-        .status()
-        .ok()?;
-    if status.success() && out.exists() {
-        Some(out)
-    } else {
-        None
-    }
+/// QR PNG bytes for the APK download, bundled so the
+/// pairing page never depends on qrencode being installed.
+pub fn apk_qr_png() -> &'static [u8] {
+    include_bytes!("../assets/hyprconnect-apk-qr.png")
 }
 
 fn curl_text(url: &str) -> Result<String, String> {

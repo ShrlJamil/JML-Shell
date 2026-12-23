@@ -125,6 +125,8 @@ fn theme_to_json(theme: &Theme) -> Value {
         "text": theme.text.css(),
         "text_muted": theme.text_muted.css(),
         "icon": theme.icon.css(),
+        "secondary": theme.secondary.css(),
+        "tertiary": theme.tertiary.css(),
         "hover_rgba": theme.hover_rgba,
     })
 }
@@ -145,6 +147,8 @@ fn theme_from_json(value: &Value) -> Option<Theme> {
         text: hex("text")?,
         text_muted: hex("text_muted")?,
         icon: hex("icon")?,
+        secondary: hex("secondary").unwrap_or_else(|| hex("seed").unwrap_or(Rgb(0, 0, 0))),
+        tertiary: hex("tertiary").unwrap_or_else(|| hex("seed").unwrap_or(Rgb(0, 0, 0))),
         hover_rgba: value["hover_rgba"].as_str()?.to_string(),
     })
 }
@@ -193,7 +197,38 @@ fn finish(
         (Style::Monochrome, seed)
     };
     let scheme = scheme_for(style, effective_seed);
-    let theme = theme_from(&scheme, settings.dark, settings.font.clone(), effective_seed);
+    let mut theme = theme_from(&scheme, settings.dark, settings.font.clone(), effective_seed);
+    // Tertiary comes from the wallpaper itself: the
+    // candidate whose hue sits farthest from the seed, so
+    // a blue wallpaper with orange mountains gives an
+    // orange tertiary. Falls back to the scheme tertiary
+    // when no candidate is vivid and distant enough.
+    if settings.dynamic {
+        let seed_h = color::rgb_to_oklch(effective_seed).h;
+        let mut best: Option<(f32, Rgb)> = None;
+        for candidate in candidates {
+            let oklch = color::rgb_to_oklch(*candidate);
+            if oklch.c < 0.08 {
+                continue;
+            }
+            let mut dist = (oklch.h - seed_h).abs() % 360.0;
+            if dist > 180.0 {
+                dist = 360.0 - dist;
+            }
+            if dist < 40.0 {
+                continue;
+            }
+            let score = dist + oklch.c * 100.0;
+            if best.map(|(b, _)| score > b).unwrap_or(true) {
+                best = Some((score, *candidate));
+            }
+        }
+        if let Some((_, pick)) = best {
+            let oklch = color::rgb_to_oklch(pick);
+            theme.tertiary = color::TonalPalette::new(oklch.h, oklch.c.min(0.17))
+                .at(if settings.dark { 75.0 } else { 50.0 });
+        }
+    }
     let stored = json!({
         "version": 1,
         "wallpaper": wallpaper.map(|path| path.to_string_lossy().into_owned()),
