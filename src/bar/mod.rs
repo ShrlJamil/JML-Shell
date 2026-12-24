@@ -74,7 +74,12 @@ fn bar_css(t: &crate::theme::Theme) -> String {
     // generated CSS: background alpha when transparency
     // is on, and rounded corners in float / island mode.
     let cfg = crate::barcfg::get();
-    let bar_bg_css = if cfg.transparency {
+    let mode = crate::theme::surface_mode();
+    let bar_bg_css = if mode != crate::theme::SurfaceMode::Opaque {
+        // The Bar page opacity slider drives the alpha
+        // in every see-through material.
+        rgba(t.panel_bg, cfg.opacity as f32 / 100.0)
+    } else if cfg.transparency {
         rgba(t.panel_bg, cfg.opacity as f32 / 100.0)
     } else {
         t.panel_bg.css()
@@ -87,10 +92,11 @@ fn bar_css(t: &crate::theme::Theme) -> String {
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 window.bar-window.bar-island {{ background-color: transparent; }}
+window.bar-window.bar-attached {{ backdrop-filter: blur(12px); }}
 .bar-upload-field {{ background-color: {bar_bg}; border-radius: 18px; padding: 10px 22px; }}
 .bar-upload-label {{ color: {text}; font-size: 14px; font-weight: 700; }}
 .bar-upload-label-v {{ transform: rotate(-90deg); }}
-.bar-island-surface {{ background-color: {bar_bg}; border-radius: 18px; padding: 4px 12px; }}
+.bar-island-surface {{ background-color: {bar_bg}; backdrop-filter: blur(12px); border-radius: 18px; padding: 4px 12px; }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
@@ -142,6 +148,10 @@ levelbar.osd-level block.empty {{ background-color: {empty}; }}
 /// generator just produced; the palette module calls
 /// this on every regeneration.
 pub(crate) fn refresh_bar_theme() {
+    // Wallpaper and display changes reset Hyprland's
+    // blur variant and layer rules; re-assert the
+    // surface mode so Frosted stays Frosted.
+    crate::theme::apply_surface_mode(crate::theme::surface_mode());
     crate::control_center::refresh_dynamic_icons();
     BAR_PROVIDER.with(|slot| {
         if let Some(provider) = slot.borrow().as_ref() {
@@ -301,6 +311,7 @@ pub(crate) fn apply_bar_settings() {
             let island = cfg.mode == crate::barcfg::BarMode::Island;
             if island {
                 ui.window.add_css_class("bar-island");
+                ui.window.remove_css_class("bar-attached");
                 ui.bar.add_css_class("bar-island-surface");
                 if vertical {
                     ui.bar.add_css_class("bar-island-surface-v");
@@ -324,6 +335,7 @@ pub(crate) fn apply_bar_settings() {
                 }
             } else {
                 ui.window.remove_css_class("bar-island");
+                ui.window.add_css_class("bar-attached");
                 ui.bar.remove_css_class("bar-island-surface");
                 ui.bar.remove_css_class("bar-island-surface-v");
                 ui.bar.set_halign(gtk4::Align::Fill);
@@ -602,6 +614,7 @@ fn drop_files(value: &glib::Value) -> bool {
 pub(crate) fn build_bar(app: &Application) {
     crate::media::start();
     crate::greeting::maybe_show(app);
+    crate::theme::apply_surface_mode(crate::theme::surface_mode());
     let provider = CssProvider::new();
     provider.load_from_data(&format!(
         "{}\n{}",

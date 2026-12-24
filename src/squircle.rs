@@ -230,7 +230,7 @@ mod backdrop_inner {
                     // the panel colour the centre paints
                     // in. The two meet exactly at the
                     // rail's own layout width.
-                    set_rgb(&cr, bg, 1.0);
+                    set_rgb(&cr, bg, crate::theme::surface_mode().panel_alpha());
                     cr.rectangle(0.0, 0.0, w, h);
                     let _ = cr.fill();
                     set_rgb(&cr, rail, crate::theme::zone_alpha());
@@ -379,7 +379,7 @@ mod card_inner {
                     // zone alpha, and glass needs the
                     // window itself transparent underneath,
                     // not the card's opaque background.
-                    set_rgb(&cr, bg, 1.0);
+                    set_rgb(&cr, bg, crate::theme::surface_mode().panel_alpha());
                     cr.rectangle(0.0, 0.0, w, h);
                     let _ = cr.fill();
                 }

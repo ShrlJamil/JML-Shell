@@ -1571,7 +1571,7 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
                             spawn_detached("bluetoothctl", &["connect", &dev3.addr]);
                         } else {
                             let script = format!(
-                                "(echo agent on; echo default-agent; echo pair {0}; sleep 2; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
+                                "(echo agent KeyboardDisplay; echo default-agent; echo pairable on; echo pair {0}; sleep 8; echo yes; sleep 4; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
                                 dev3.addr
                             );
                             spawn_detached("bash", &["-c", &script]);
@@ -1607,7 +1607,7 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
                 // then trust so the device reconnects on its
                 // own, then connect.
                 let script = format!(
-                    "(echo agent on; echo default-agent; echo pair {0}; sleep 2; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
+                    "(echo agent KeyboardDisplay; echo default-agent; echo pairable on; echo pair {0}; sleep 8; echo yes; sleep 4; echo trust {0}; echo connect {0}; sleep 3) | bluetoothctl",
                     dev2.addr
                 );
                 spawn_detached("bash", &["-c", &script]);
@@ -2909,9 +2909,13 @@ impl Banners {
             middle.append(&row);
             let row_c = row.clone();
             let entry_c = entry.clone();
+            let win_c = self.window.clone();
             reply_btn.connect_clicked(move |btn| {
                 btn.set_visible(false);
                 row_c.set_visible(true);
+                win_c.set_keyboard_mode(
+                    gtk4_layer_shell::KeyboardMode::OnDemand,
+                );
                 entry_c.grab_focus();
             });
         }
@@ -2965,10 +2969,11 @@ fn build_banners(
     window.set_anchor(Edge::Left, false);
     window.set_margin(Edge::Right, 12);
     window.set_margin(Edge::Bottom, 10);
-    // On demand, so the inline-reply entry can take the
-    // keyboard when clicked; the focus guard keeps the
-    // Control Center open while a reply is being typed.
-    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::OnDemand);
+    // No keyboard by default: a toast must never steal
+    // focus when it appears. The inline-reply button
+    // switches the window to on-demand so its entry can
+    // take the keyboard only after a deliberate click.
+    window.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
     crate::panels::register_focus_guard(&window);
     // Presses on a toast are presses on the Control
     // Center's own surface for the outside-press watcher:

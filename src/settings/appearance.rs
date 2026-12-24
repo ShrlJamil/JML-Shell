@@ -901,7 +901,7 @@ pub fn build() -> GtkBox {
     tr_in.set_margin_top(12);
     tr_in.set_margin_bottom(12);
     let tr_row = GtkBox::new(Orientation::Horizontal, 10);
-    let tr_label = Label::new(Some("Transparency"));
+    let tr_label = Label::new(Some("Surface"));
     tr_label.add_css_class("set-section");
     tr_label.set_halign(gtk4::Align::Start);
     tr_label.set_valign(gtk4::Align::Center);
@@ -909,14 +909,24 @@ pub fn build() -> GtkBox {
     let tr_spacer = GtkBox::new(Orientation::Horizontal, 0);
     tr_spacer.set_hexpand(true);
     tr_row.append(&tr_spacer);
-    let tr_switch = Switch::new();
-    tr_switch.set_valign(gtk4::Align::Center);
-    tr_switch.set_active(crate::theme::transparency_enabled());
-    tr_switch.connect_active_notify(|sw| {
-        crate::theme::set_transparency_enabled(sw.is_active());
+    let available_modes = crate::theme::available_surface_modes();
+    let mode_labels: Vec<&str> = available_modes.iter().map(|m| m.label()).collect();
+    let mode_model = StringList::new(&mode_labels);
+    let mode_dropdown = DropDown::new(Some(mode_model), None::<gtk4::Expression>);
+    mode_dropdown.add_css_class("set-dropdown");
+    mode_dropdown.set_valign(gtk4::Align::Center);
+    mode_dropdown.set_selected(
+        available_modes
+            .iter()
+            .position(|m| *m == crate::theme::surface_mode())
+            .unwrap_or(0) as u32,
+    );
+    mode_dropdown.connect_selected_notify(move |dd| {
+        let mode = available_modes[dd.selected() as usize];
+        crate::theme::set_surface_mode(mode);
         crate::palette::notify_theme_changed();
     });
-    tr_row.append(&tr_switch);
+    tr_row.append(&mode_dropdown);
     tr_in.append(&tr_row);
     tr_card.append(&tr_in);
     left.append(&tr_card);

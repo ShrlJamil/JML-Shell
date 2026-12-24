@@ -131,6 +131,142 @@ pub(crate) fn zone_alpha() -> f64 {
     }
 }
 
+/// The surface material: how panel backgrounds meet
+/// what sits behind them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SurfaceMode {
+    Opaque,
+    Transparent,
+    Frosted,
+    Blur,
+    Haze,
+}
+
+impl SurfaceMode {
+    pub(crate) const ALL: [SurfaceMode; 5] = [
+        SurfaceMode::Opaque,
+        SurfaceMode::Transparent,
+        SurfaceMode::Frosted,
+        SurfaceMode::Blur,
+        SurfaceMode::Haze,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SurfaceMode::Opaque => "Opaque",
+            SurfaceMode::Transparent => "Transparent",
+            SurfaceMode::Frosted => "Frosted",
+            SurfaceMode::Blur => "Blur",
+            SurfaceMode::Haze => "Haze",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            SurfaceMode::Opaque => "opaque",
+            SurfaceMode::Transparent => "transparent",
+            SurfaceMode::Frosted => "frosted",
+            SurfaceMode::Blur => "blur",
+            SurfaceMode::Haze => "haze",
+        }
+    }
+    /// Panel background alpha for this material.
+    pub(crate) fn panel_alpha(self) -> f64 {
+        match self {
+            SurfaceMode::Opaque => 1.0,
+            SurfaceMode::Transparent => 0.62,
+            SurfaceMode::Frosted => 0.30,
+            SurfaceMode::Blur => 0.30,
+            SurfaceMode::Haze => 0.30,
+        }
+    }
+    /// Hyprland blur variant for this material, when
+    /// the compositor blurs behind the panels.
+    fn blur_variant(self) -> Option<i32> {
+        match self {
+            SurfaceMode::Frosted => Some(1),
+            SurfaceMode::Blur => Some(0),
+            SurfaceMode::Haze => Some(10),
+            _ => None,
+        }
+    }
+}
+
+/// Whether this Hyprland has blur variants at all.
+/// They landed in 0.57; below that only the plain
+/// kawase blur exists, so Frosted and Haze hide.
+pub(crate) fn blur_variants_available() -> bool {
+    let Some(line) = crate::hypr::version_string() else {
+        return false;
+    };
+    let mut parts = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .split('.')
+        .filter_map(|p| p.parse::<u32>().ok());
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    major > 0 || minor >= 57
+}
+
+/// The surface modes this Hyprland can actually do.
+pub(crate) fn available_surface_modes() -> Vec<SurfaceMode> {
+    if blur_variants_available() {
+        SurfaceMode::ALL.to_vec()
+    } else {
+        vec![
+            SurfaceMode::Opaque,
+            SurfaceMode::Transparent,
+            SurfaceMode::Blur,
+        ]
+    }
+}
+
+pub(crate) fn surface_mode() -> SurfaceMode {
+    let key = read_json(&crate::state_json_path())
+        .and_then(|root| root["surface_mode"].as_str().map(str::to_string));
+    match key.as_deref() {
+        Some("transparent") => SurfaceMode::Transparent,
+        Some("frosted") => SurfaceMode::Frosted,
+        Some("blur") => SurfaceMode::Blur,
+        Some("haze") => SurfaceMode::Haze,
+        Some("opaque") => SurfaceMode::Opaque,
+        _ if transparency_enabled() => SurfaceMode::Transparent,
+        _ => SurfaceMode::Opaque,
+    }
+}
+
+pub(crate) fn set_surface_mode(mode: SurfaceMode) {
+    let path = crate::state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut root = read_json(&path).unwrap_or_else(|| serde_json::json!({}));
+    root["surface_mode"] = serde_json::json!(mode.key());
+    if let Ok(text) = serde_json::to_string(&root) {
+        let _ = std::fs::write(&path, text);
+    }
+    apply_surface_mode(mode);
+}
+
+/// Ask Hyprland to blur behind the shell surfaces
+/// for the frosted materials, with the variant that
+/// gives each its character. Runtime rules only:
+/// the user's own config is never touched.
+pub(crate) fn apply_surface_mode(mode: SurfaceMode) {
+    let lua = match mode.blur_variant() {
+        Some(variant) => format!(
+            "hl.config({{decoration={{blur={{enabled=true, variant={variant}}}}}}});              hl.layer_rule({{name='jml-shell-blur', match={{namespace='^jml-.*$'}}, blur=true, ignore_alpha=0.05}})"
+        ),
+        None => "hl.layer_rule({name='jml-shell-blur', match={namespace='^jml-.*$'}, blur=false})"
+            .to_string(),
+    };
+    let _ = std::process::Command::new("hyprctl")
+        .args(["eval", &lua])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 pub(crate) fn theme_css(t: &Theme) -> String {
     format!(
         "
