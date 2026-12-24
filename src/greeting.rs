@@ -10,6 +10,9 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 /// entry for the running version.
 fn changelog(tag: &str) -> Option<&'static [&'static str]> {
     match tag {
+        "v0.1.4" => Some(&[
+            "Windows keep the same gap from the bar in Attached, Float and Island modes.",
+        ]),
         "v0.1.3" => Some(&[
             "New Surface modes in Appearance: Opaque, Transparent, Frosted and Blur, with a Transparency slider.",
             "Frosted and Blur stay on the shell only, app windows keep their own look, and your Hyprland config is untouched.",

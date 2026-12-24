@@ -324,7 +324,7 @@ button.media-chip-btn {{ background-color: {sunken}; }}
 button.media-chip-btn:hover {{ background-color: {surface}; }}
 button.media-chip-btn:active {{ background-color: {surface}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
-.qs-notif {{ background-color: {sunken}; border-radius: 18px; border-top: 1px solid rgba(255,255,255,0.20); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
+.qs-notif {{ background-color: {sunken}; border-radius: 18px; border-top: 1px solid rgba(255,255,255,0.20); }}
 .qs-banner {{ max-width: 368px; }}
 .batt-window {{ background: transparent; }}
 .batt-card {{ background-color: {surface}; border-radius: 28px; padding: 28px 28px 24px; }}
@@ -349,7 +349,7 @@ button.media-chip-btn:active {{ background-color: {surface}; }}
 .qs-menubtn {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-menubtn:hover {{ background-color: {hover}; }}
 .qs-pop {{ background: transparent; box-shadow: none; }}
-.qs-pop > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
+.qs-pop > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; }}
 .qs-pop > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
 .qs-popbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; color: {text}; }}
 .qs-popbtn:hover {{ background-color: {hover}; }}
@@ -453,7 +453,7 @@ button.media-chip-btn:active {{ background-color: {surface}; }}
 .cap-btn-label {{ font-size: 11px; font-weight: 600; }}
 .cap-badge {{ background-color: {panel_bg}; color: {text}; border: 1px solid {active}; border-radius: 8px; padding: 4px 8px; font-size: 12px; font-weight: 600; }}
 popover.menu {{ background-color: transparent; }}
-popover.menu > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
+popover.menu > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; }}
 popover.menu > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
 popover.menu modelbutton {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 7px 12px; color: {text}; font-size: 13px; }}
 popover.menu modelbutton:hover {{ background-color: {hover}; }}
@@ -542,7 +542,7 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-pill-active, .set-pill-active:hover {{ background-color: {active}; color: {on_active}; font-weight: 600; }}
 .set-dropdown > button {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 7px 10px; font-size: 13px; }}
 .set-dropdown popover {{ background-color: transparent; }}
-.set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
+.set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; }}
 .set-dropdown popover > arrow {{ background-color: {raised}; border: none; }}
 .set-dropdown popover scrolledwindow {{ background-color: transparent; }}
 .set-dropdown popover listview {{ background-color: transparent; color: {text}; }}

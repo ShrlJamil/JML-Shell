@@ -97,11 +97,11 @@ fn bar_css(t: &crate::theme::Theme) -> String {
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 window.bar-window.bar-island {{ background-color: transparent; }}
-window.bar-window.bar-attached {{ {backdrop} border-top: 1px solid rgba(255,255,255,0.22); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,0.10); }}
+window.bar-window.bar-attached {{ {backdrop} border-top: 1px solid rgba(255,255,255,0.22); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }}
 .bar-upload-field {{ background-color: {panel_solid}; border-radius: 18px; padding: 10px 22px; }}
 .bar-upload-label {{ color: {text}; font-size: 14px; font-weight: 700; }}
 .bar-upload-label-v {{ transform: rotate(-90deg); }}
-.bar-island-surface {{ background-color: {bar_bg}; {backdrop} border-radius: 18px; padding: 4px 12px; margin: 18px 24px 4px 24px; border-top: 1px solid rgba(255,255,255,0.22); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,0.10); }}
+.bar-island-surface {{ background-color: {bar_bg}; {backdrop} border-radius: 18px; padding: 4px 12px; border-top: 1px solid rgba(255,255,255,0.22); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
@@ -356,6 +356,23 @@ pub(crate) fn apply_bar_settings() {
         } else {
             gtk4::SizeGroupMode::Horizontal
         });
+        // The shadow room above the island is not
+        // bar height: reserve only the bar itself
+        // plus its edge margin, or windows keep a
+        // wider gap than before.
+        {
+            use crate::barcfg::BarMode as M;
+            let edge_m = if cfg.mode == M::Attached { 0 } else { 10 };
+            // Reserve the bar's own thickness plus its
+            // edge margin. Hyprland's gaps_out stays
+            // on top of that, the same breathing room
+            // windows get from every screen edge.
+            // Every mode reserves the bar height plus
+            // its edge margin. The island's shadow
+            // room above it is not bar height.
+            let reserve = cfg.height + edge_m + 10;
+            ui.window.set_exclusive_zone(reserve);
+        }
         ui.zone_push.set_hexpand(!vertical);
         ui.zone_push.set_vexpand(vertical);
         ui.menu_button.set_hexpand(vertical);
