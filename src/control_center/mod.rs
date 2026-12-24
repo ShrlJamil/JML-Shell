@@ -4350,11 +4350,17 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
             );
         }
     });
-    device_shot.connect_clicked(|_| {
+    let shot_ui = ui.clone();
+    device_shot.connect_clicked(move |_| {
         let Some(device) = crate::hyprconnect::connected_device() else {
             return;
         };
+        // Close the panel first so it does not cover
+        // part of the screenshot, then wait for the
+        // close animation before capturing.
+        shot_ui.anim.hide();
         std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
             let path = std::env::temp_dir().join("jml-screenshot.png");
             // Active monitor only, not the whole desktop.
             let active = std::process::Command::new("hyprctl")

@@ -75,14 +75,19 @@ fn bar_css(t: &crate::theme::Theme) -> String {
     // is on, and rounded corners in float / island mode.
     let cfg = crate::barcfg::get();
     let mode = crate::theme::surface_mode();
-    let bar_bg_css = if mode != crate::theme::SurfaceMode::Opaque {
-        // The Bar page opacity slider drives the alpha
-        // in every see-through material.
-        rgba(t.panel_bg, cfg.opacity as f32 / 100.0)
-    } else if cfg.transparency {
-        rgba(t.panel_bg, cfg.opacity as f32 / 100.0)
-    } else {
+    let bar_bg_css = if mode == crate::theme::SurfaceMode::Opaque {
         t.panel_bg.css()
+    } else {
+        // The Appearance Transparency slider drives
+        // the alpha in every see-through material.
+        rgba(t.panel_bg, mode.panel_alpha() as f32)
+    };
+    // Backdrop blur only for the blur materials.
+    // Opaque and Transparent must not blur at all.
+    let backdrop = if mode.blur_variant().is_some() {
+        "backdrop-filter: blur(12px);"
+    } else {
+        ""
     };
     let bar_radius = match cfg.mode {
         crate::barcfg::BarMode::Attached => 0,
@@ -92,11 +97,11 @@ fn bar_css(t: &crate::theme::Theme) -> String {
         "
 window.bar-window {{ background-color: {bar_bg}; border-radius: {bar_radius}px; color: {text}; }}
 window.bar-window.bar-island {{ background-color: transparent; }}
-window.bar-window.bar-attached {{ backdrop-filter: blur(12px); }}
-.bar-upload-field {{ background-color: {bar_bg}; border-radius: 18px; padding: 10px 22px; }}
+window.bar-window.bar-attached {{ {backdrop} border-top: 1px solid rgba(255,255,255,0.22); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,0.10); }}
+.bar-upload-field {{ background-color: {panel_solid}; border-radius: 18px; padding: 10px 22px; }}
 .bar-upload-label {{ color: {text}; font-size: 14px; font-weight: 700; }}
 .bar-upload-label-v {{ transform: rotate(-90deg); }}
-.bar-island-surface {{ background-color: {bar_bg}; backdrop-filter: blur(12px); border-radius: 18px; padding: 4px 12px; }}
+.bar-island-surface {{ background-color: {bar_bg}; {backdrop} border-radius: 18px; padding: 4px 12px; margin: 18px 24px 4px 24px; border-top: 1px solid rgba(255,255,255,0.22); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05), inset 0 1px 0 rgba(255,255,255,0.10); }}
 .bar-island-surface-v {{ padding: 12px 4px; }}
 popover.task-menu > contents {{ background-color: {bar_surface}; }}
 .osd-card {{ background-color: {bar_bg}; }}
@@ -127,6 +132,7 @@ levelbar.osd-level block.filled {{ background-color: {text}; }}
 levelbar.osd-level block.empty {{ background-color: {empty}; }}
 ",
         bar_bg = bar_bg_css,
+        panel_solid = t.panel_bg.css(),
         bar_radius = bar_radius,
         bar_surface = t.panel_surface.css(),
         sunken = t.sunken.css(),
@@ -530,6 +536,11 @@ pub(crate) fn apply_bar_settings() {
                 .unwrap_or(0);
             ui.cap.set_cap(cap_len.max(0), cfg.vertical());
         } else {
+            // The island pin must not leak into float
+            // or attached: a window pinned to the full
+            // monitor width plus float side margins
+            // runs past the right edge.
+            ui.window.set_size_request(-1, -1);
             ui.cap.set_cap(0, cfg.vertical());
         }
         ui.left.set_visible(cfg.show_workspace);

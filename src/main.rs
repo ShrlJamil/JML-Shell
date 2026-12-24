@@ -74,7 +74,7 @@ const APP_ID: &str = "dev.sahruljamil.JMLShell";
 
 pub(crate) const SHELL_CSS: &str = "
 popover.task-menu { background: transparent; box-shadow: none; }
-popover.task-menu > contents { border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
+popover.task-menu > contents { border: 1px solid rgba(255,255,255,0.09); border-top: 1px solid rgba(255,255,255,0.20); border-radius: 10px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
 
 window.sm-window { background: transparent; }
 window.greeting-window { background: rgba(0,0,0,0.45); }

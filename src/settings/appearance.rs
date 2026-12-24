@@ -466,6 +466,30 @@ fn load_wallpapers(ui: &Rc<Ui>) {
     });
 }
 
+/// Copy a browsed image into ~/Pictures/Wallpapers,
+/// keeping its name and numbering collisions, and
+/// return where it landed. Already inside the folder
+/// means nothing to copy.
+fn copy_into_wallpapers(src: &std::path::Path) -> Option<PathBuf> {
+    let dir = gtk4::glib::home_dir()
+        .join("Pictures")
+        .join("Wallpapers");
+    if src.parent() == Some(dir.as_path()) {
+        return Some(src.to_path_buf());
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let stem = src.file_stem()?.to_string_lossy().to_string();
+    let ext = src.extension()?.to_string_lossy().to_string();
+    let mut dest = dir.join(format!("{stem}.{ext}"));
+    let mut n = 2;
+    while dest.exists() {
+        dest = dir.join(format!("{stem}-{n}.{ext}"));
+        n += 1;
+    }
+    std::fs::copy(src, &dest).ok()?;
+    Some(dest)
+}
+
 /// Browse for an image outside the wallpaper folder and
 /// make it the wallpaper: it joins the strip at the front
 /// so the pick stays visible and selectable.
@@ -495,6 +519,10 @@ fn browse_wallpaper(ui: &Rc<Ui>, btn: &Button) {
             let Some(path) = file.path() else {
                 return;
             };
+            // A browsed image joins the wallpaper folder
+            // for good, so it stays in the strip after a
+            // restart instead of living only in memory.
+            let path = copy_into_wallpapers(&path).unwrap_or(path);
             if ui.state.borrow().items.iter().any(|(_, p, _)| *p == path) {
                 let idx = ui
                     .state
@@ -926,8 +954,49 @@ pub fn build() -> GtkBox {
         crate::theme::set_surface_mode(mode);
         crate::palette::notify_theme_changed();
     });
+    let mode_dropdown_c = mode_dropdown.clone();
     tr_row.append(&mode_dropdown);
     tr_in.append(&tr_row);
+    // Transparency slider under the material picker:
+    // one slider, plain name, the material follows it.
+    let tr_slider_row = GtkBox::new(Orientation::Horizontal, 10);
+    let tr_slider_label = Label::new(Some("Transparency"));
+    tr_slider_label.add_css_class("set-row-value");
+    tr_slider_label.set_valign(gtk4::Align::Center);
+    tr_slider_row.append(&tr_slider_label);
+    let tr_scale = crate::control_center::qs_scale::QsScale::new();
+    tr_scale.set_scroll_enabled(false);
+    let tr_theme = crate::theme::load_theme();
+    tr_scale.set_colors(tr_theme.panel_surface, tr_theme.active);
+    tr_scale.set_hexpand(true);
+    tr_scale.set_valign(gtk4::Align::Center);
+    tr_scale.set_value(crate::theme::surface_transparency());
+    tr_slider_row.append(&tr_scale);
+    let tr_value = Label::new(Some(&format!(
+        "{}%",
+        crate::theme::surface_transparency() as i32
+    )));
+    tr_value.add_css_class("set-row-value");
+    tr_value.set_size_request(52, -1);
+    tr_value.set_xalign(1.0);
+    tr_slider_row.append(&tr_value);
+    tr_scale.connect_value_changed(move |s| {
+        let v = s.value();
+        tr_value.set_text(&format!("{}%", v as i32));
+        crate::theme::set_surface_transparency(v);
+        crate::palette::notify_theme_changed();
+    });
+    tr_slider_row.set_visible(
+        crate::theme::surface_mode() != crate::theme::SurfaceMode::Opaque,
+    );
+    let tr_slider_row_c = tr_slider_row.clone();
+    mode_dropdown_c.connect_selected_notify(move |dd| {
+        let modes = crate::theme::available_surface_modes();
+        let mode = modes[dd.selected() as usize];
+        tr_slider_row_c
+            .set_visible(mode != crate::theme::SurfaceMode::Opaque);
+    });
+    tr_in.append(&tr_slider_row);
     tr_card.append(&tr_in);
     left.append(&tr_card);
 

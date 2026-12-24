@@ -124,11 +124,9 @@ pub(crate) fn set_transparency_enabled(on: bool) {
 /// panel) while the transparency switch is on,
 /// fully opaque while it is off.
 pub(crate) fn zone_alpha() -> f64 {
-    if transparency_enabled() {
-        0.90
-    } else {
-        1.0
-    }
+    // The left rail carries the surface material;
+    // panel bodies stay solid.
+    surface_mode().panel_alpha()
 }
 
 /// The surface material: how panel backgrounds meet
@@ -139,16 +137,14 @@ pub(crate) enum SurfaceMode {
     Transparent,
     Frosted,
     Blur,
-    Haze,
 }
 
 impl SurfaceMode {
-    pub(crate) const ALL: [SurfaceMode; 5] = [
+    pub(crate) const ALL: [SurfaceMode; 4] = [
         SurfaceMode::Opaque,
         SurfaceMode::Transparent,
         SurfaceMode::Frosted,
         SurfaceMode::Blur,
-        SurfaceMode::Haze,
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -156,7 +152,6 @@ impl SurfaceMode {
             SurfaceMode::Transparent => "Transparent",
             SurfaceMode::Frosted => "Frosted",
             SurfaceMode::Blur => "Blur",
-            SurfaceMode::Haze => "Haze",
         }
     }
     fn key(self) -> &'static str {
@@ -165,26 +160,23 @@ impl SurfaceMode {
             SurfaceMode::Transparent => "transparent",
             SurfaceMode::Frosted => "frosted",
             SurfaceMode::Blur => "blur",
-            SurfaceMode::Haze => "haze",
         }
     }
     /// Panel background alpha for this material.
+    /// The Transparency slider drives it: 0 is solid,
+    /// 100 is fully see-through. Opaque ignores it.
     pub(crate) fn panel_alpha(self) -> f64 {
         match self {
             SurfaceMode::Opaque => 1.0,
-            SurfaceMode::Transparent => 0.62,
-            SurfaceMode::Frosted => 0.30,
-            SurfaceMode::Blur => 0.30,
-            SurfaceMode::Haze => 0.30,
+            _ => 1.0 - surface_transparency() / 100.0,
         }
     }
     /// Hyprland blur variant for this material, when
     /// the compositor blurs behind the panels.
-    fn blur_variant(self) -> Option<i32> {
+    pub(crate) fn blur_variant(self) -> Option<i32> {
         match self {
             SurfaceMode::Frosted => Some(1),
             SurfaceMode::Blur => Some(0),
-            SurfaceMode::Haze => Some(10),
             _ => None,
         }
     }
@@ -192,7 +184,7 @@ impl SurfaceMode {
 
 /// Whether this Hyprland has blur variants at all.
 /// They landed in 0.57; below that only the plain
-/// kawase blur exists, so Frosted and Haze hide.
+/// kawase blur exists, so Frosted hides.
 pub(crate) fn blur_variants_available() -> bool {
     let Some(line) = crate::hypr::version_string() else {
         return false;
@@ -228,10 +220,29 @@ pub(crate) fn surface_mode() -> SurfaceMode {
         Some("transparent") => SurfaceMode::Transparent,
         Some("frosted") => SurfaceMode::Frosted,
         Some("blur") => SurfaceMode::Blur,
-        Some("haze") => SurfaceMode::Haze,
         Some("opaque") => SurfaceMode::Opaque,
         _ if transparency_enabled() => SurfaceMode::Transparent,
         _ => SurfaceMode::Opaque,
+    }
+}
+
+/// The Transparency slider value, 0..=100.
+pub(crate) fn surface_transparency() -> f64 {
+    read_json(&crate::state_json_path())
+        .and_then(|v| v.get("surface_transparency").and_then(|t| t.as_f64()))
+        .unwrap_or(70.0)
+        .clamp(0.0, 100.0)
+}
+
+pub(crate) fn set_surface_transparency(value: f64) {
+    let path = crate::state_json_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut root = read_json(&path).unwrap_or_else(|| serde_json::json!({}));
+    root["surface_transparency"] = serde_json::json!(value.clamp(0.0, 100.0));
+    if let Ok(text) = serde_json::to_string(&root) {
+        let _ = std::fs::write(&path, text);
     }
 }
 
@@ -255,9 +266,9 @@ pub(crate) fn set_surface_mode(mode: SurfaceMode) {
 pub(crate) fn apply_surface_mode(mode: SurfaceMode) {
     let lua = match mode.blur_variant() {
         Some(variant) => format!(
-            "hl.config({{decoration={{blur={{enabled=true, variant={variant}}}}}}});              hl.layer_rule({{name='jml-shell-blur', match={{namespace='^jml-.*$'}}, blur=true, ignore_alpha=0.05}})"
+            "hl.config({{decoration={{blur={{enabled=true, variant={variant}}}}}}});              hl.layer_rule({{name='jml-shell-blur', match={{namespace='^jml-.*$'}}, blur=true, ignore_alpha=0.05}});              hl.window_rule({{name='jml-shell-no-window-blur', match={{class='.*'}}, no_blur=true}})"
         ),
-        None => "hl.layer_rule({name='jml-shell-blur', match={namespace='^jml-.*$'}, blur=false})"
+        None => "hl.layer_rule({name='jml-shell-blur', match={namespace='^jml-.*$'}, blur=false}); hl.window_rule({name='jml-shell-no-window-blur', match={class='.*'}, no_blur=false})"
             .to_string(),
     };
     let _ = std::process::Command::new("hyprctl")
@@ -313,7 +324,7 @@ button.media-chip-btn {{ background-color: {sunken}; }}
 button.media-chip-btn:hover {{ background-color: {surface}; }}
 button.media-chip-btn:active {{ background-color: {surface}; }}
 .qs-hint {{ font-size: 11px; color: {muted}; }}
-.qs-notif {{ background-color: {sunken}; border-radius: 18px; }}
+.qs-notif {{ background-color: {sunken}; border-radius: 18px; border-top: 1px solid rgba(255,255,255,0.20); box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
 .qs-banner {{ max-width: 368px; }}
 .batt-window {{ background: transparent; }}
 .batt-card {{ background-color: {surface}; border-radius: 28px; padding: 28px 28px 24px; }}
@@ -338,7 +349,7 @@ button.media-chip-btn:active {{ background-color: {surface}; }}
 .qs-menubtn {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; padding: 0; }}
 .qs-menubtn:hover {{ background-color: {hover}; }}
 .qs-pop {{ background: transparent; box-shadow: none; }}
-.qs-pop > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
+.qs-pop > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
 .qs-pop > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
 .qs-popbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; color: {text}; }}
 .qs-popbtn:hover {{ background-color: {hover}; }}
@@ -442,7 +453,7 @@ button.media-chip-btn:active {{ background-color: {surface}; }}
 .cap-btn-label {{ font-size: 11px; font-weight: 600; }}
 .cap-badge {{ background-color: {panel_bg}; color: {text}; border: 1px solid {active}; border-radius: 8px; padding: 4px 8px; font-size: 12px; font-weight: 600; }}
 popover.menu {{ background-color: transparent; }}
-popover.menu > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
+popover.menu > contents {{ background-color: {raised}; color: {text}; border-radius: 12px; border: 1px solid {sep}; padding: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
 popover.menu > arrow {{ background-color: {raised}; border: 1px solid {sep}; }}
 popover.menu modelbutton {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 7px 12px; color: {text}; font-size: 13px; }}
 popover.menu modelbutton:hover {{ background-color: {hover}; }}
@@ -454,7 +465,9 @@ popover.menu modelbutton label {{ color: {text}; }}
 .sm-username {{ font-size: 13.5px; font-weight: 700; color: {text}; }}
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
 .set-window {{ background-color: transparent; color: {text}; font-family: '{font}'; }}
-.set-rail {{ background-color: {surface_zone}; }}
+.set-rail {{ background-color: {surface_zone}; {rail_backdrop} }}
+window.cc-window {{ {rail_backdrop} }}
+window.sm-window {{ {rail_backdrop} }}
 .set-body {{ background-color: {panel_bg}; }}
 .set-title {{ font-size: 16px; font-weight: 700; color: {text}; }}
 .set-closebtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; color: {icon}; }}
@@ -511,9 +524,10 @@ progressbar progress {{ min-height: 6px; border-radius: 3px; background-color: {
 .set-seg-btn:hover {{ background-color: {hover}; }}
 .set-seg-active, .set-seg-active:hover {{ background-color: {active}; color: {on_active}; }}
 .set-chip {{ background-color: {sunken}; border-radius: 10px; }}
-switch.set-chip-switch {{ min-width: 32px; min-height: 19px; }}
-switch.set-chip-switch slider {{ min-width: 13px; min-height: 13px; }}
-switch {{ background-color: {sunken}; border: none; box-shadow: none; }}
+switch.set-chip-switch {{ min-width: 40px; min-height: 22px; }}
+switch.set-chip-switch slider {{ min-width: 16px; min-height: 16px; margin: 1px; }}
+switch {{ background-color: {sunken}; border: 1px solid {hover}; box-shadow: inset 0 1px 3px rgba(0,0,0,0.35); min-width: 46px; min-height: 24px; border-radius: 999px; padding: 2px; }}
+switch slider {{ min-width: 18px; min-height: 18px; border-radius: 999px; margin: 1px; box-shadow: 0 2px 6px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.35); }}
 switch:checked {{ background-color: {active}; }}
 switch slider {{ background-color: {muted}; border: none; box-shadow: none; }}
 switch:checked slider {{ background-color: {on_active}; }}
@@ -528,7 +542,7 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-pill-active, .set-pill-active:hover {{ background-color: {active}; color: {on_active}; font-weight: 600; }}
 .set-dropdown > button {{ background-image: none; background-color: {sunken}; color: {text}; border: none; box-shadow: none; border-radius: 10px; padding: 7px 10px; font-size: 13px; }}
 .set-dropdown popover {{ background-color: transparent; }}
-.set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }}
+.set-dropdown popover > contents {{ background-color: {raised}; color: {text}; border: none; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 4px 12px rgba(0,0,0,0.06), 0 10px 28px rgba(0,0,0,0.05); }}
 .set-dropdown popover > arrow {{ background-color: {raised}; border: none; }}
 .set-dropdown popover scrolledwindow {{ background-color: transparent; }}
 .set-dropdown popover listview {{ background-color: transparent; color: {text}; }}
@@ -542,13 +556,17 @@ switch:checked slider {{ background-color: {on_active}; }}
 .set-empty-icon {{ color: {muted}; }}
 ",
         panel_bg = t.panel_bg.css(),
-        surface_zone = if transparency_enabled() {
-            format!(
-                "rgba({},{},{},0.90)",
-                t.panel_surface.0, t.panel_surface.1, t.panel_surface.2
-            )
+        surface_zone = format!(
+            "rgba({},{},{},{})",
+            t.panel_surface.0,
+            t.panel_surface.1,
+            t.panel_surface.2,
+            zone_alpha()
+        ),
+        rail_backdrop = if surface_mode().blur_variant().is_some() {
+            "backdrop-filter: blur(12px);"
         } else {
-            t.panel_surface.css()
+            ""
         },
         surface = t.panel_surface.css(),
         raised = t.panel_raised.css(),

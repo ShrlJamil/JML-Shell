@@ -298,10 +298,6 @@ struct Ui {
     guard: Rc<Cell<bool>>,
     pos_dropdown: DropDown,
     mode_cards: Vec<(BarMode, Button)>,
-    transparency_switch: Switch,
-    opacity_scale: QsScale,
-    opacity_value: Label,
-    opacity_readout: Rc<dyn Fn(f64) -> String>,
     height_scale: QsScale,
     height_value: Label,
     height_readout: Rc<dyn Fn(f64) -> String>,
@@ -330,10 +326,6 @@ fn refresh(ui: &Ui, cfg: &BarCfg) {
             btn.remove_css_class("set-mode-card-on");
         }
     }
-    ui.transparency_switch.set_active(cfg.transparency);
-    ui.opacity_scale.set_value(cfg.opacity as f64);
-    ui.opacity_value
-        .set_text(&(ui.opacity_readout)(cfg.opacity as f64));
     let height_pct = (cfg.height - 40) as f64 / 16.0 * 100.0;
     ui.height_scale.set_value(height_pct);
     ui.height_value
@@ -420,47 +412,6 @@ pub fn build() -> GtkBox {
     }
     page.append(&mode_row);
 
-    // ---------- Transparency ----------
-    let alpha_card = card();
-    let alpha_in = card_inner(&alpha_card);
-    alpha_in.append(&section_label("Transparency"));
-    let (alpha_row, transparency_switch) = switch_row(
-        "Enable transparency",
-        cfg.transparency,
-        Rc::new(|on| {
-            barcfg::update(|c| c.transparency = on);
-            crate::bar::apply_bar_settings();
-        }),
-    );
-    alpha_in.append(&alpha_row);
-    // The opacity slider is always draggable: it used
-    // to be greyed out while transparency was off,
-    // which read as a dead slider. The first drag now
-    // switches transparency on instead.
-    let guard = Rc::new(Cell::new(false));
-    let (opacity_row, opacity_scale, opacity_value, opacity_readout) = slider_row(
-        "Opacity",
-        cfg.opacity as f64,
-        Rc::new(|pct| format!("{}%", pct.round() as i32)),
-        {
-            let sw = transparency_switch.clone();
-            let guard = guard.clone();
-            Rc::new(move |pct| {
-                barcfg::preview(|c| c.opacity = pct.round() as u8);
-                crate::bar::refresh_bar_theme();
-                if !guard.get() && !sw.is_active() {
-                    sw.set_active(true);
-                }
-            })
-        },
-        Rc::new(|_pct| {
-            barcfg::commit();
-            crate::bar::apply_bar_settings();
-        }),
-    );
-    alpha_in.append(&opacity_row);
-    page.append(&alpha_card);
-
     // ---------- Size ----------
     let size_card = card();
     let size_in = card_inner(&size_card);
@@ -543,14 +494,11 @@ pub fn build() -> GtkBox {
     page.append(&behaviour_card);
 
     // ---------- Reset ----------
+    let guard = Rc::new(Cell::new(false));
     let ui = Rc::new(Ui {
         pos_dropdown,
         guard,
         mode_cards,
-        transparency_switch,
-        opacity_scale,
-        opacity_value,
-        opacity_readout,
         height_scale,
         height_value,
         height_readout,

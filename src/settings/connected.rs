@@ -326,8 +326,7 @@ impl Page {
         inner.append(&hero(
             "set-connected",
             "Pair your phone",
-            "HyprConnect is running on this desktop. Install the app \
-             on your phone, keep both on the same Wi-Fi, then pair below.",
+            "Keep both on the same Wi-Fi, then pair below.",
             false,
         ));
         let qr_row = GtkBox::new(Orientation::Horizontal, 16);
@@ -346,20 +345,13 @@ impl Page {
             frame.append(&img);
             qr_row.append(&frame);
         }
-        let qr_texts = GtkBox::new(Orientation::Vertical, 4);
-        qr_texts.set_valign(gtk4::Align::Center);
-        let scan = Label::new(Some("Scan to get the Android app"));
-        scan.add_css_class("set-row-value");
-        scan.set_halign(gtk4::Align::Start);
-        qr_texts.append(&scan);
-        let url = Label::new(Some(hyprconnect::APK_URL));
-        url.add_css_class("set-card-sub");
-        url.set_halign(gtk4::Align::Start);
-        url.set_wrap(true);
-        url.set_selectable(true);
-        qr_texts.append(&url);
-        qr_row.append(&qr_texts);
-        inner.append(&qr_row);
+        // The QR hides behind an expander: most visits
+        // here are for pairing, the app is already on
+        // the phone.
+        let qr_expander = gtk4::Expander::new(Some("Get the Android app"));
+        qr_expander.set_expanded(false);
+        qr_expander.set_child(Some(&qr_row));
+        inner.append(&qr_expander);
         self.content.append(&outer);
 
         self.content.append(&heading("Phones on this network"));

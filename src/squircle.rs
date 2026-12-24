@@ -230,12 +230,26 @@ mod backdrop_inner {
                     // the panel colour the centre paints
                     // in. The two meet exactly at the
                     // rail's own layout width.
-                    set_rgb(&cr, bg, crate::theme::surface_mode().panel_alpha());
-                    cr.rectangle(0.0, 0.0, w, h);
+                    // Body solid only right of the rail:
+                    // painting it under the rail would
+                    // kill the rail transparency and the
+                    // surface effect with it.
+                    set_rgb(&cr, bg, 1.0);
+                    cr.rectangle(rail_w, 0.0, w - rail_w, h);
                     let _ = cr.fill();
                     set_rgb(&cr, rail, crate::theme::zone_alpha());
                     cr.rectangle(0.0, 0.0, rail_w + 1.0, h);
                     let _ = cr.fill();
+                    // Top edge highlight: a hairline of
+                    // light along the upper rim so the
+                    // panel reads as a thick floating
+                    // surface, not a flat sticker.
+                    cr.reset_clip();
+                    path(&cr, 0.5, 0.5, w - 1.0, h - 1.0, self.radius.get() as f64);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+                    cr.set_line_width(1.0);
+                    let _ = cr.stroke();
+
                 }
             }
             let frozen = if posed {
@@ -379,8 +393,9 @@ mod card_inner {
                     // zone alpha, and glass needs the
                     // window itself transparent underneath,
                     // not the card's opaque background.
-                    set_rgb(&cr, bg, crate::theme::surface_mode().panel_alpha());
-                    cr.rectangle(0.0, 0.0, w, h);
+                    set_rgb(&cr, bg, 1.0);
+                    let rail_w = self.rail_w.get() as f64;
+                    cr.rectangle(rail_w, 0.0, w - rail_w, h);
                     let _ = cr.fill();
                 }
                 // Optional rail zone down the left edge (the
@@ -399,6 +414,11 @@ mod card_inner {
                         set_rgb(&cr, rc, crate::theme::zone_alpha());
                         cr.rectangle(0.0, 0.0, rw as f64 + 1.0, h);
                         let _ = cr.fill();
+                        cr.reset_clip();
+                        path(&cr, 0.5, 0.5, w - 1.0, h - 1.0, self.radius.get() as f64);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+                        cr.set_line_width(1.0);
+                        let _ = cr.stroke();
                     }
                 }
             }

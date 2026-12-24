@@ -10,6 +10,15 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 /// entry for the running version.
 fn changelog(tag: &str) -> Option<&'static [&'static str]> {
     match tag {
+        "v0.1.3" => Some(&[
+            "New Surface modes in Appearance: Opaque, Transparent, Frosted and Blur, with a Transparency slider.",
+            "Frosted and Blur stay on the shell only, app windows keep their own look, and your Hyprland config is untouched.",
+            "Bluetooth pairing with a phone works without typing a code.",
+            "Notification toasts no longer steal focus.",
+            "Quick Access opens the file manager, and Send screenshot closes the panel first.",
+            "Browsed wallpapers are saved into the Wallpapers folder.",
+            "Softer edges and shadows on the bar and panels, and redesigned toggles.",
+        ]),
         "v0.1.2" => Some(&[
             "Capture shortcuts work again, and the window selector fits the window.",
             "Control Center device card shows battery as an icon.",

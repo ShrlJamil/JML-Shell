@@ -505,6 +505,17 @@ fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
 }
 
 fn open_path(path: PathBuf) {
+    // Directories go to the file manager by name:
+    // xdg-open follows the inode/directory default,
+    // which kitty claims on some systems, and Quick
+    // Access places opened a terminal instead.
+    if path.is_dir() {
+        for fm in ["nautilus", "dolphin", "thunar", "nemo", "pcmanfm"] {
+            if Command::new(fm).arg(&path).spawn().is_ok() {
+                return;
+            }
+        }
+    }
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
