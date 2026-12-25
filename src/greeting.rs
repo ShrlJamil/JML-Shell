@@ -10,6 +10,15 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 /// entry for the running version.
 fn changelog(tag: &str) -> Option<&'static [&'static str]> {
     match tag {
+        "v0.1.5" => Some(&[
+            "Fix: Control Center and calendar sit above their buttons again after switching bar modes.",
+            "Fix: window gap in Island and Float modes is left to the compositor.",
+            "Fix: blur no longer leaks across the whole screen when opening panels.",
+            "Fix: Settings sidebar gets the surface effect, app tray does not.",
+            "Fix: newly installed and uninstalled apps show up without restarting the shell.",
+            "Fix: search highlight in the start menu is readable again.",
+            "Fix: arrow keys move through start menu search results.",
+        ]),
         "v0.1.4" => Some(&[
             "Windows keep the same gap from the bar in Attached, Float and Island modes.",
         ]),
