@@ -107,6 +107,7 @@ struct Ui {
     recent: GtkBox,
     results: GtkBox,
     results_now: RefCell<Vec<Rc<AppEntry>>>,
+    selected: std::cell::Cell<usize>,
     search: Entry,
     card_bg: crate::squircle::SquircleBackdrop,
     backdrop: GtkBox,
@@ -208,7 +209,7 @@ fn highlight_markup(name: &str, positions: &[usize]) -> String {
             _ => c.to_string(),
         };
         if pos.contains(&i) {
-            out.push_str(&format!("<span foreground=\"{accent}\">{esc}</span>"));
+            out.push_str(&format!("<span foreground=\"{accent}\" weight=\"bold\" background=\"{accent}33\">{esc}</span>"));
         } else {
             out.push_str(&esc);
         }
@@ -283,8 +284,13 @@ fn rebuild_results(ui: &Rc<Ui>, query: &str) {
         crate::unix_now(),
     );
     clear(&ui.results);
-    for hit in &hits {
-        ui.results.append(&app_row_marked(ui, &hit.entry, &hit.name_positions));
+    ui.selected.set(0);
+    for (i, hit) in hits.iter().enumerate() {
+        let row = app_row_marked(ui, &hit.entry, &hit.name_positions);
+        if i == 0 {
+            row.add_css_class("sm-row-selected");
+        }
+        ui.results.append(&row);
     }
     *ui.results_now.borrow_mut() = hits.iter().map(|h| h.entry.clone()).collect();
 }
@@ -989,6 +995,7 @@ pub fn build_start_menu(
         recent,
         results,
         results_now: RefCell::new(Vec::new()),
+        selected: std::cell::Cell::new(0),
         search: search.clone(),
         card_bg,
         backdrop,
@@ -1096,8 +1103,8 @@ pub fn build_start_menu(
                 ui2.files.open_first();
                 return;
             }
-            let first = ui2.results_now.borrow().first().cloned();
-            if let Some(entry) = first {
+            let picked = ui2.results_now.borrow().get(ui2.selected.get()).cloned();
+            if let Some(entry) = picked {
                 launch(&ui2, &entry);
             }
         });
@@ -1106,6 +1113,30 @@ pub fn build_start_menu(
         let ui2 = ui.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Down || key == gtk4::gdk::Key::Up {
+                let count = ui2.results_now.borrow().len();
+                if count > 0 {
+                    let cur = ui2.selected.get();
+                    let next = if key == gtk4::gdk::Key::Down {
+                        (cur + 1).min(count - 1)
+                    } else {
+                        cur.saturating_sub(1)
+                    };
+                    ui2.selected.set(next);
+                    let mut child = ui2.results.first_child();
+                    let mut i = 0usize;
+                    while let Some(row) = child {
+                        if i == next {
+                            row.add_css_class("sm-row-selected");
+                        } else {
+                            row.remove_css_class("sm-row-selected");
+                        }
+                        child = row.next_sibling();
+                        i += 1;
+                    }
+                }
+                return glib::Propagation::Stop;
+            }
             if key == gtk4::gdk::Key::Escape {
                 if !ui2.search.text().is_empty() {
                     ui2.search.set_text("");

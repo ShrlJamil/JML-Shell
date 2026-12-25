@@ -875,7 +875,7 @@ struct Ui {
     /// frozen per bar layout: the layout key and
     /// the (axis margin, pose anchor fraction) it
     /// earned. See seat_cc.
-    seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), (i32, f32))>>,
+    seat: Cell<Option<((u8, u8, (i32, i32, i32, i32), i32, i32), (i32, f32))>>,
     provider: gtk4::CssProvider,
     theme: RefCell<Theme>,
     sys: RefCell<Sys>,
@@ -3305,6 +3305,11 @@ fn seat_cc(ui: &Rc<Ui>, pill: Option<&Button>) {
             }
         };
         (
+            match crate::barcfg::get().mode {
+                crate::barcfg::BarMode::Attached => 0u8,
+                crate::barcfg::BarMode::Float => 1,
+                crate::barcfg::BarMode::Island => 2,
+            },
             match pos {
                 P::Bottom => 0u8,
                 P::Top => 1,
@@ -4135,6 +4140,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     nav_device.set_tooltip_text(Some("Connected device"));
     nav_device.set_visible(false);
     let rail = GtkBox::new(Orientation::Vertical, 10);
+    rail.add_css_class("cc-rail");
     rail.set_size_request(68, -1);
     rail.set_margin_top(16);
     rail.append(&nav_cc);

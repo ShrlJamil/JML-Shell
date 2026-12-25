@@ -33,7 +33,7 @@ struct Popovers {
     /// bar layout: the layout key (bar position and
     /// monitor geometry) and the margin it earned.
     /// See center_battery.
-    battery_seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), i32)>>,
+    battery_seat: Cell<Option<((u8, u8, (i32, i32, i32, i32), i32, i32), i32)>>,
     clock_window: ApplicationWindow,
     clock_anim: Rc<crate::anim::PanelAnim>,
     clock_pose: crate::anim::PoseWidget,
@@ -44,7 +44,7 @@ struct Popovers {
     /// The clock card's centred seat, frozen per
     /// bar layout like the battery's. See
     /// center_clock.
-    clock_seat: Cell<Option<((u8, (i32, i32, i32, i32), i32, i32), i32)>>,
+    clock_seat: Cell<Option<((u8, u8, (i32, i32, i32, i32), i32, i32), i32)>>,
 }
 
 struct BatteryUi {
@@ -289,7 +289,7 @@ fn seat_key(
     button: &Button,
     pos: crate::barcfg::BarPos,
     geo: &gtk4::gdk::Rectangle,
-) -> Option<(u8, (i32, i32, i32, i32), i32, i32)> {
+) -> Option<(u8, u8, (i32, i32, i32, i32), i32, i32)> {
     use crate::barcfg::BarPos as P;
     let root = button.root()?;
     let bar = root.downcast_ref::<ApplicationWindow>()?;
@@ -305,6 +305,11 @@ fn seat_key(
         return None;
     }
     Some((
+        match crate::barcfg::get().mode {
+            crate::barcfg::BarMode::Attached => 0u8,
+            crate::barcfg::BarMode::Float => 1,
+            crate::barcfg::BarMode::Island => 2,
+        },
         match pos {
             P::Bottom => 0u8,
             P::Top => 1,

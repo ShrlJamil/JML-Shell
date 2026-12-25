@@ -370,7 +370,7 @@ pub(crate) fn apply_bar_settings() {
             // Every mode reserves the bar height plus
             // its edge margin. The island's shadow
             // room above it is not bar height.
-            let reserve = cfg.height + edge_m + 10;
+            let reserve = cfg.height + edge_m;
             ui.window.set_exclusive_zone(reserve);
         }
         ui.zone_push.set_hexpand(!vertical);
@@ -705,6 +705,36 @@ pub(crate) fn build_bar(app: &Application) {
     // highlight as the Control Center pill.
     clipboard::start();
     superkey::start();
+    // Watch the applications folders so a fresh
+    // install or uninstall shows up without a shell
+    // restart. The monitor only wakes on a change.
+    {
+        let watch_state = state.clone();
+        for dir in [
+            "/usr/share/applications",
+            "/usr/local/share/applications",
+        ] {
+            let file = gio::File::for_path(dir);
+            if let Ok(monitor) = file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+                let st = watch_state.clone();
+                monitor.connect_changed(move |_, _, _, _| {
+                    st.borrow_mut().db = collect_apps();
+                });
+                std::mem::forget(monitor);
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = std::path::Path::new(&home).join(".local/share/applications");
+            let file = gio::File::for_path(&dir);
+            if let Ok(monitor) = file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+                let st = watch_state.clone();
+                monitor.connect_changed(move |_, _, _, _| {
+                    st.borrow_mut().db = collect_apps();
+                });
+                std::mem::forget(monitor);
+            }
+        }
+    }
     // The start menu's Apps page toggles pins against the
     // shared state; this callback is how it asks for the
     // task row to be rebuilt afterwards. The task box is

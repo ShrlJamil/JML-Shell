@@ -78,7 +78,7 @@ pub(crate) fn prefs_path() -> Option<std::path::PathBuf> {
 /// variable: the Pango markup highlighting matched
 /// characters in the start menu's search results.
 pub(crate) fn accent_hex() -> String {
-    crate::palette::current_theme().seed.css()
+    crate::palette::current_theme().active.css()
 }
 
 /// The shell's current theme, from the palette generator:
@@ -266,7 +266,7 @@ pub(crate) fn set_surface_mode(mode: SurfaceMode) {
 pub(crate) fn apply_surface_mode(mode: SurfaceMode) {
     let lua = match mode.blur_variant() {
         Some(variant) => format!(
-            "hl.config({{decoration={{blur={{enabled=true, variant={variant}}}}}}});              hl.layer_rule({{name='jml-shell-blur', match={{namespace='^jml-.*$'}}, blur=true, ignore_alpha=0.05}});              hl.window_rule({{name='jml-shell-no-window-blur', match={{class='.*'}}, no_blur=true}})"
+            "hl.config({{decoration={{blur={{enabled=true, variant={variant}}}}}}});              hl.layer_rule({{name='jml-shell-blur', match={{namespace='^jml-(?!shell-tray).*$'}}, blur=true, ignore_alpha=0.05}});              hl.window_rule({{name='jml-shell-no-window-blur', match={{class='^(?!dev\\.sahruljamil\\.JMLShell\\.Settings$).*'}}, no_blur=true}})"
         ),
         None => "hl.layer_rule({name='jml-shell-blur', match={namespace='^jml-.*$'}, blur=false}); hl.window_rule({name='jml-shell-no-window-blur', match={class='.*'}, no_blur=false})"
             .to_string(),
@@ -383,6 +383,7 @@ button.media-chip-btn:active {{ background-color: {surface}; }}
 .sm-nav-label {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
 .sm-row {{ background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 10px; padding: 0; }}
 .sm-row:hover {{ background-color: {surface}; }}
+.sm-row-selected {{ background-color: {surface}; }}
 .sm-row-label {{ font-size: 13px; color: {text}; }}
 .sm-recent-name {{ font-size: 13.5px; font-weight: 600; color: {text}; }}
 .sm-recent-sub {{ font-size: 11.5px; color: {muted}; }}
@@ -466,8 +467,8 @@ popover.menu modelbutton label {{ color: {text}; }}
 .sm-shade {{ background-image: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55)); }}
 .set-window {{ background-color: transparent; color: {text}; font-family: '{font}'; }}
 .set-rail {{ background-color: {surface_zone}; {rail_backdrop} }}
-window.cc-window {{ {rail_backdrop} }}
-window.sm-window {{ {rail_backdrop} }}
+.cc-rail {{ {rail_backdrop} border-radius: 24px 0 0 24px; margin-top: -16px; padding-top: 16px; }}
+.sm-rail {{ {rail_backdrop} border-radius: 24px 0 0 24px; }}
 .set-body {{ background-color: {panel_bg}; }}
 .set-title {{ font-size: 16px; font-weight: 700; color: {text}; }}
 .set-closebtn {{ background-image: none; background-color: {sunken}; border: none; box-shadow: none; border-radius: 999px; padding: 0; color: {icon}; }}
