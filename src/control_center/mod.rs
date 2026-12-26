@@ -1796,6 +1796,11 @@ fn set_tile(ui: &Ui, key: &str, on: bool, glyph_name: &'static str) {
 }
 
 fn refresh_widgets(ui: &Ui) {
+    // Caffeine's stored switch is the shared truth (the
+    // idle thread reads it too), so re-read it here: a
+    // state written outside the tile still lands on the
+    // tile and the bar pill at the next refresh.
+    ui.sys.borrow_mut().caffeine = load_caffeine();
     refresh_dynamic_icons();
     let t = ui.theme.borrow().clone();
     let sys = ui.sys.borrow();

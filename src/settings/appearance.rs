@@ -134,6 +134,7 @@ struct Ui {
     preview_title: Label,
     preview_path: Label,
     palette_row: GtkBox,
+    seeds_row: GtkBox,
     palette_card: GtkBox,
     style_dropdown: DropDown,
 }
@@ -242,6 +243,54 @@ fn build_strip(ui: &Rc<Ui>) {
             btn.connect_clicked(move |_| select_wallpaper(&ui, &path));
         }
         ui.strip.append(&btn);
+    }
+}
+
+thread_local! {
+    /// The built page's seed row, weakly held so a theme
+    /// reload can repaint it without owning the page.
+    static SEEDS_ROW: RefCell<Option<gtk4::glib::WeakRef<GtkBox>>> =
+        const { RefCell::new(None) };
+}
+
+/// Repaint the captured-seed row after a theme reload:
+/// wallpaper, style, mode and seed picks all land here
+/// through notify_theme_changed.
+pub(crate) fn refresh_seeds() {
+    SEEDS_ROW.with(|slot| {
+        if let Some(row) = slot.borrow().as_ref().and_then(|weak| weak.upgrade()) {
+            build_seeds_row(&row);
+        }
+    });
+}
+
+/// The three seeds the colour engine captured, as
+/// plain dots overlaid on the preview image: primary,
+/// secondary, tertiary left to right, no text. The
+/// white ring and shadow keep them readable over any
+/// wallpaper. Display only: the palette row remains
+/// the primary seed picker.
+fn build_seeds_row(row: &GtkBox) {
+    while let Some(child) = row.first_child() {
+        row.remove(&child);
+    }
+    let theme = crate::theme::load_theme();
+    for seed in theme.seeds {
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.add_css_class("set-seed-dot");
+        dot.set_size_request(18, 18);
+        dot.set_halign(gtk4::Align::Center);
+        dot.set_valign(gtk4::Align::Center);
+        dot.set_hexpand(false);
+        dot.set_vexpand(false);
+        let provider = CssProvider::new();
+        provider.load_from_data(&format!(
+            ".set-seed-dot {{ background-color: {}; }}",
+            seed.css()
+        ));
+        dot.style_context()
+            .add_provider(&provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        row.append(&dot);
     }
 }
 
@@ -1081,7 +1130,17 @@ pub fn build() -> GtkBox {
     preview_pic.set_vexpand(true);
     let preview_clip = RoundedClipWidget::new_with_radius(&preview_pic, 16.0);
     preview_clip.set_vexpand(true);
-    right.append(&preview_clip);
+    // The captured seeds ride on the preview itself:
+    // three dots in a row along its bottom edge.
+    let preview_overlay = gtk4::Overlay::new();
+    preview_overlay.set_child(Some(&preview_clip));
+    preview_overlay.set_vexpand(true);
+    let seeds_row = GtkBox::new(Orientation::Horizontal, 8);
+    seeds_row.set_halign(gtk4::Align::Center);
+    seeds_row.set_valign(gtk4::Align::End);
+    seeds_row.set_margin_bottom(14);
+    preview_overlay.add_overlay(&seeds_row);
+    right.append(&preview_overlay);
     let preview_title = Label::new(Some(""));
     preview_title.add_css_class("set-preview-title");
     preview_title.set_halign(gtk4::Align::Center);
@@ -1146,6 +1205,7 @@ pub fn build() -> GtkBox {
         preview_title,
         preview_path,
         palette_row,
+        seeds_row: seeds_row.clone(),
         palette_card: palette_card.clone(),
         style_dropdown: style_dropdown.clone(),
     });
@@ -1291,6 +1351,10 @@ pub fn build() -> GtkBox {
         });
     }
 
+    SEEDS_ROW.with(|slot| {
+        *slot.borrow_mut() = Some(seeds_row.downgrade());
+    });
+    build_seeds_row(&ui.seeds_row);
     load_wallpapers(&ui);
     refresh_palette(&ui);
 

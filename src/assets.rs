@@ -18,8 +18,8 @@ use gtk4::prelude::*;
 /// the current theme on every call: the tiles take the
 /// mode's foreground pole, white on dark and black on
 /// light, so the mark reads on the bar either way, and
-/// the star takes the palette's seed, the shell's
-/// accent. Callers that stay on screen register a
+/// the star takes the secondary role, the wallpaper's
+/// second colour family. Callers that stay on screen register a
 /// refresh; the start menu re-asks on every open.
 pub(crate) fn start_icon_texture() -> Option<gdk::Texture> {
     start_icon_texture_inner(None)
@@ -46,7 +46,7 @@ pub(crate) fn workspace_group(workspace: i32) -> usize {
 }
 
 /// The star's colour for a workspace group, derived
-/// from the theme accent so it follows the wallpaper
+/// from the secondary role so it follows the wallpaper
 /// palette: the hue steps 45 degrees per group in
 /// OKLCH, lightness and chroma held, so the star
 /// walks to neighbouring hues (accent, then toward
@@ -63,7 +63,7 @@ pub(crate) fn star_hue(accent: crate::theme::Rgb, group: usize) -> crate::theme:
 
 /// The start button's icon as a workspace indicator:
 /// no tile is dimmed. The active workspace's tile
-/// carries the theme accent and moves with the
+/// carries the secondary role and moves with the
 /// continuous pattern, the other three stay at full
 /// tile strength, and the star (the larger mark
 /// of the revised icon) steps its hue per group
@@ -78,19 +78,19 @@ fn start_icon_texture_inner(workspace: Option<i32>) -> Option<gdk::Texture> {
     let theme = crate::theme::load_theme();
     let tiles = if theme.dark { "#FFFFFF" } else { "#000000" };
     let mut svg = String::from_utf8_lossy(raw).into_owned();
-    let mut star = theme.tertiary.css();
+    let mut star = theme.roles.secondary.css();
     if let Some(ws) = workspace {
         let active = workspace_tile(ws);
-        star = star_hue(theme.tertiary, workspace_group(ws)).css();
+        star = star_hue(theme.roles.secondary, workspace_group(ws)).css();
         // The SVG's paths run top-left, bottom-left,
         // bottom-right, top-right; their reading-order
         // positions are 0, 2, 3, 1. Each tile's class
         // is swapped for an inline fill (which wins
         // over the stylesheet): the active tile takes
-        // the accent, the rest the plain tile tone.
+        // secondary, the rest the plain tile tone.
         for (class, pos) in [("cls-1", 0usize), ("cls-2", 2), ("cls-2", 3), ("cls-2", 1)] {
             let fill = if pos == active {
-                theme.tertiary.css()
+                theme.roles.secondary.css()
             } else {
                 tiles.to_string()
             };

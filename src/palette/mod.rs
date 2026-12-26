@@ -22,10 +22,10 @@ pub(crate) mod color;
 mod extract;
 mod scheme;
 
-pub(crate) use extract::candidates_from_file;
-pub(crate) use scheme::{scheme_for, theme_from, Style};
+pub(crate) use extract::{candidates_from_file, Candidate};
+pub(crate) use scheme::{palettes_for, roles_for, scheme_for, theme_from, Style};
 
-use crate::theme::{home, prefs_path, read_json, Rgb, Theme};
+use crate::theme::{home, prefs_path, read_json, Palettes, Rgb, Roles, Theme};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -128,6 +128,41 @@ fn theme_to_json(theme: &Theme) -> Value {
         "secondary": theme.secondary.css(),
         "tertiary": theme.tertiary.css(),
         "hover_rgba": theme.hover_rgba,
+        "roles": roles_to_json(&theme.roles),
+    })
+}
+
+
+/// The role set as a JSON object under the stable token
+/// names (phase 2; the phase 3 template tokens read these).
+fn roles_to_json(roles: &Roles) -> Value {
+    let mut map = serde_json::Map::new();
+    for (name, color) in roles.entries() {
+        map.insert(name.to_string(), json!(color.css()));
+    }
+    Value::Object(map)
+}
+
+/// One tonal palette as a tone ladder, tone 0..100 in
+/// steps of ten, keyed by tone.
+fn ladder_to_json(palette: color::TonalPalette) -> Value {
+    let mut map = serde_json::Map::new();
+    for tone in (0..=100).step_by(10) {
+        map.insert(tone.to_string(), json!(palette.at(tone as f32).css()));
+    }
+    Value::Object(map)
+}
+
+/// Every palette of a scheme as ladders, for theme.json
+/// and the dump: the raw material under the roles.
+fn palettes_to_json(scheme: &scheme::Scheme) -> Value {
+    json!({
+        "primary": ladder_to_json(scheme.primary),
+        "secondary": ladder_to_json(scheme.secondary),
+        "tertiary": ladder_to_json(scheme.tertiary),
+        "neutral": ladder_to_json(scheme.neutral),
+        "neutral_variant": ladder_to_json(scheme.neutral_variant),
+        "error": ladder_to_json(scheme.error),
     })
 }
 
@@ -150,31 +185,108 @@ fn theme_from_json(value: &Value) -> Option<Theme> {
         secondary: hex("secondary").unwrap_or_else(|| hex("seed").unwrap_or(Rgb(0, 0, 0))),
         tertiary: hex("tertiary").unwrap_or_else(|| hex("seed").unwrap_or(Rgb(0, 0, 0))),
         hover_rgba: value["hover_rgba"].as_str()?.to_string(),
+        roles: Roles::from_lookup(|name| {
+            value["roles"].get(name).and_then(|v| v.as_str()).and_then(Rgb::from_hex)
+        }),
+        seeds: [hex("seed")?, hex("seed")?, hex("seed")?],
+        seed_from_wallpaper: [true, false, false],
+        candidates: Vec::new(),
+        palettes: Palettes::default(),
     })
 }
 
 /// The cached theme, when it was generated for exactly the
 /// current settings and wallpaper.
-fn cached_theme(settings: &Settings, wallpaper: Option<&Path>) -> Option<(Theme, Vec<Rgb>)> {
+fn cached_theme(settings: &Settings, wallpaper: Option<&Path>) -> Option<(Theme, Vec<Candidate>)> {
     let stored = read_json(&theme_json_path())?;
     let wallpaper_matches = stored["wallpaper"].as_str()
         == wallpaper.map(|path| path.to_string_lossy().into_owned()).as_deref();
-    if !wallpaper_matches
+    // Caches written before the role set existed carry no
+    // roles; regenerate once so theme.json gains them.
+    if stored["theme"]["roles"].as_object().is_none()
+        || stored["seeds"].as_object().is_none()
+        || stored["palettes"].as_object().is_none()
+        || !wallpaper_matches
         || stored["style"].as_str() != Some(settings.style.id())
         || stored["dynamic"].as_bool() != Some(settings.dynamic)
         || stored["dark"].as_bool() != Some(settings.dark)
     {
         return None;
     }
-    let theme = theme_from_json(&stored["theme"])?;
-    let candidates = stored["candidates"]
+    let mut theme = theme_from_json(&stored["theme"])?;
+    // Seeds, ladders and candidates ride on the theme so
+    // the template exporter reads one value (phase 3).
+    let seed_of = |key: &str| {
+        stored["seeds"][key]
+            .as_str()
+            .and_then(Rgb::from_hex)
+            .unwrap_or(theme.seed)
+    };
+    theme.seeds = [seed_of("primary"), seed_of("secondary"), seed_of("tertiary")];
+    theme.seed_from_wallpaper = [
+        true,
+        stored["seeds"]["secondary_source"].as_str() == Some("wallpaper"),
+        stored["seeds"]["tertiary_source"].as_str() == Some("wallpaper"),
+    ];
+    theme.candidates = stored["candidates"]
         .as_array()
         .map(|list| {
             list.iter()
-                .filter_map(|value| value.as_str().and_then(Rgb::from_hex))
+                .filter_map(|v| v.as_str().and_then(Rgb::from_hex))
+                .take(extract::MAX_CANDIDATES)
                 .collect()
         })
         .unwrap_or_default();
+    let ladder_of = |name: &str| {
+        let mut tones = [Rgb(128, 128, 128); 11];
+        for (i, tone) in tones.iter_mut().enumerate() {
+            if let Some(color) = stored["palettes"][name][(i * 10).to_string()]
+                .as_str()
+                .and_then(Rgb::from_hex)
+            {
+                *tone = color;
+            }
+        }
+        tones
+    };
+    theme.palettes = Palettes {
+        primary: ladder_of("primary"),
+        secondary: ladder_of("secondary"),
+        tertiary: ladder_of("tertiary"),
+        neutral: ladder_of("neutral"),
+        neutral_variant: ladder_of("neutral_variant"),
+        error: ladder_of("error"),
+    };
+    // Detailed candidates carry population and score for
+    // multi-seed selection; caches written before they
+    // existed only have colours, which read back with no
+    // evidence and simply never win a seed until the next
+    // full generation.
+    let candidates = match stored["candidate_details"].as_array() {
+        Some(list) => list
+            .iter()
+            .filter_map(|value| {
+                Some(Candidate {
+                    color: value["color"].as_str().and_then(Rgb::from_hex)?,
+                    pop: value["pop"].as_f64().unwrap_or(0.0) as f32,
+                    score: value["score"].as_f64().unwrap_or(0.0) as f32,
+                })
+            })
+            .collect(),
+        None => stored["candidates"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|value| value.as_str().and_then(Rgb::from_hex))
+                    .map(|color| Candidate {
+                        color,
+                        pop: 0.0,
+                        score: 0.0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
     Some((theme, candidates))
 }
 
@@ -186,7 +298,7 @@ fn cached_theme(settings: &Settings, wallpaper: Option<&Path>) -> Option<(Theme,
 fn finish(
     settings: &Settings,
     seed: Rgb,
-    candidates: &[Rgb],
+    candidates: &[Candidate],
     wallpaper: Option<&Path>,
 ) -> Theme {
     let (style, effective_seed) = if settings.dynamic {
@@ -207,7 +319,7 @@ fn finish(
         let seed_h = color::rgb_to_oklch(effective_seed).h;
         let mut best: Option<(f32, Rgb)> = None;
         for candidate in candidates {
-            let oklch = color::rgb_to_oklch(*candidate);
+            let oklch = color::rgb_to_oklch(candidate.color);
             if oklch.c < 0.08 {
                 continue;
             }
@@ -220,7 +332,7 @@ fn finish(
             }
             let score = dist + oklch.c * 100.0;
             if best.map(|(b, _)| score > b).unwrap_or(true) {
-                best = Some((score, *candidate));
+                best = Some((score, candidate.color));
             }
         }
         if let Some((_, pick)) = best {
@@ -229,19 +341,71 @@ fn finish(
                 .at(if settings.dark { 75.0 } else { 50.0 });
         }
     }
+    // Multi-seed capture: secondary and tertiary seeds
+    // chosen from the wallpaper around the primary. The
+    // fallback is the scheme derivation a monochrome
+    // wallpaper has always had.
+    let seeds = extract::select_seeds(
+        effective_seed,
+        if settings.dynamic { candidates } else { &[] },
+        (
+            scheme.secondary.at(58.0),
+            scheme.tertiary.at(58.0),
+        ),
+    );
+    // The role set built from all three seeds, recorded
+    // on the theme and in theme.json. Shell consumers
+    // wear selected roles (the start mark takes
+    // secondary); the panel fields above stay as before.
+    let role_scheme = palettes_for(style, (seeds.primary, seeds.secondary, seeds.tertiary));
+    theme.roles = roles_for(&role_scheme, settings.dark);
+    theme.seeds = [seeds.primary, seeds.secondary, seeds.tertiary];
+    theme.seed_from_wallpaper = [
+        true,
+        seeds.secondary_from_wallpaper,
+        seeds.tertiary_from_wallpaper,
+    ];
+    theme.candidates = candidates
+        .iter()
+        .take(extract::MAX_CANDIDATES)
+        .map(|c| c.color)
+        .collect();
+    theme.palettes = Palettes {
+        primary: scheme::ladder(role_scheme.primary),
+        secondary: scheme::ladder(role_scheme.secondary),
+        tertiary: scheme::ladder(role_scheme.tertiary),
+        neutral: scheme::ladder(role_scheme.neutral),
+        neutral_variant: scheme::ladder(role_scheme.neutral_variant),
+        error: scheme::ladder(role_scheme.error),
+    };
     let stored = json!({
         "version": 1,
+        "seeds": {
+            "primary": seeds.primary.css(),
+            "secondary": seeds.secondary.css(),
+            "secondary_source": if seeds.secondary_from_wallpaper { "wallpaper" } else { "scheme" },
+            "tertiary": seeds.tertiary.css(),
+            "tertiary_source": if seeds.tertiary_from_wallpaper { "wallpaper" } else { "scheme" },
+        },
         "wallpaper": wallpaper.map(|path| path.to_string_lossy().into_owned()),
         "style": settings.style.id(),
         "dynamic": settings.dynamic,
         "dark": settings.dark,
-        "candidates": candidates.iter().map(|c| c.css()).collect::<Vec<_>>(),
+        "candidates": candidates.iter().take(extract::MAX_CANDIDATES).map(|c| c.color.css()).collect::<Vec<_>>(),
+        "candidate_details": candidates.iter().map(|c| json!({
+            "color": c.color.css(),
+            "pop": c.pop,
+            "score": c.score,
+        })).collect::<Vec<_>>(),
+        "palettes": palettes_to_json(&role_scheme),
         "theme": theme_to_json(&theme),
     });
     if let Ok(text) = serde_json::to_string_pretty(&stored) {
         let _ = std::fs::write(theme_json_path(), text);
     }
-    write_hypr_colors(&scheme, &theme, candidates, settings.dark);
+    let candidate_colors: Vec<Rgb> =
+        candidates.iter().map(|c| c.color).collect();
+    write_hypr_colors(&scheme, &theme, &candidate_colors, settings.dark);
     theme
 }
 
@@ -253,9 +417,9 @@ pub(crate) fn generate_theme(wallpaper: Option<&Path>) -> Theme {
     let settings = load_settings();
     let (seed, candidates) = match wallpaper {
         Some(path) => {
-            let candidates = candidates_from_file(path);
+            let candidates = extract::detailed_from_file(path);
             let seed = chosen_seed(path)
-                .or_else(|| candidates.first().copied())
+                .or_else(|| candidates.first().map(|c| c.color))
                 .unwrap_or(DEFAULT_SEED);
             (seed, candidates)
         }
@@ -309,7 +473,7 @@ fn regenerate_from_record(settings: &Settings) -> Theme {
         let seed = wallpaper
             .as_deref()
             .and_then(chosen_seed)
-            .or_else(|| candidates.first().copied())
+            .or_else(|| candidates.first().map(|c| c.color))
             .unwrap_or(DEFAULT_SEED);
         return finish(settings, seed, &candidates, wallpaper.as_deref());
     }
@@ -526,24 +690,58 @@ fn write_hypr_colors(
 /// candidates and the theme every style would build from
 /// them, as JSON, without starting the shell.
 pub(crate) fn dump(path: &Path) {
-    let candidates = candidates_from_file(path);
-    let seed = candidates.first().copied().unwrap_or(DEFAULT_SEED);
+    let candidates = extract::detailed_from_file(path);
+    let seed = chosen_seed(path)
+        .or_else(|| candidates.first().map(|c| c.color))
+        .unwrap_or(DEFAULT_SEED);
+    let settings = load_settings();
+    let scheme = scheme_for(settings.style, seed);
+    let seeds = extract::select_seeds(
+        seed,
+        &candidates,
+        (scheme.secondary.at(58.0), scheme.tertiary.at(58.0)),
+    );
     let mut styles = serde_json::Map::new();
     for style in Style::ALL {
         let scheme = scheme_for(style, seed);
+        let style_seeds = extract::select_seeds(
+            seed,
+            &candidates,
+            (scheme.secondary.at(58.0), scheme.tertiary.at(58.0)),
+        );
+        let role_scheme =
+            palettes_for(style, (style_seeds.primary, style_seeds.secondary, style_seeds.tertiary));
+        let themed = |dark: bool| {
+            let mut theme = theme_from(&scheme, dark, "Inter".to_string(), seed);
+            theme.roles = roles_for(&role_scheme, dark);
+            theme_to_json(&theme)
+        };
         styles.insert(
             style.id().to_string(),
             json!({
                 "label": style.label(),
-                "dark": theme_to_json(&theme_from(&scheme, true, "Inter".to_string(), seed)),
-                "light": theme_to_json(&theme_from(&scheme, false, "Inter".to_string(), seed)),
+                "dark": themed(true),
+                "light": themed(false),
+                "palettes": palettes_to_json(&role_scheme),
             }),
         );
     }
     let out = json!({
         "image": path.to_string_lossy(),
-        "candidates": candidates.iter().map(|c| c.css()).collect::<Vec<_>>(),
+        "candidates": candidates.iter().take(extract::MAX_CANDIDATES).map(|c| c.color.css()).collect::<Vec<_>>(),
+        "candidate_details": candidates.iter().map(|c| json!({
+            "color": c.color.css(),
+            "pop": c.pop,
+            "score": c.score,
+        })).collect::<Vec<_>>(),
         "seed": seed.css(),
+        "seeds": {
+            "primary": seeds.primary.css(),
+            "secondary": seeds.secondary.css(),
+            "secondary_source": if seeds.secondary_from_wallpaper { "wallpaper" } else { "scheme" },
+            "tertiary": seeds.tertiary.css(),
+            "tertiary_source": if seeds.tertiary_from_wallpaper { "wallpaper" } else { "scheme" },
+        },
         "styles": styles,
     });
     println!(

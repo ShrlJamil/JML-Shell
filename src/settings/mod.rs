@@ -130,6 +130,7 @@ pub(crate) fn reload_theme() {
         }
     });
     refresh_glyphs();
+    appearance::refresh_seeds();
 }
 
 /// A modal child of the Settings window, for flows

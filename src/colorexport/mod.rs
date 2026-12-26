@@ -77,8 +77,12 @@ const BASE_CONFIG: &str = "\
 # a mode flip, a new accent), every entry is rendered again
 # and written to its target.
 #
-# Available colors, as #rrggbb values:
+# Available colors, as #rrggbb values. The shell captures
+# three seeds from the wallpaper (primary, secondary,
+# tertiary) and builds a full role set from them, so a
+# template can wear more than one family of the image:
 #
+# Shell surfaces:
 #   {{ background }}    the bar and panel background
 #   {{ surface }}       panel surfaces
 #   {{ raised }}        raised surfaces inside panels
@@ -90,12 +94,59 @@ const BASE_CONFIG: &str = "\
 #   {{ on_accent }}     text on top of the active color
 #   {{ hover }}         the active color, hovered
 #   {{ icon }}          the glyph color
-#   {{ color0 }}        terminal black, through
-#   {{ terminal_background }}
-#                       black in dark mode, white in light
-#   {{ color15 }}       terminal bright white; the sixteen
-#                       ANSI colors are generated from the
-#                       same seed as the rest of the palette
+#
+# Roles (Material names; on_X is text drawn on X, and
+# X_container is a softer fill of the same family):
+#   primary, on_primary, primary_container,
+#   on_primary_container, and the same four each for
+#   secondary, tertiary and error; on_background,
+#   on_surface, surface_variant, on_surface_variant,
+#   surface_dim, surface_bright, surface_container_lowest,
+#   surface_container_low, surface_container,
+#   surface_container_high, surface_container_highest,
+#   outline, outline_variant, inverse_surface,
+#   inverse_on_surface, inverse_primary, scrim, shadow.
+#   The Material background and surface roles are spelled
+#   {{ role_background }} and {{ role_surface }} here,
+#   because the plain names above are the shell's own
+#   panel colors and keep their meaning.
+#
+# Tonal ladders: {{ primary_40 }} is the primary palette
+# at tone 40. The palettes are primary, secondary,
+# tertiary, neutral, neutral_variant and error, tones
+# 0, 10, ... 100.
+#
+# Seeds and raw candidates:
+#   {{ seed_primary }}    the three captured seeds, also
+#   {{ seed_secondary }}  seed_tertiary
+#   {{ candidate0 }}      raw extracted colors, best
+#                         first, through candidate7
+#
+# Terminal: {{ color0 }} through {{ color15 }} are the
+# sixteen ANSI colors generated from the seed, and
+# {{ terminal_background }} is black in dark mode,
+# white in light.
+#
+# Filters chain after a pipe, wallust style:
+#   {{ secondary | alpha(0.5) }}        rgba() output
+#   {{ primary | lighten(0.1) }}        lightness +0.1
+#   {{ primary | darken(0.1) }}         lightness -0.1
+#   {{ primary | saturate(0.5) }}       chroma x1.5;
+#                         saturate(-1) is fully grey
+#   {{ primary | hue(30) }}             hue rotated 30deg
+#   {{ primary | rgb }}                 rgb(r, g, b)
+#   {{ primary | hsl }}                 hsl(h, s%, l%)
+#   {{ primary | hex }}                 #rrggbb (default)
+# Amounts above 1 read as percents: alpha(50) is half.
+#
+# Mode: {{ mode }} renders dark or light, and blocks
+# pick a side:
+#   {{#if dark}}...{{else}}...{{/if}}
+#   {{#if light}}...{{/if}}
+#
+# An unknown placeholder or filter is left exactly as
+# written, so your application's own {{ }} syntax and
+# typos survive instead of breaking the target file.
 #
 # The two entries below ship active so kitty and starship
 # follow the wallpaper out of the box. Their templates live in
@@ -111,6 +162,42 @@ hook = \"kitty @ --to unix:/tmp/kitty set-colors --all ~/.config/kitty/colors.co
 [[templates]]
 template = \"starship.toml\"
 target = \"~/.config/starship.toml\"
+#
+# Optional ready-made templates ship in the templates folder,
+# inactive. To enable one, uncomment its entry. Enabling an
+# entry means the shell rewrites that target file on every
+# palette change, so only enable a target you are happy for
+# the shell to own; comment the entry again to stop.
+#
+# Hyprland border and shadow colors. After enabling, read
+# them from your config, for example:
+#   local colors = require(\"colors-from-shell\")
+#   -- colors.active_border, colors.inactive_border,
+#   -- colors.shadow, colors.secondary, ...
+# [[templates]]
+# template = \"hypr-colors.lua\"
+# target = \"~/.config/hypr/colors-from-shell.lua\"
+# hook = \"hyprctl reload\"
+#
+# GTK 4 / libadwaita named colors. This target replaces
+# your whole gtk.css, so merge anything of your own into
+# the template first.
+# [[templates]]
+# template = \"gtk4.css\"
+# target = \"~/.config/gtk-4.0/gtk.css\"
+#
+# btop theme. After enabling, set color_theme = \"jml\"
+# in ~/.config/btop/btop.conf.
+# [[templates]]
+# template = \"btop.theme\"
+# target = \"~/.config/btop/themes/jml.theme\"
+#
+# hyprlock colors. After enabling, add to hyprlock.conf:
+#   source = ~/.config/hypr/hyprlock-colors.conf
+# and use $jml_primary, $jml_secondary and friends.
+# [[templates]]
+# template = \"hyprlock-colors.conf\"
+# target = \"~/.config/hypr/hyprlock-colors.conf\"
 ";
 
 /// Default template for kitty, seeded into the templates folder
@@ -277,6 +364,167 @@ detect_extensions = []
 detect_files = []
 ";
 
+
+/// Optional ready-made templates, seeded into the templates
+/// folder inactive: no entry in the base configuration points
+/// at them until the user uncomments one, so an existing
+/// setup never changes under its owner. Each renders with the
+/// phase 3 tokens, so secondary and tertiary wear the second
+/// and third families of the wallpaper, not just the accent.
+const HYPR_TEMPLATE: &str = "\
+-- Generated by JML Shell from your wallpaper palette.
+-- Edit the template in ~/.config/jml-shell/templates/ instead.
+-- Read from your Hyprland config with:
+--   local colors = require(\"colors-from-shell\")
+
+return {
+\tactive_border = \"{{ primary }}\",
+\tinactive_border = \"{{ neutral_40 }}\",
+\tshadow = \"{{ shadow }}\",
+
+\tprimary = \"{{ primary }}\",
+\ton_primary = \"{{ on_primary }}\",
+\tsecondary = \"{{ secondary }}\",
+\ton_secondary = \"{{ on_secondary }}\",
+\ttertiary = \"{{ tertiary }}\",
+\ton_tertiary = \"{{ on_tertiary }}\",
+\terror = \"{{ error }}\",
+
+\tbg = \"{{ role_background }}\",
+\tfg = \"{{ on_background }}\",
+\tsurface = \"{{ role_surface }}\",
+\toutline = \"{{ outline }}\",
+}
+";
+
+const GTK4_TEMPLATE: &str = "\
+/* Generated by JML Shell from your wallpaper palette.
+   Edit the template in ~/.config/jml-shell/templates/ instead. */
+
+@define-color accent_color {{ primary }};
+@define-color accent_bg_color {{ primary_container }};
+@define-color accent_fg_color {{ on_primary_container }};
+@define-color destructive_color {{ error }};
+@define-color destructive_bg_color {{ error_container }};
+@define-color destructive_fg_color {{ on_error_container }};
+@define-color success_color {{ tertiary }};
+@define-color success_bg_color {{ tertiary_container }};
+@define-color success_fg_color {{ on_tertiary_container }};
+@define-color warning_color {{ secondary }};
+@define-color warning_bg_color {{ secondary_container }};
+@define-color warning_fg_color {{ on_secondary_container }};
+
+@define-color window_bg_color {{ role_background }};
+@define-color window_fg_color {{ on_background }};
+@define-color view_bg_color {{ role_surface }};
+@define-color view_fg_color {{ on_surface }};
+@define-color headerbar_bg_color {{ surface_container }};
+@define-color headerbar_fg_color {{ on_surface }};
+@define-color card_bg_color {{ surface_container_low }};
+@define-color card_fg_color {{ on_surface }};
+@define-color popover_bg_color {{ surface_container_high }};
+@define-color popover_fg_color {{ on_surface }};
+@define-color dialog_bg_color {{ surface_container_high }};
+@define-color dialog_fg_color {{ on_surface }};
+@define-color sidebar_bg_color {{ surface_container_low }};
+@define-color sidebar_fg_color {{ on_surface_variant }};
+@define-color borders {{ outline_variant }};
+
+/* The captured families, for your own rules below. */
+@define-color jml_primary {{ seed_primary }};
+@define-color jml_secondary {{ seed_secondary }};
+@define-color jml_tertiary {{ seed_tertiary }};
+";
+
+const BTOP_TEMPLATE: &str = "\
+# Generated by JML Shell from your wallpaper palette.
+# Edit the template in ~/.config/jml-shell/templates/ instead.
+# Enable with color_theme = \"jml\" in btop.conf.
+
+theme[main_bg]=\"{{ role_background }}\"
+theme[main_fg]=\"{{ on_background }}\"
+theme[title]=\"{{ primary }}\"
+theme[hi_fg]=\"{{ secondary }}\"
+theme[selected_bg]=\"{{ primary_container }}\"
+theme[selected_fg]=\"{{ on_primary_container }}\"
+theme[inactive_fg]=\"{{ outline }}\"
+theme[graph_text]=\"{{ on_surface_variant }}\"
+theme[meter_bg]=\"{{ surface_container_high }}\"
+theme[proc_misc]=\"{{ tertiary }}\"
+theme[cpu_box]=\"{{ primary }}\"
+theme[mem_box]=\"{{ secondary }}\"
+theme[net_box]=\"{{ tertiary }}\"
+theme[proc_box]=\"{{ primary }}\"
+theme[div_line]=\"{{ outline_variant }}\"
+theme[temp_start]=\"{{ tertiary }}\"
+theme[temp_mid]=\"{{ secondary }}\"
+theme[temp_end]=\"{{ error }}\"
+theme[cpu_start]=\"{{ primary_60 }}\"
+theme[cpu_mid]=\"{{ primary }}\"
+theme[cpu_end]=\"{{ secondary }}\"
+theme[free_start]=\"{{ tertiary_60 }}\"
+theme[free_mid]=\"{{ tertiary }}\"
+theme[free_end]=\"{{ primary }}\"
+theme[cached_start]=\"{{ secondary_60 }}\"
+theme[cached_mid]=\"{{ secondary }}\"
+theme[cached_end]=\"{{ primary }}\"
+theme[available_start]=\"{{ primary_60 }}\"
+theme[available_mid]=\"{{ primary }}\"
+theme[available_end]=\"{{ tertiary }}\"
+theme[used_start]=\"{{ secondary_60 }}\"
+theme[used_mid]=\"{{ secondary }}\"
+theme[used_end]=\"{{ error }}\"
+theme[download_start]=\"{{ tertiary_60 }}\"
+theme[download_mid]=\"{{ tertiary }}\"
+theme[download_end]=\"{{ primary }}\"
+theme[upload_start]=\"{{ secondary_60 }}\"
+theme[upload_mid]=\"{{ secondary }}\"
+theme[upload_end]=\"{{ primary }}\"
+theme[process_start]=\"{{ primary_60 }}\"
+theme[process_mid]=\"{{ primary }}\"
+theme[process_end]=\"{{ secondary }}\"
+";
+
+const HYPRLOCK_TEMPLATE: &str = "\
+# Generated by JML Shell from your wallpaper palette.
+# Edit the template in ~/.config/jml-shell/templates/ instead.
+# Source this file from hyprlock.conf and use the variables.
+
+$jml_primary = {{ primary | rgb }}
+$jml_on_primary = {{ on_primary | rgb }}
+$jml_secondary = {{ secondary | rgb }}
+$jml_on_secondary = {{ on_secondary | rgb }}
+$jml_tertiary = {{ tertiary | rgb }}
+$jml_error = {{ error | rgb }}
+$jml_background = {{ role_background | rgb }}
+$jml_on_background = {{ on_background | rgb }}
+$jml_surface = {{ role_surface | rgb }}
+$jml_outline = {{ outline | rgb }}
+";
+
+/// Every template seeded into the templates folder: the two
+/// active defaults plus the optional ready-made ones.
+const SEEDED_TEMPLATES: &[(&str, &str)] = &[
+    ("kitty-colors.conf", KITTY_TEMPLATE),
+    ("starship.toml", STARSHIP_TEMPLATE),
+    ("hypr-colors.lua", HYPR_TEMPLATE),
+    ("gtk4.css", GTK4_TEMPLATE),
+    ("btop.theme", BTOP_TEMPLATE),
+    ("hyprlock-colors.conf", HYPRLOCK_TEMPLATE),
+];
+
+/// Write any missing seeded template into `dir`. A file that
+/// already exists is the user's, edited or not, and is never
+/// overwritten.
+fn seed_templates(dir: &std::path::Path) {
+    for (name, body) in SEEDED_TEMPLATES {
+        let path = dir.join(name);
+        if !path.exists() {
+            let _ = std::fs::write(&path, body);
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct Config {
     #[serde(default)]
@@ -324,15 +572,7 @@ pub(crate) fn start() {
         }
         Ok(_) => {}
     }
-    for (name, body) in [
-        ("kitty-colors.conf", KITTY_TEMPLATE),
-        ("starship.toml", STARSHIP_TEMPLATE),
-    ] {
-        let path = templates_dir().join(name);
-        if !path.exists() {
-            let _ = std::fs::write(&path, body);
-        }
-    }
+    seed_templates(&templates_dir());
     // Upgrade an untouched copy of the first seeded kitty
     // template; an edited one never matches and stays.
     let kitty_template = templates_dir().join("kitty-colors.conf");
@@ -388,29 +628,61 @@ fn ensure_kitty_include() {
     let _ = std::fs::write(&path, out);
 }
 
-fn colors() -> HashMap<&'static str, String> {
-    let t = crate::theme::load_theme();
-    let mut m = HashMap::new();
-    m.insert("background", t.panel_bg.css());
-    m.insert("surface", t.panel_surface.css());
-    m.insert("raised", t.panel_raised.css());
-    m.insert("sunken", t.sunken.css());
-    m.insert("foreground", t.text.css());
-    m.insert("muted", t.text_muted.css());
-    m.insert("accent", t.seed.css());
-    m.insert("active", t.active.css());
-    m.insert("on_accent", t.on_active.css());
-    m.insert("hover", t.active_hover.css());
-    m.insert("icon", t.icon.css());
+/// Every template token for a theme, by name. Insertion
+/// order is the compatibility rule: roles first, then the
+/// shell's own surface names overwrite the two collisions
+/// (background, surface) with exactly the values they have
+/// always rendered, while the Material roles stay reachable
+/// as role_background and role_surface.
+fn colors(t: &crate::theme::Theme) -> HashMap<String, crate::theme::Rgb> {
+    let mut m: HashMap<String, crate::theme::Rgb> = HashMap::new();
+    for (name, value) in t.roles.entries() {
+        m.insert(name.to_string(), value);
+    }
+    m.insert("role_background".to_string(), t.roles.background);
+    m.insert("role_surface".to_string(), t.roles.surface);
+    for (palette, tones) in t.palettes.entries() {
+        for (i, value) in tones.iter().enumerate() {
+            m.insert(format!("{palette}_{}", i * 10), *value);
+        }
+    }
+    for (name, value) in [
+        ("seed_primary", t.seeds[0]),
+        ("seed_secondary", t.seeds[1]),
+        ("seed_tertiary", t.seeds[2]),
+    ] {
+        m.insert(name.to_string(), value);
+    }
+    for (i, value) in t.candidates.iter().take(8).enumerate() {
+        m.insert(format!("candidate{i}"), *value);
+    }
+    // The eleven original placeholders, values unchanged.
+    m.insert("background".to_string(), t.panel_bg);
+    m.insert("surface".to_string(), t.panel_surface);
+    m.insert("raised".to_string(), t.panel_raised);
+    m.insert("sunken".to_string(), t.sunken);
+    m.insert("foreground".to_string(), t.text);
+    m.insert("muted".to_string(), t.text_muted);
+    m.insert("accent".to_string(), t.seed);
+    m.insert("active".to_string(), t.active);
+    m.insert("on_accent".to_string(), t.on_active);
+    m.insert("hover".to_string(), t.active_hover);
+    m.insert("icon".to_string(), t.icon);
     // The terminal background stays neutral black or
     // white with the mode, never a palette tint: text
     // contrast in a terminal outranks cohesion.
     m.insert(
-        "terminal_background",
-        if t.dark { "#000000" } else { "#ffffff" }.to_string(),
+        "terminal_background".to_string(),
+        if t.dark {
+            crate::theme::Rgb(0, 0, 0)
+        } else {
+            crate::theme::Rgb(255, 255, 255)
+        },
     );
-    for (name, value) in ansi_palette(&t) {
-        m.insert(name, value);
+    for (name, value) in ansi_palette(t) {
+        if let Some(color) = crate::theme::Rgb::from_hex(&value) {
+            m.insert(name.to_string(), color);
+        }
     }
     m
 }
@@ -496,20 +768,248 @@ fn ansi_palette(t: &crate::theme::Theme) -> [(&'static str, String); 16] {
     ]
 }
 
-/// Substitute the known placeholders. An unknown {{ name }} is
-/// left exactly as written, so literal double braces in a
-/// target application's own syntax survive the render.
-fn render(text: &str, colors: &HashMap<&str, String>) -> String {
+/// A colour mid-filter-chain: RGB plus the alpha a filter
+/// may have set. Output is hex while fully opaque and
+/// rgba() once translucent, unless a format filter says
+/// otherwise.
+#[derive(Clone, Copy)]
+struct Filtered {
+    color: crate::theme::Rgb,
+    alpha: f32,
+}
+
+fn amount(arg: &str) -> Option<f32> {
+    let value: f32 = arg.trim().parse().ok()?;
+    // Above one reads as a percent, wallust style, except
+    // for hue rotation which is handled by its caller.
+    Some(if value > 1.0 { value / 100.0 } else { value })
+}
+
+/// Apply one filter; None for an unknown filter or a bad
+/// argument, which leaves the whole placeholder untouched.
+fn apply_filter(value: Filtered, filter: &str) -> Option<Result<Filtered, String>> {
+    use crate::palette::color::{oklch_to_rgb, rgb_to_oklch, Oklch};
+    let filter = filter.trim();
+    let (name, arg) = match filter.split_once('(') {
+        Some((name, rest)) => (name.trim(), Some(rest.strip_suffix(')')?)),
+        None => (filter, None),
+    };
+    let oklch = rgb_to_oklch(value.color);
+    let shifted = |l: f32, c: f32, h: f32| Filtered {
+        color: oklch_to_rgb(Oklch { l, c, h }),
+        alpha: value.alpha,
+    };
+    let out = match name {
+        "alpha" => Filtered {
+            alpha: amount(arg?)?.clamp(0.0, 1.0),
+            ..value
+        },
+        "lighten" => shifted((oklch.l + amount(arg?)?).clamp(0.0, 1.0), oklch.c, oklch.h),
+        "darken" => shifted((oklch.l - amount(arg?)?).clamp(0.0, 1.0), oklch.c, oklch.h),
+        // saturate(-1) lands on zero chroma: fully grey.
+        "saturate" => shifted(oklch.l, (oklch.c * (1.0 + amount(arg?)?)).max(0.0), oklch.h),
+        "hue" | "hue_shift" => {
+            let degrees: f32 = arg?.trim().parse().ok()?;
+            shifted(oklch.l, oklch.c, oklch.h + degrees)
+        }
+        "hex" => return Some(Ok(value)),
+        "rgb" => {
+            let c = value.color;
+            return Some(Err(format!("rgb({}, {}, {})", c.0, c.1, c.2)));
+        }
+        "rgba" => {
+            let c = value.color;
+            return Some(Err(format!(
+                "rgba({}, {}, {}, {})",
+                c.0,
+                c.1,
+                c.2,
+                trim_alpha(value.alpha)
+            )));
+        }
+        "hsl" | "hsla" => {
+            let (h, sat, light) = rgb_to_hsl(value.color);
+            return Some(Err(if name == "hsl" {
+                format!("hsl({h:.0}, {sat:.0}%, {light:.0}%)")
+            } else {
+                format!(
+                    "hsla({h:.0}, {sat:.0}%, {light:.0}%, {})",
+                    trim_alpha(value.alpha)
+                )
+            }));
+        }
+        _ => return None,
+    };
+    Some(Ok(out))
+}
+
+fn trim_alpha(alpha: f32) -> String {
+    let text = format!("{alpha:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn rgb_to_hsl(color: crate::theme::Rgb) -> (f32, f32, f32) {
+    let (r, g, b) = (
+        color.0 as f32 / 255.0,
+        color.1 as f32 / 255.0,
+        color.2 as f32 / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let light = (max + min) / 2.0;
+    if (max - min).abs() < f32::EPSILON {
+        return (0.0, 0.0, light * 100.0);
+    }
+    let delta = max - min;
+    let sat = if light > 0.5 {
+        delta / (2.0 - max - min)
+    } else {
+        delta / (max + min)
+    };
+    let hue = if max == r {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    (hue.rem_euclid(360.0), sat * 100.0, light * 100.0)
+}
+
+/// Resolve one placeholder body (name plus filter chain).
+/// None leaves the placeholder exactly as written.
+fn resolve(
+    body: &str,
+    colors: &HashMap<String, crate::theme::Rgb>,
+    dark: bool,
+) -> Option<String> {
+    let mut parts = body.split('|');
+    let name = parts.next()?.trim();
+    if name == "mode" {
+        return if parts.next().is_none() {
+            Some(if dark { "dark" } else { "light" }.to_string())
+        } else {
+            None
+        };
+    }
+    let mut value = Filtered {
+        color: *colors.get(name)?,
+        alpha: 1.0,
+    };
+    let mut parts = parts.peekable();
+    while let Some(filter) = parts.next() {
+        match apply_filter(value, filter)? {
+            Ok(next) => value = next,
+            // A format filter ends the chain with text; any
+            // filter after it makes the placeholder unknown.
+            Err(text) => {
+                return if parts.peek().is_none() {
+                    Some(text)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    Some(if value.alpha >= 1.0 {
+        value.color.css()
+    } else {
+        let c = value.color;
+        format!(
+            "rgba({}, {}, {}, {})",
+            c.0,
+            c.1,
+            c.2,
+            trim_alpha(value.alpha)
+        )
+    })
+}
+
+/// Pick the dark or light side of {{#if dark}} blocks.
+/// Unknown conditions and unbalanced blocks are left
+/// exactly as written.
+fn render_conditionals(text: &str, dark: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    loop {
+        let Some(start) = rest.find("{{#if ") else {
+            out.push_str(rest);
+            return out;
+        };
+        let after = &rest[start + 6..];
+        let Some(close) = after.find("}}") else {
+            out.push_str(rest);
+            return out;
+        };
+        let condition = after[..close].trim();
+        if condition != "dark" && condition != "light" {
+            out.push_str(&rest[..start + 6 + close + 2]);
+            rest = &after[close + 2..];
+            continue;
+        }
+        // Find the matching else/endif at this depth.
+        let body = &after[close + 2..];
+        let mut depth = 1usize;
+        let mut scan = 0usize;
+        let mut else_at: Option<(usize, usize)> = None;
+        let mut end_at: Option<(usize, usize)> = None;
+        while let Some(rel) = body[scan..].find("{{") {
+            let at = scan + rel;
+            let Some(tag_end) = body[at..].find("}}") else { break };
+            let tag = body[at + 2..at + tag_end].trim();
+            match tag {
+                "#if dark" | "#if light" => depth += 1,
+                "else" if depth == 1 && else_at.is_none() => {
+                    else_at = Some((at, at + tag_end + 2));
+                }
+                "/if" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_at = Some((at, at + tag_end + 2));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            scan = at + tag_end + 2;
+        }
+        let Some((end_start, end_stop)) = end_at else {
+            // Unbalanced: leave the rest untouched.
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        let take_first = (condition == "dark") == dark;
+        let chosen = match (take_first, else_at) {
+            (true, Some((else_start, _))) => &body[..else_start],
+            (true, None) => &body[..end_start],
+            (false, Some((_, else_stop))) => &body[else_stop..end_start],
+            (false, None) => "",
+        };
+        out.push_str(&render_conditionals(chosen, dark));
+        rest = &body[end_stop..];
+    }
+}
+
+/// Substitute the known placeholders. An unknown
+/// {{ name }} or filter chain is left exactly as written,
+/// so literal double braces in a target application's own
+/// syntax survive the render.
+fn render(
+    text: &str,
+    colors: &HashMap<String, crate::theme::Rgb>,
+    dark: bool,
+) -> String {
+    let text = render_conditionals(text, dark);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
         match after.find("}}") {
             Some(end) => {
-                let name = after[..end].trim();
-                match colors.get(name) {
-                    Some(value) => out.push_str(value),
+                match resolve(after[..end].trim(), colors, dark) {
+                    Some(value) => out.push_str(&value),
                     None => {
                         out.push_str("{{");
                         out.push_str(&after[..end]);
@@ -551,13 +1051,14 @@ pub(crate) fn apply() {
         if config.templates.is_empty() {
             return;
         }
-        let colors = colors();
+        let theme = crate::theme::load_theme();
+        let colors = colors(&theme);
         for entry in &config.templates {
             let src = templates_dir().join(&entry.template);
             let Ok(template) = std::fs::read_to_string(&src) else {
                 continue;
             };
-            let rendered = render(&template, &colors);
+            let rendered = render(&template, &colors, theme.dark);
             let target = expand_home(&entry.target);
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -598,6 +1099,16 @@ mod tests {
             secondary: Rgb(150, 190, 120),
             tertiary: Rgb(120, 170, 210),
             hover_rgba: String::new(),
+            roles: crate::theme::Roles {
+                secondary: Rgb(190, 81, 86),
+                background: Rgb(0, 1, 5),
+                surface: Rgb(0, 1, 5),
+                ..crate::theme::Roles::default()
+            },
+            seeds: [Rgb(41, 105, 167), Rgb(190, 81, 86), Rgb(63, 126, 189)],
+            seed_from_wallpaper: [true, true, false],
+            candidates: vec![Rgb(41, 105, 167), Rgb(190, 81, 86)],
+            palettes: crate::theme::Palettes::default(),
         }
     }
 
@@ -629,23 +1140,138 @@ mod tests {
 
     #[test]
     fn default_templates_render_without_leftovers() {
-        let t = theme(true);
-        let mut colors = HashMap::new();
-        colors.insert("background", t.panel_bg.css());
-        colors.insert("surface", t.panel_surface.css());
-        colors.insert("foreground", t.text.css());
-        colors.insert("muted", t.text_muted.css());
-        colors.insert("accent", t.seed.css());
-        colors.insert("active", t.active.css());
-        colors.insert("on_accent", t.on_active.css());
-        colors.insert("icon", t.icon.css());
-        colors.insert("terminal_background", "#000000".to_string());
-        for (name, value) in ansi_palette(&t) {
-            colors.insert(name, value);
-        }
-        for template in [KITTY_TEMPLATE, STARSHIP_TEMPLATE] {
-            let rendered = render(template, &colors);
-            assert!(!rendered.contains("{{"), "leftover in:\n{rendered}");
+        for dark in [true, false] {
+            let colors = colors(&theme(dark));
+            for (_, template) in SEEDED_TEMPLATES {
+                let rendered = render(template, &colors, dark);
+                assert!(!rendered.contains("{{"), "leftover in:\n{rendered}");
+            }
         }
     }
+
+    #[test]
+    fn optional_templates_are_inactive_in_the_base_config() {
+        // The ready-made templates ship seeded but with their
+        // entries commented out, so nothing new is written to
+        // a user's applications until they opt in.
+        let config: Config = toml::from_str(BASE_CONFIG).expect("base config parses");
+        let active: Vec<&str> = config
+            .templates
+            .iter()
+            .map(|e| e.template.as_str())
+            .collect();
+        assert_eq!(active, ["kitty-colors.conf", "starship.toml"]);
+        for name in [
+            "hypr-colors.lua",
+            "gtk4.css",
+            "btop.theme",
+            "hyprlock-colors.conf",
+        ] {
+            assert!(
+                SEEDED_TEMPLATES.iter().any(|(n, _)| *n == name),
+                "{name} seeded"
+            );
+        }
+    }
+
+    #[test]
+    fn seeding_never_overwrites_a_user_template() {
+        let dir = std::env::temp_dir().join(format!(
+            "jml-seed-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("gtk4.css"), "/* mine */").expect("user file");
+        seed_templates(&dir);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("gtk4.css")).expect("read back"),
+            "/* mine */"
+        );
+        for (name, _) in SEEDED_TEMPLATES {
+            assert!(dir.join(name).exists(), "{name} seeded");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_placeholders_keep_their_values() {
+        let t = theme(true);
+        let colors = colors(&t);
+        // background/surface are the shell panels, not the
+        // Material roles of the same name.
+        assert_eq!(render("{{ background }}", &colors, true), t.panel_bg.css());
+        assert_eq!(render("{{ surface }}", &colors, true), t.panel_surface.css());
+        assert_eq!(render("{{ accent }}", &colors, true), t.seed.css());
+        assert_eq!(render("{{ role_background }}", &colors, true), "#000105");
+        assert_eq!(render("{{ terminal_background }}", &colors, true), "#000000");
+        let light = super::colors(&theme(false));
+        assert_eq!(render("{{ terminal_background }}", &light, false), "#ffffff");
+    }
+
+    #[test]
+    fn role_seed_candidate_and_ladder_tokens() {
+        let colors = colors(&theme(true));
+        assert_eq!(render("{{ secondary }}", &colors, true), "#be5156");
+        assert_eq!(render("{{ seed_secondary }}", &colors, true), "#be5156");
+        assert_eq!(render("{{ candidate1 }}", &colors, true), "#be5156");
+        assert_eq!(render("{{ candidate7 }}", &colors, true), "{{ candidate7 }}");
+        assert!(render("{{ secondary_40 }}", &colors, true).starts_with('#'));
+        assert!(render("{{ neutral_variant_100 }}", &colors, true).starts_with('#'));
+        assert_eq!(render("{{ mode }}", &colors, true), "dark");
+        assert_eq!(render("{{ mode }}", &colors, false), "light");
+    }
+
+    #[test]
+    fn filters_chain_and_formats() {
+        let colors = colors(&theme(true));
+        assert_eq!(
+            render("{{ secondary | alpha(0.5) }}", &colors, true),
+            "rgba(190, 81, 86, 0.5)"
+        );
+        assert_eq!(
+            render("{{ secondary | alpha(50) | rgba }}", &colors, true),
+            "rgba(190, 81, 86, 0.5)"
+        );
+        assert_eq!(
+            render("{{ secondary | rgb }}", &colors, true),
+            "rgb(190, 81, 86)"
+        );
+        assert!(render("{{ secondary | hsl }}", &colors, true).starts_with("hsl("));
+        let grey = render("{{ secondary | saturate(-1) }}", &colors, true);
+        let c = Rgb::from_hex(&grey).expect("hex");
+        assert!(c.0.abs_diff(c.1) <= 1 && c.1.abs_diff(c.2) <= 1, "{grey}");
+        let lighter = render("{{ secondary | lighten(0.2) }}", &colors, true);
+        let darker = render("{{ secondary | darken(0.2) }}", &colors, true);
+        assert_ne!(lighter, darker);
+        let shifted = render("{{ secondary | hue(120) | alpha(0.25) }}", &colors, true);
+        assert!(shifted.starts_with("rgba(") && shifted.ends_with("0.25)"), "{shifted}");
+    }
+
+    #[test]
+    fn unknown_placeholders_and_filters_survive() {
+        let colors = colors(&theme(true));
+        for text in [
+            "{{ nosuch }}",
+            "{{ secondary | blur(2) }}",
+            "{{ secondary | alpha(nope) }}",
+            "{{ secondary | rgb | alpha(0.5) }}",
+            "{{#if sepia}}x{{/if}}",
+            "{{#if dark}}unbalanced",
+        ] {
+            assert_eq!(render(text, &colors, true), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn mode_blocks_pick_a_side() {
+        let colors = colors(&theme(true));
+        let text = "{{#if dark}}D{{ secondary }}{{else}}L{{/if}}";
+        assert_eq!(render(text, &colors, true), "D#be5156");
+        assert_eq!(render(text, &colors, false), "L");
+        let nested = "{{#if light}}a{{#if dark}}b{{/if}}c{{else}}d{{/if}}";
+        assert_eq!(render(nested, &colors, true), "d");
+        assert_eq!(render(nested, &colors, false), "ac");
+    }
+
 }
