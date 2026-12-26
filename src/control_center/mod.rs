@@ -58,6 +58,10 @@ pub struct ControlCenter {
     pub toggle: Rc<dyn Fn(&Button)>,
     pub hide: Rc<dyn Fn()>,
     pub is_open: Rc<dyn Fn() -> bool>,
+    /// Small dot the bar overlays on its Control Center
+    /// pill while notifications are waiting, mirroring
+    /// the rail bell's badge.
+    pub notif_dot: GtkBox,
 }
 
 // ---------------------------------------------------------------------
@@ -2696,6 +2700,130 @@ fn play_notif_sound(hints: &std::collections::HashMap<String, glib::Variant>) {
 
 // ---------- Notification banners ----------
 
+/// Action buttons sit two to a row, never all on one:
+/// a plain horizontal box reports the sum of every button
+/// as its minimum and natural width, which stretched the
+/// toast far past its 368px maximum whenever a sender
+/// offered many actions (CSS max-width cannot shrink a
+/// widget below its minimum, and a FlowBox still reports
+/// a full line as its natural width). Hand-built rows of
+/// two keep the card at its width and stack downward;
+/// each label ellipsizes with the full text as tooltip.
+fn action_rows(buttons: Vec<Button>) -> GtkBox {
+    let rows = GtkBox::new(Orientation::Vertical, 6);
+    rows.set_margin_top(6);
+    let mut iter = buttons.into_iter();
+    loop {
+        let pair: Vec<Button> = iter.by_ref().take(2).collect();
+        if pair.is_empty() {
+            break;
+        }
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        row.set_homogeneous(true);
+        for btn in pair {
+            btn.set_hexpand(true);
+            row.append(&btn);
+        }
+        rows.append(&row);
+    }
+    rows
+}
+
+fn action_button(label: &str) -> Button {
+    let btn = Button::with_label(label);
+    btn.add_css_class("qs-smallbtn");
+    if let Some(l) = btn.child().and_downcast::<Label>() {
+        l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        l.set_max_width_chars(14);
+    }
+    btn.set_tooltip_text(Some(label));
+    btn.set_focusable(false);
+    btn
+}
+
+thread_local! {
+    /// Notifications whose actions are expanded. Kept by id
+    /// outside the widgets so re-rendering the center list
+    /// (a new notification arriving, one being dismissed)
+    /// does not fold a card the user opened back up.
+    static EXPANDED_NOTIFS: RefCell<HashSet<u32>> =
+        RefCell::new(HashSet::new());
+}
+
+/// Drop expanded state for notifications that are gone.
+fn prune_expanded_notifs(live: &[Notif]) {
+    EXPANDED_NOTIFS.with(|set| {
+        set.borrow_mut()
+            .retain(|id| live.iter().any(|n| n.id == *id));
+    });
+}
+
+/// Wrap a card's actions in a revealer with its chevron:
+/// closed cards all sit at the same compact height no
+/// matter how many actions the sender offered, and the
+/// chevron (down to open, up to close) expands the card
+/// downward to show every action two to a row. The
+/// chevron lives outside the card's clickable text area,
+/// so toggling it never fires the default action.
+fn expandable_actions(id: u32, content: GtkBox) -> (gtk4::Revealer, Button) {
+    let expanded = EXPANDED_NOTIFS.with(|set| set.borrow().contains(&id));
+    let revealer = gtk4::Revealer::new();
+    revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+    revealer.set_transition_duration(180);
+    revealer.set_child(Some(&content));
+    revealer.set_reveal_child(expanded);
+    let chevron = Button::new();
+    chevron.add_css_class("qs-menubtn");
+    chevron.set_size_request(28, 28);
+    chevron.set_margin_end(8);
+    chevron.set_valign(gtk4::Align::Start);
+    chevron.set_focusable(false);
+    let glyph_name = if expanded {
+        "tray-chevron-up"
+    } else {
+        "tray-chevron-down"
+    };
+    chevron.set_child(Some(&glyph_image(
+        glyph_name,
+        load_theme().icon,
+        16,
+    )));
+    chevron.set_tooltip_text(Some(if expanded {
+        "Hide actions"
+    } else {
+        "Show actions"
+    }));
+    let revealer_c = revealer.clone();
+    chevron.connect_clicked(move |btn| {
+        let now = EXPANDED_NOTIFS.with(|set| {
+            let mut set = set.borrow_mut();
+            if set.contains(&id) {
+                set.remove(&id);
+                false
+            } else {
+                set.insert(id);
+                true
+            }
+        });
+        revealer_c.set_reveal_child(now);
+        btn.set_child(Some(&glyph_image(
+            if now {
+                "tray-chevron-up"
+            } else {
+                "tray-chevron-down"
+            },
+            load_theme().icon,
+            16,
+        )));
+        btn.set_tooltip_text(Some(if now {
+            "Hide actions"
+        } else {
+            "Show actions"
+        }));
+    });
+    (revealer, chevron)
+}
+
 /// The transient banner stack: cards in a small layer window
 /// above the bar's right end, announcing notifications as they
 /// arrive. Banners are a view on the store, not the store
@@ -2869,34 +2997,26 @@ impl Banners {
             .iter()
             .find(|(key, _)| key == "inline-reply")
             .map(|(_, label)| label.clone());
-        // Every action on one row, the reply button
-        // included; the entry opens below the row.
-        let actions_row = if !named.is_empty() || reply_label.is_some() {
-            let row = GtkBox::new(Orientation::Horizontal, 6);
-            row.set_margin_top(6);
-            middle.append(&row);
-            Some(row)
-        } else {
-            None
-        };
-        if let Some(row) = &actions_row {
-            for (key, label) in named {
-                let btn = Button::with_label(&label);
-                btn.add_css_class("qs-smallbtn");
-                if let Some(l) = btn.child().and_downcast::<Label>() {
-                    l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                    l.set_max_width_chars(18);
-                }
-                btn.set_focusable(false);
-                let me = self.clone();
-                let conn = self.conn.clone();
-                let id = n.id;
-                btn.connect_clicked(move |_| {
-                    emit_action_invoked(&conn, id, &key);
-                    me.dismiss(id);
-                });
-                row.append(&btn);
-            }
+        // Actions hide behind the card's chevron (see
+        // expandable_actions), so every action can stay:
+        // a closed toast is the same compact height
+        // however many the sender offered, and expanding
+        // shows them all two to a row.
+        let actions_box = GtkBox::new(Orientation::Vertical, 0);
+        let mut action_btns: Vec<Button> = Vec::new();
+        for (key, label) in named {
+            let btn = action_button(&label);
+            let me = self.clone();
+            let conn = self.conn.clone();
+            let id = n.id;
+            btn.connect_clicked(move |_| {
+                emit_action_invoked(&conn, id, &key);
+                me.dismiss(id);
+            });
+            action_btns.push(btn);
+        }
+        if reply_label.is_none() && !action_btns.is_empty() {
+            actions_box.append(&action_rows(std::mem::take(&mut action_btns)));
         }
         if reply_label.is_some() {
             // The reply action first, like every other
@@ -2909,12 +3029,9 @@ impl Banners {
                 .find(|(key, label)| key != "inline-reply" && is_reply_label(label))
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| "Reply".to_string());
-            let reply_btn = Button::with_label(&btn_label);
-            reply_btn.add_css_class("qs-smallbtn");
-            reply_btn.set_focusable(false);
-            if let Some(row) = &actions_row {
-                row.append(&reply_btn);
-            }
+            let reply_btn = action_button(&btn_label);
+            action_btns.push(reply_btn.clone());
+            actions_box.append(&action_rows(std::mem::take(&mut action_btns)));
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.set_margin_top(6);
             row.set_visible(false);
@@ -2946,7 +3063,7 @@ impl Banners {
             send.connect_clicked(move |_| submit());
             row.append(&entry);
             row.append(&send);
-            middle.append(&row);
+            actions_box.append(&row);
             let row_c = row.clone();
             let entry_c = entry.clone();
             let win_c = self.window.clone();
@@ -2958,6 +3075,12 @@ impl Banners {
                 );
                 entry_c.grab_focus();
             });
+        }
+        let mut chevron = None;
+        if actions_box.first_child().is_some() {
+            let (revealer, btn) = expandable_actions(n.id, actions_box);
+            middle.append(&revealer);
+            chevron = Some(btn);
         }
         if n.actions.iter().any(|(key, _)| key == "default") {
             let me = self.clone();
@@ -2983,7 +3106,13 @@ impl Banners {
         let me = self.clone();
         let id = n.id;
         close_btn.connect_clicked(move |_| me.dismiss(id));
-        card.append(&close_btn);
+        let side = GtkBox::new(Orientation::Vertical, 0);
+        side.set_valign(gtk4::Align::Start);
+        side.append(&close_btn);
+        if let Some(btn) = chevron {
+            side.append(&btn);
+        }
+        card.append(&side);
         card
     }
 }
@@ -3729,6 +3858,19 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     // after this renderer exists, so the renderer reaches it
     // through a slot the same way.
     let badge_slot: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+    // The bar pill's notification dot: built here so the
+    // renderer below drives it from the same list state
+    // as the rail badge, then handed to the bar, which
+    // overlays it on the pill's corner.
+    let notif_dot = GtkBox::new(Orientation::Horizontal, 0);
+    notif_dot.add_css_class("cc-badge");
+    notif_dot.set_size_request(8, 8);
+    notif_dot.set_halign(gtk4::Align::End);
+    notif_dot.set_valign(gtk4::Align::Start);
+    notif_dot.set_margin_top(3);
+    notif_dot.set_margin_end(3);
+    notif_dot.set_can_target(false);
+    notif_dot.set_visible(false);
     let notif_changed: Rc<dyn Fn()> = {
         let slot = render_slot.clone();
         Rc::new(move || {
@@ -3742,6 +3884,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
         let list = notif_list.clone();
         let count = notif_count.clone();
         let badge = badge_slot.clone();
+        let dot = notif_dot.clone();
         let scroll = notif_scroll.clone();
         let empty = notif_empty.clone();
         let store = notif_store.clone();
@@ -3753,10 +3896,12 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 list.remove(&child);
             }
             let items = store.borrow().clone();
+            prune_expanded_notifs(&items);
             count.set_text(&items.len().to_string());
             if let Some(badge) = badge.borrow().as_ref() {
                 badge.set_visible(!items.is_empty());
             }
+            dot.set_visible(!items.is_empty());
             scroll.set_visible(!items.is_empty());
             empty.set_visible(items.is_empty());
             let theme = gdk::Display::default()
@@ -3865,18 +4010,14 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     .iter()
                     .find(|(key, _)| key == "inline-reply")
                     .map(|(_, label)| label.clone());
-                let mut actions_row: Option<GtkBox> = None;
-                if !named.is_empty() || reply_label.is_some() {
-                    let row = GtkBox::new(Orientation::Horizontal, 6);
-                    row.set_margin_top(6);
+                // Same chevron as the toast: closed cards
+                // stay one compact height, expanding shows
+                // every action two to a row.
+                let actions_box = GtkBox::new(Orientation::Vertical, 0);
+                let mut action_btns: Vec<Button> = Vec::new();
+                {
                     for (key, label) in named {
-                        let btn = Button::with_label(label);
-                        btn.add_css_class("qs-smallbtn");
-                        if let Some(l) = btn.child().and_downcast::<Label>() {
-                            l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                            l.set_max_width_chars(18);
-                        }
-                        btn.set_focusable(false);
+                        let btn = action_button(label);
                         let store_c = store.clone();
                         let conn_c = conn.clone();
                         let changed_c = changed.clone();
@@ -3891,9 +4032,8 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                             banners_c.hide(id);
                             changed_c();
                         });
-                        row.append(&btn);
+                        action_btns.push(btn);
                     }
-                    actions_row = Some(row);
                 }
                 if n.actions.iter().any(|(key, _)| key == "default") {
                     let store_c = store.clone();
@@ -3911,8 +4051,9 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     });
                 }
                 middle.append(&texts);
-                if let Some(row) = &actions_row {
-                    middle.append(row);
+                if reply_label.is_none() && !action_btns.is_empty() {
+                    actions_box
+                        .append(&action_rows(std::mem::take(&mut action_btns)));
                 }
                 if reply_label.is_some() {
                     let btn_label = n
@@ -3921,12 +4062,10 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                         .find(|(key, label)| key != "inline-reply" && is_reply_label(label))
                         .map(|(_, label)| label.clone())
                         .unwrap_or_else(|| "Reply".to_string());
-                    let reply_btn = Button::with_label(&btn_label);
-                    reply_btn.add_css_class("qs-smallbtn");
-                    reply_btn.set_focusable(false);
-                    if let Some(row) = &actions_row {
-                        row.append(&reply_btn);
-                    }
+                    let reply_btn = action_button(&btn_label);
+                    action_btns.push(reply_btn.clone());
+                    actions_box
+                        .append(&action_rows(std::mem::take(&mut action_btns)));
                     let row = GtkBox::new(Orientation::Horizontal, 6);
                     row.set_margin_top(6);
                     row.set_visible(false);
@@ -3964,7 +4103,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                     send.connect_clicked(move |_| submit());
                     row.append(&entry);
                     row.append(&send);
-                    middle.append(&row);
+                    actions_box.append(&row);
                     let row_c = row.clone();
                     let entry_c = entry.clone();
                     reply_btn.connect_clicked(move |btn| {
@@ -3972,6 +4111,13 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                         row_c.set_visible(true);
                         entry_c.grab_focus();
                     });
+                }
+                let mut chevron = None;
+                if actions_box.first_child().is_some() {
+                    let (revealer, btn) =
+                        expandable_actions(n.id, actions_box);
+                    middle.append(&revealer);
+                    chevron = Some(btn);
                 }
                 card.append(&middle);
                 let close_btn = Button::new();
@@ -3984,7 +4130,13 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
                 let x_label = Label::new(Some("\u{00d7}"));
                 x_label.add_css_class("qs-x");
                 close_btn.set_child(Some(&x_label));
-                card.append(&close_btn);
+                let side = GtkBox::new(Orientation::Vertical, 0);
+                side.set_valign(gtk4::Align::Start);
+                side.append(&close_btn);
+                if let Some(btn) = chevron {
+                    side.append(&btn);
+                }
+                card.append(&side);
                 {
                     let store_c = store.clone();
                     let conn_c = conn.clone();
@@ -4797,6 +4949,7 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     let power_ui = ui.clone();
     let power_refresh = refresh_ui.clone();
     ControlCenter {
+        notif_dot,
         window: ui.window.clone(),
         refresh: Rc::new(move || refresh_full(&refresh_ui)),
         on_notifs: Rc::new(move || {

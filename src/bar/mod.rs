@@ -866,7 +866,13 @@ pub(crate) fn build_bar(app: &Application) {
     cc_button.add_css_class("cluster-btn");
     cc_button.add_css_class("side-chip");
     cc_button.set_size_request(-1, 34);
-    cc_button.set_child(Some(&cluster.widget));
+    // The notification dot rides the pill's corner as an
+    // overlay, so it never shifts the glyphs or the
+    // pill's size, in either bar orientation.
+    let cc_wrap = gtk4::Overlay::new();
+    cc_wrap.set_child(Some(&cluster.widget));
+    cc_wrap.add_overlay(&cc.notif_dot);
+    cc_button.set_child(Some(&cc_wrap));
     cc_button.set_tooltip_text(Some("Control Center"));
     let cc_window = cc.window.clone();
     let cc_refresh = cc.refresh.clone();
