@@ -778,7 +778,12 @@ fn start_watcher(shared: &Rc<Shared>) {
                         };
                         let key = format!("{service}{path}");
                         if !shared_c.items.borrow().iter().any(|i| i.key == key) {
-                            if let Ok(proxy) = gio::DBusProxy::new_sync(
+                            let shared_a = shared_c.clone();
+                            let conn_a = conn.clone();
+                            let service_a = service.clone();
+                            let path_a = path.clone();
+                            let key_a = key.clone();
+                            gio::DBusProxy::new(
                                 &conn,
                                 gio::DBusProxyFlags::NONE,
                                 None,
@@ -786,7 +791,13 @@ fn start_watcher(shared: &Rc<Shared>) {
                                 &path,
                                 ITEM_IFACE,
                                 Option::<&gio::Cancellable>::None,
-                            ) {
+                                move |res| {
+                                    let Ok(proxy) = res else { return };
+                                    let conn = conn_a;
+                                    let shared_c = shared_a;
+                                    let service = service_a;
+                                    let path = path_a;
+                                    let key = key_a;
                                 // Item change signals arrive
                                 // through the connection: the
                                 // proxy's own g-signal hook wants
@@ -828,7 +839,8 @@ fn start_watcher(shared: &Rc<Shared>) {
                                     Some(&(key,).to_variant()),
                                 );
                                 rebuild(&shared_c);
-                            }
+                                },
+                            );
                         }
                         invocation.return_value(None);
                     }
@@ -949,17 +961,25 @@ thread_local! {
     static CHEVRON: RefCell<Option<Image>> = const { RefCell::new(None) };
 }
 
+/// The tray chevron's direction is locked to the
+/// bar's edge: Left always aims right, Right always
+/// aims left, Bottom up, Top down. It never flips
+/// when the flyout opens or closes.
+fn chevron_name() -> &'static str {
+    use crate::barcfg::BarPos;
+    match crate::barcfg::get().position {
+        BarPos::Bottom => "tray-chevron-up",
+        BarPos::Top => "tray-chevron-down",
+        BarPos::Left => "tray-chevron-right",
+        BarPos::Right => "tray-chevron-left",
+    }
+}
+
 /// Point the tray chevron out of the bar's edge:
 /// the flyout opens away from the bar, so the
 /// chevron aims where the panel will appear.
 pub fn apply_position() {
-    use crate::barcfg::BarPos;
-    let name = match crate::barcfg::get().position {
-        BarPos::Bottom => "up-arrow",
-        BarPos::Top => "down-arrow",
-        BarPos::Left => "right-arrow",
-        BarPos::Right => "left-arrow",
-    };
+    let name = chevron_name();
     CHEVRON.with(|slot| {
         if let Some(img) = slot.borrow().as_ref() {
             if let Some(tex) =
@@ -978,11 +998,15 @@ pub fn build_tray(app: &Application, bar_window: &ApplicationWindow) -> Tray {
     button.add_css_class("side-chip");
     button.set_size_request(-1, 34);
     let chevron = crate::control_center::glyph_image(
-        "up-arrow",
+        chevron_name(),
         crate::theme::load_theme().icon,
-        24,
+        28,
     );
-    crate::control_center::register_dynamic_icon(&chevron, "up-arrow");
+    // Not registered as a dynamic icon: that registry
+    // re-bakes a fixed glyph name on theme refresh,
+    // which would stomp the locked direction back to
+    // up. Theme changes reach the chevron through
+    // refresh_icons -> apply_position instead.
     CHEVRON.with(|slot| *slot.borrow_mut() = Some(chevron.clone()));
     button.set_child(Some(&chevron));
     button.set_tooltip_text(Some("Show hidden icons"));

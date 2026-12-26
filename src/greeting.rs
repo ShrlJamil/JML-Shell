@@ -10,6 +10,18 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 /// entry for the running version.
 fn changelog(tag: &str) -> Option<&'static [&'static str]> {
     match tag {
+        "v0.1.6" => Some(&[
+            "The start icon is now a workspace indicator: the active tile lights up in the accent colour and the star shifts hue per workspace group.",
+            "The start button sits at the corner of the bar and its panel opens above the button.",
+            "Window title is back in two lines and can be turned off in Settings; the battery is always shown.",
+            "New cluster icons: Wi-Fi, volume and battery redesigned in one family, with the percentage cut out of the battery fill.",
+            "Volume updates in real time and counts as loud from 60 percent.",
+            "Caps Lock now shows as an on-screen display instead of a bar chip.",
+            "Media chip matches the start button height and loads artwork from streaming players.",
+            "Fix: the Attached bar no longer shrinks when indicators come and go.",
+            "Fix: the bar appears right away at boot instead of waiting on tray apps.",
+            "Bluetooth in Control Center uses its proper state icons, including the crossed-out off state.",
+        ]),
         "v0.1.5" => Some(&[
             "Fix: Control Center and calendar sit above their buttons again after switching bar modes.",
             "Fix: window gap in Island and Float modes is left to the compositor.",

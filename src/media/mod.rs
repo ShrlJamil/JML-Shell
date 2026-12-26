@@ -195,7 +195,15 @@ pub fn start() {
                 let Some((name, _old, new)) = params.get::<(String, String, String)>() else {
                     return;
                 };
-                if !name.starts_with(MPRIS_PREFIX) {
+                if !name.starts_with(MPRIS_PREFIX)
+                    || name == "org.mpris.MediaPlayer2.playerctld"
+                {
+                    // playerctld is a proxy mirroring
+                    // whichever player is active; tracking
+                    // it too duplicates that player and
+                    // its Identity lags behind switches
+                    // (the popover kept saying Rustify
+                    // while Spotify was playing).
                     return;
                 }
                 if new.is_empty() {
@@ -222,7 +230,9 @@ pub fn start() {
     ) {
         if let Some((names,)) = reply.get::<(Vec<String>,)>() {
             for name in names {
-                if name.starts_with(MPRIS_PREFIX) {
+                if name.starts_with(MPRIS_PREFIX)
+                    && name != "org.mpris.MediaPlayer2.playerctld"
+                {
                     track_player(&svc, svc.conn.clone(), &name);
                 }
             }
@@ -793,11 +803,11 @@ fn refresh_chip(parts: &ChipParts) {
             // Cover art follows the track: load on
             // change; a track with none keeps the
             // slot and draws the placeholder.
-            if *parts.art_seen.borrow() != p.art_url {
+            if *parts.art_seen.borrow() != p.art_url
+                || (parts.art_tex.borrow().is_none() && !p.art_url.is_empty())
+            {
                 parts.art_seen.borrow_mut().clone_from(&p.art_url);
-                let tex = art_file_path(&p.art_url).and_then(|path| {
-                    gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 128, 128, true).ok()
-                });
+                let tex = art_pixbuf(&p.art_url, 128);
                 parts.art_area.set_visible(true);
                 *parts.art_tex.borrow_mut() = tex;
                 parts.art_area.queue_draw();
@@ -834,13 +844,21 @@ pub fn apply_orientation() {
             Orientation::Horizontal
         });
         parts.title_area.set_visible(!vertical);
-        // A taller strip on the vertical bar gives
-        // the mirrored bars a longer throw; the
-        // horizontal chip is only 40 tall, so its
-        // strip stays 18 there.
+        // The horizontal chip stands as tall as the
+        // start button beside it (30px mark + 8px
+        // padding above and below = 46), with the
+        // art grown to fill it; the vertical chip
+        // keeps its old 34 request and 28px art, so
+        // its width on the narrow bar is unchanged.
         parts
-            .viz
-            .set_size_request(18, if vertical { 24 } else { 18 });
+            .button
+            .set_size_request(-1, if vertical { 34 } else { 46 });
+        let art = if vertical { 28 } else { 38 };
+        parts.art_area.set_size_request(art, art);
+        // A taller strip gives the mirrored bars a
+        // longer throw; both orientations now have
+        // the height for the 24px strip.
+        parts.viz.set_size_request(18, 24);
         if vertical {
             // Side margins 6+6 around the 28px art
             // make the card 40 wide, the same width
@@ -853,8 +871,10 @@ pub fn apply_orientation() {
         } else {
             parts.row.set_margin_start(6);
             parts.row.set_margin_end(10);
-            parts.row.set_margin_top(3);
-            parts.row.set_margin_bottom(3);
+            // 38px art + 4px above and below fills
+            // the start button's 46px exactly.
+            parts.row.set_margin_top(4);
+            parts.row.set_margin_bottom(4);
         }
     });
 }
@@ -866,31 +886,30 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     button.set_valign(gtk4::Align::Center);
     button.set_visible(false);
     button.set_cursor_from_name(Some("pointer"));
-    // The same height as the other bar buttons'
-    // backgrounds (the CC and clock buttons pin
-    // themselves to 34), so the island stops
-    // towering over its neighbours.
-    button.set_size_request(-1, 34);
+    // As tall as the start button it sits beside
+    // (30px mark + 8px padding above and below);
+    // apply_orientation restores the old 34 on a
+    // vertical bar.
+    button.set_size_request(-1, 46);
     // Island layout, left to right: cover art, the
     // title, then the 3-bar spectrum on the right —
-    // even 8px spacing between the three items. The
-    // island's height matches the other bar buttons'
-    // backgrounds (the CC and clock buttons are 34):
-    // 28px art + 3px margins above and below.
+    // even 8px spacing between the three items.
+    // 38px art + 4px margins above and below fills
+    // the start button's 46px.
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.set_margin_start(6);
     row.set_margin_end(10);
-    row.set_margin_top(3);
-    row.set_margin_bottom(3);
+    row.set_margin_top(4);
+    row.set_margin_bottom(4);
     let art_tex: Rc<RefCell<Option<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(None));
     let art_area = DrawingArea::new();
-    art_area.set_size_request(28, 28);
+    art_area.set_size_request(38, 38);
     art_area.set_valign(gtk4::Align::Center);
     {
         let tex_c = art_tex.clone();
         art_area.set_draw_func(move |_, cr, w, h| {
             let (w, h) = (w as f64, h as f64);
-            crate::squircle::path(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);
+            crate::squircle::path(cr, 0.5, 0.5, w - 1.0, h - 1.0, w * 0.25);
             cr.clip();
             if let Some(pb) = tex_c.borrow().as_ref() {
                 let (pw, ph) = (pb.width() as f64, pb.height() as f64);
@@ -916,7 +935,7 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     let title_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
     let title_start = Rc::new(Cell::new(std::time::Instant::now()));
     let title_area = DrawingArea::new();
-    title_area.set_size_request(TITLE_VIEW_W, 20);
+    title_area.set_size_request(TITLE_VIEW_W, 26);
     title_area.set_valign(gtk4::Align::Center);
     {
         let text_c = title_text.clone();
@@ -927,7 +946,7 @@ pub fn build_bar_chip(app: &Application, bar: &ApplicationWindow) -> Button {
     }
     row.append(&title_area);
     let viz = DrawingArea::new();
-    viz.set_size_request(18, 18);
+    viz.set_size_request(18, 24);
     viz.set_valign(gtk4::Align::Center);
     viz.set_draw_func(|_, cr, w, h| {
         draw_bars(cr, w as f64, h as f64, CHIP_VIZ_BARS, crate::theme::Rgb(255, 255, 255))
@@ -1100,6 +1119,115 @@ fn art_file_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
+thread_local! {
+    /// Last download attempt per remote art URL, so a
+    /// failing or in-flight fetch is not restarted on
+    /// every refresh tick.
+    static ART_ATTEMPTS: RefCell<HashMap<String, Instant>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The disk cache file for one remote artwork URL.
+fn art_cache_path(url: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    glib::user_cache_dir()
+        .join("jml-shell")
+        .join("art")
+        .join(format!("{:016x}", hasher.finish()))
+}
+
+/// Cover art for one track, decoded bounded to
+/// `size`. Local files load in place; http(s) art
+/// (Spotify and Rustify both hand out https URLs,
+/// which used to fall through to the placeholder)
+/// downloads once via curl into the disk cache and
+/// the chip/popover refresh when it lands; data:
+/// URLs decode inline. None while a download is
+/// still in flight or the URL is unusable.
+fn art_pixbuf(url: &str, size: i32) -> Option<gtk4::gdk_pixbuf::Pixbuf> {
+    if let Some(path) = art_file_path(url) {
+        return gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, size, size, true).ok();
+    }
+    if let Some(data) = url.strip_prefix("data:") {
+        let (_, b64) = data.split_once(";base64,")?;
+        let bytes = glib::base64_decode(b64.trim());
+        let loader = gtk4::gdk_pixbuf::PixbufLoader::new();
+        loader.set_size(size, size);
+        loader.write(&bytes).ok()?;
+        loader.close().ok()?;
+        return loader.pixbuf();
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let cached = art_cache_path(url);
+    if cached.exists() {
+        if let Ok(pb) =
+            gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(&cached, size, size, true)
+        {
+            return Some(pb);
+        }
+        // A corrupt cache entry (truncated download)
+        // must not stick forever.
+        let _ = std::fs::remove_file(&cached);
+    }
+    let fresh = ART_ATTEMPTS.with(|slot| {
+        let mut attempts = slot.borrow_mut();
+        match attempts.get(url) {
+            Some(at) if at.elapsed() < Duration::from_secs(60) => false,
+            _ => {
+                attempts.insert(url.to_string(), Instant::now());
+                true
+            }
+        }
+    });
+    if fresh {
+        let url_c = url.to_string();
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        std::thread::spawn(move || {
+            let dest = art_cache_path(&url_c);
+            if let Some(dir) = dest.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = dest.with_extension("part");
+            let ok = std::process::Command::new("curl")
+                .args([
+                    "-fsSL",
+                    "--max-time",
+                    "15",
+                    "-H",
+                    "User-Agent: JML-Shell",
+                    "-o",
+                ])
+                .arg(&tmp)
+                .arg(&url_c)
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false);
+            if ok {
+                let _ = std::fs::rename(&tmp, &dest);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            let _ = tx.send_blocking(());
+        });
+        glib::MainContext::default().spawn_local(async move {
+            let _ = rx.recv().await;
+            poke_chip_refresh();
+            POP.with(|slot| {
+                if let Some(ui) = slot.borrow().as_ref() {
+                    if ui.open_flag.get() {
+                        refresh_pop(ui);
+                    }
+                }
+            });
+        });
+    }
+    None
+}
+
 fn refresh_pop(ui: &PopUi) {
     let Some(info) = active() else {
         ui.anim.hide();
@@ -1125,12 +1253,11 @@ fn refresh_pop(ui: &PopUi) {
         ui.artist.set_text(&artist);
     }
     // Art, decoded bounded, swapped only on change.
-    if *ui.art_seen.borrow() != info.art_url {
+    if *ui.art_seen.borrow() != info.art_url
+        || (ui.art_tex.borrow().is_none() && !info.art_url.is_empty())
+    {
         *ui.art_seen.borrow_mut() = info.art_url.clone();
-        let path = art_file_path(&info.art_url);
-        let tex = path
-            .as_ref()
-            .and_then(|p| gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 288, 288, true).ok());
+        let tex = art_pixbuf(&info.art_url, 288);
         *ui.art_tex.borrow_mut() = tex;
         ui.art_box.set_visible(true);
         ui.art_area.queue_draw();
@@ -1438,9 +1565,7 @@ fn build_popover(app: &Application) -> Rc<PopUi> {
         let ui_c = ui.clone();
         glib::timeout_add_local(Duration::from_millis(500), move || {
             if ui_c.open_flag.get() {
-                if let Some(info) = active() {
-                    refresh_progress(&ui_c, &info);
-                }
+                refresh_pop(&ui_c);
             }
             glib::ControlFlow::Continue
         });

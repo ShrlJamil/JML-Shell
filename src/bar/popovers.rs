@@ -1,20 +1,21 @@
-//! Bar popovers for the battery and the clock: small
-//! cards in card-sized windows at the bottom right,
-//! the tray flyout's pattern (key-focus loss and
-//! Escape close, focus grabbed on show). Both are
-//! built on first use and kept; refreshes only run
-//! while a popover is visible, so a closed popover
-//! costs nothing.
+//! The bar's clock popover: a small card in a
+//! card-sized window at the bottom right, the tray
+//! flyout's pattern (key-focus loss and Escape
+//! close, focus grabbed on show). Built on first
+//! use and kept; refreshes only run while it is
+//! visible, so a closed popover costs nothing.
+//! The battery popover that used to sit beside it
+//! went when the battery moved into the Control
+//! Center pill.
 
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, Grid, Image, Label,
-    Orientation, ProgressBar,
+    Application, ApplicationWindow, Box as GtkBox, Button, Grid, Label,
+    Orientation,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 thread_local! {
@@ -22,18 +23,6 @@ thread_local! {
 }
 
 struct Popovers {
-    battery_window: ApplicationWindow,
-    battery_anim: Rc<crate::anim::PanelAnim>,
-    battery_pose: crate::anim::PoseWidget,
-    battery_backdrop: GtkBox,
-    battery_spacer: GtkBox,
-    battery: Rc<BatteryUi>,
-    battery_gen: Cell<u32>,
-    /// The battery card's centred seat, frozen per
-    /// bar layout: the layout key (bar position and
-    /// monitor geometry) and the margin it earned.
-    /// See center_battery.
-    battery_seat: Cell<Option<((u8, u8, (i32, i32, i32, i32), i32, i32), i32)>>,
     clock_window: ApplicationWindow,
     clock_anim: Rc<crate::anim::PanelAnim>,
     clock_pose: crate::anim::PoseWidget,
@@ -42,21 +31,8 @@ struct Popovers {
     clock: Rc<ClockUi>,
     clock_gen: Cell<u32>,
     /// The clock card's centred seat, frozen per
-    /// bar layout like the battery's. See
-    /// center_clock.
+    /// bar layout. See center_clock.
     clock_seat: Cell<Option<((u8, u8, (i32, i32, i32, i32), i32, i32), i32)>>,
-}
-
-struct BatteryUi {
-    pct: Label,
-    status: Label,
-    bar: ProgressBar,
-    time_label: Label,
-    time_value: Label,
-    power_value: Label,
-    health_value: Label,
-    maxcap_value: Label,
-    design_value: Label,
 }
 
 struct ClockUi {
@@ -183,8 +159,8 @@ fn popover_window(
 }
 
 /// Seat a popover card against the bar, wherever
-/// the bar currently stands: the end-zone cards
-/// (battery, clock) hug the corner their widgets
+/// the bar currently stands: the clock card hugs
+/// the corner its widget
 /// live in, flipping with the bar's edge, and the
 /// pop grows out of that corner.
 fn place_popover(
@@ -230,46 +206,6 @@ fn place_popover(
     pose.set_margin_top(mt);
     pose.set_margin_bottom(mb);
     pose.set_anchor(ax, ay);
-}
-
-/// Centre the battery card on its bar button,
-/// along the bar's axis. The seat is worked out
-/// once per bar layout and then kept frozen: the
-/// button's live spot wanders as the pill's
-/// indicators come and go, so a seat recomputed
-/// from it at every open lands in a different
-/// place each time (the reason centring was
-/// dropped once before). Frozen, the card sits
-/// centred on the button as it rests in the
-/// settled cluster and never moves between
-/// clicks; a bar move or a monitor change is a
-/// new layout and earns one recompute.
-fn center_battery(pops: &Popovers, button: &Button) {
-    let pos = crate::barcfg::get().position;
-    let Some(monitor) = pops.battery_window.monitor() else {
-        return;
-    };
-    let geo = monitor.geometry();
-    let Some(key) = seat_key(button, pos, &geo) else {
-        return;
-    };
-    if let Some((k, margin)) = pops.battery_seat.get() {
-        if k == key {
-            apply_battery_seat(pops, pos, margin);
-            return;
-        }
-    }
-    let Some(margin) = seat_margin(
-        &pops.battery_window,
-        &pops.battery_pose,
-        button,
-        &geo,
-        pos,
-    ) else {
-        return;
-    };
-    pops.battery_seat.set(Some((key, margin)));
-    apply_battery_seat(pops, pos, margin);
 }
 
 /// The layout key a frozen seat belongs to: the
@@ -365,12 +301,11 @@ fn seat_margin(
     }
 }
 
-/// Centre the clock card on its bar button, on
-/// the same frozen seat as the battery's: the
-/// clock used to hug the corner like the end-zone
-/// card it is, which left its middle well off the
-/// button's whenever the bar did not span the
-/// output.
+/// Centre the clock card on its bar button, on a
+/// frozen seat: the clock used to hug the corner
+/// like the end-zone card it is, which left its
+/// middle well off the button's whenever the bar
+/// did not span the output.
 fn center_clock(pops: &Popovers, button: &Button) {
     let pos = crate::barcfg::get().position;
     let Some(monitor) = pops.clock_window.monitor() else {
@@ -399,8 +334,7 @@ fn center_clock(pops: &Popovers, button: &Button) {
     apply_clock_seat(pops, pos, margin);
 }
 
-/// Put the clock's frozen seat in place, the same
-/// shape as the battery's.
+/// Put the clock's frozen seat in place.
 fn apply_clock_seat(pops: &Popovers, pos: crate::barcfg::BarPos, margin: i32) {
     use crate::barcfg::BarPos as P;
     match pos {
@@ -423,32 +357,6 @@ fn apply_clock_seat(pops: &Popovers, pos: crate::barcfg::BarPos, margin: i32) {
     }
 }
 
-/// Put the frozen seat in place: the margin on
-/// the bar's axis, and the pose growing from the
-/// card's centre on that axis instead of from
-/// the corner it used to hug.
-fn apply_battery_seat(pops: &Popovers, pos: crate::barcfg::BarPos, margin: i32) {
-    use crate::barcfg::BarPos as P;
-    match pos {
-        P::Bottom => {
-            pops.battery_pose.set_margin_end(margin);
-            pops.battery_pose.set_anchor(0.5, 1.0);
-        }
-        P::Top => {
-            pops.battery_pose.set_margin_end(margin);
-            pops.battery_pose.set_anchor(0.5, 0.0);
-        }
-        P::Left => {
-            pops.battery_pose.set_margin_bottom(margin);
-            pops.battery_pose.set_anchor(0.0, 0.5);
-        }
-        P::Right => {
-            pops.battery_pose.set_margin_bottom(margin);
-            pops.battery_pose.set_anchor(1.0, 0.5);
-        }
-    }
-}
-
 fn state(app: &Application) -> Rc<Popovers> {
     STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -457,14 +365,11 @@ fn state(app: &Application) -> Rc<Popovers> {
         }
         let pops = Rc::new(build(app));
         crate::panels::register("popovers", {
-            let battery = pops.battery_anim.clone();
             let clock = pops.clock_anim.clone();
             Rc::new(move || {
-                battery.hide();
                 clock.hide();
             })
         });
-        crate::panels::track_window("popovers", &pops.battery_window);
         crate::panels::track_window("popovers", &pops.clock_window);
         *slot = Some(pops.clone());
         pops
@@ -472,42 +377,22 @@ fn state(app: &Application) -> Rc<Popovers> {
 }
 
 fn build(app: &Application) -> Popovers {
-    let (battery_window, battery_card, battery_backdrop, battery_spacer, battery_pose, battery_slot) =
-        popover_window(app, "jml-shell-battery-popover");
-    let battery = build_battery(&battery_card);
     let (clock_window, clock_card, clock_backdrop, clock_spacer, clock_pose, clock_slot) =
         popover_window(app, "jml-shell-clock-popover");
-    // Both cards hug the right edge at a fixed margin,
-    // so both pop from near their bottom-right, like
-    // their widgets.
-    battery_pose.set_anchor(0.85, 1.0);
+    // The card hugs the right edge at a fixed margin,
+    // so it pops from near its bottom-right, like
+    // its widget.
     clock_pose.set_anchor(0.85, 1.0);
     let clock = build_clock(&clock_card);
-    let battery_anim = crate::anim::PanelAnim::new(battery_window.clone(), {
-        let pose = battery_pose.clone();
-        move |e| pose.set_anim(e)
-    });
     let clock_anim = crate::anim::PanelAnim::new(clock_window.clone(), {
         let pose = clock_pose.clone();
         move |e| pose.set_anim(e)
-    });
-    *battery_slot.borrow_mut() = Some({
-        let anim = battery_anim.clone();
-        Rc::new(move || anim.hide()) as Rc<dyn Fn()>
     });
     *clock_slot.borrow_mut() = Some({
         let anim = clock_anim.clone();
         Rc::new(move || anim.hide()) as Rc<dyn Fn()>
     });
     Popovers {
-        battery_window,
-        battery_anim,
-        battery_pose,
-        battery_backdrop,
-        battery_spacer,
-        battery,
-        battery_gen: Cell::new(0),
-        battery_seat: Cell::new(None),
         clock_window,
         clock_anim,
         clock_pose,
@@ -517,195 +402,6 @@ fn build(app: &Application) -> Popovers {
         clock_gen: Cell::new(0),
         clock_seat: Cell::new(None),
     }
-}
-
-// ---------- battery ----------
-
-struct BatteryInfo {
-    percent: i32,
-    status: String,
-    energy_now: f64,
-    energy_full: f64,
-    energy_full_design: f64,
-    power_now: f64,
-}
-
-fn read_battery_info() -> Option<BatteryInfo> {
-    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    let mut dir: Option<PathBuf> = None;
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("BAT") {
-            dir = Some(entry.path());
-            break;
-        }
-    }
-    let dir = dir?;
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    let num = |name: &str| read(name)?.trim().parse::<f64>().ok();
-    Some(BatteryInfo {
-        percent: read("capacity")?.trim().parse().ok()?,
-        status: read("status").unwrap_or_default().trim().to_string(),
-        energy_now: num("energy_now").unwrap_or(0.0) / 1e6,
-        energy_full: num("energy_full").unwrap_or(0.0) / 1e6,
-        energy_full_design: num("energy_full_design").unwrap_or(0.0) / 1e6,
-        power_now: num("power_now").unwrap_or(0.0) / 1e6,
-    })
-}
-
-fn hours_text(hours: f64) -> String {
-    if !hours.is_finite() || hours <= 0.0 {
-        return "—".to_string();
-    }
-    let total_min = (hours * 60.0).round() as i64;
-    let (h, m) = (total_min / 60, total_min % 60);
-    if h > 0 {
-        format!("{h} h {m:02} min")
-    } else {
-        format!("{m} min")
-    }
-}
-
-fn detail_row(label_text: &str) -> (GtkBox, Label, Label) {
-    let row = GtkBox::new(Orientation::Horizontal, 0);
-    let label = Label::new(Some(label_text));
-    label.add_css_class("pop-row-label");
-    label.set_halign(gtk4::Align::Start);
-    let spacer = GtkBox::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    let value = Label::new(None);
-    value.add_css_class("pop-row-value");
-    value.set_halign(gtk4::Align::End);
-    row.append(&label);
-    row.append(&spacer);
-    row.append(&value);
-    (row, label, value)
-}
-
-fn build_battery(card: &GtkBox) -> Rc<BatteryUi> {
-    let inner = GtkBox::new(Orientation::Vertical, 10);
-    inner.set_size_request(264, -1);
-    let head = GtkBox::new(Orientation::Horizontal, 10);
-    let pct = Label::new(None);
-    pct.add_css_class("pop-big");
-    pct.set_valign(gtk4::Align::Center);
-    let status = Label::new(None);
-    status.add_css_class("pop-status");
-    status.set_valign(gtk4::Align::Center);
-    head.append(&pct);
-    head.append(&status);
-    inner.append(&head);
-    let bar = ProgressBar::new();
-    bar.add_css_class("pop-bar");
-    inner.append(&bar);
-    let (time_row, time_label, time_value) = detail_row("Time remaining");
-    inner.append(&time_row);
-    let (power_row, _, power_value) = detail_row("Power draw");
-    inner.append(&power_row);
-    let (health_row, _, health_value) = detail_row("Battery health");
-    inner.append(&health_row);
-    let (maxcap_row, _, maxcap_value) = detail_row("Max capacity");
-    inner.append(&maxcap_row);
-    let (design_row, _, design_value) = detail_row("Design capacity");
-    inner.append(&design_row);
-    card.append(&inner);
-    Rc::new(BatteryUi {
-        pct,
-        status,
-        bar,
-        time_label,
-        time_value,
-        power_value,
-        health_value,
-        maxcap_value,
-        design_value,
-    })
-}
-
-fn refresh_battery(ui: &BatteryUi) {
-    let Some(info) = read_battery_info() else {
-        return;
-    };
-    ui.pct.set_text(&format!("{}%", info.percent));
-    ui.status.set_text(&info.status);
-    ui.bar.set_fraction((info.percent as f64 / 100.0).clamp(0.0, 1.0));
-    match info.status.as_str() {
-        "Charging" => {
-            ui.time_label.set_text("Time to full");
-            ui.time_value.set_text(&hours_text(
-                (info.energy_full - info.energy_now) / info.power_now,
-            ));
-        }
-        "Discharging" => {
-            ui.time_label.set_text("Time remaining");
-            ui.time_value
-                .set_text(&hours_text(info.energy_now / info.power_now));
-        }
-        _ => {
-            ui.time_label.set_text("Time remaining");
-            ui.time_value.set_text("—");
-        }
-    }
-    let power_text = if info.power_now >= 0.05 {
-        format!("{:.1} W", info.power_now)
-    } else {
-        "—".to_string()
-    };
-    ui.power_value.set_text(&power_text);
-    let health_text = if info.energy_full_design > 0.0 {
-        format!(
-            "{:.0}%",
-            info.energy_full / info.energy_full_design * 100.0
-        )
-    } else {
-        "—".to_string()
-    };
-    ui.health_value.set_text(&health_text);
-    let maxcap_text = if info.energy_full > 0.0 {
-        format!("{:.1} Wh", info.energy_full)
-    } else {
-        "—".to_string()
-    };
-    ui.maxcap_value.set_text(&maxcap_text);
-    let design_text = if info.energy_full_design > 0.0 {
-        format!("{:.1} Wh", info.energy_full_design)
-    } else {
-        "—".to_string()
-    };
-    ui.design_value.set_text(&design_text);
-}
-
-pub fn toggle_battery(app: &Application, button: &Button) {
-    let pops = state(app);
-    if pops.battery_anim.is_open() {
-        pops.battery_anim.hide();
-        return;
-    }
-    pops.clock_anim.hide();
-    crate::panels::close_others("popovers");
-    refresh_battery(&pops.battery);
-    place_popover(
-        &pops.battery_window,
-        &pops.battery_backdrop,
-        &pops.battery_spacer,
-        &pops.battery_pose,
-    );
-    center_battery(&pops, button);
-    pops.battery_anim.show();
-    let generation = pops.battery_gen.get() + 1;
-    pops.battery_gen.set(generation);
-    let win = pops.battery_window.downgrade();
-    let ui = pops.battery.clone();
-    let pops_tick = pops.clone();
-    glib::timeout_add_seconds_local(10, move || {
-        let Some(win) = win.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        if !win.is_visible() || pops_tick.battery_gen.get() != generation {
-            return glib::ControlFlow::Break;
-        }
-        refresh_battery(&ui);
-        glib::ControlFlow::Continue
-    });
 }
 
 // ---------- clock & calendar ----------
@@ -924,7 +620,6 @@ pub fn toggle_clock(app: &Application, button: &Button) {
         pops.clock_anim.hide();
         return;
     }
-    pops.battery_anim.hide();
     crate::panels::close_others("popovers");
     reset_clock(&pops.clock);
     place_popover(

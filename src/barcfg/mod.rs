@@ -84,11 +84,10 @@ pub struct BarCfg {
     pub height: i32,
     /// Task button icon size in px, 20..=36.
     pub icon_size: i32,
-    pub show_workspace: bool,
     pub show_media: bool,
     pub show_tray: bool,
     pub show_mic: bool,
-    pub show_battery: bool,
+    pub show_window_title: bool,
     pub show_clock: bool,
     pub autohide_fullscreen: bool,
 }
@@ -102,11 +101,10 @@ impl Default for BarCfg {
             opacity: 55,
             height: 48,
             icon_size: 30,
-            show_workspace: true,
             show_media: true,
             show_tray: true,
             show_mic: true,
-            show_battery: true,
+            show_window_title: true,
             show_clock: true,
             autohide_fullscreen: false,
         }
@@ -141,11 +139,10 @@ fn load() -> BarCfg {
         }
     };
     bool_of("transparency", &mut cfg.transparency);
-    bool_of("show_workspace", &mut cfg.show_workspace);
     bool_of("show_media", &mut cfg.show_media);
     bool_of("show_tray", &mut cfg.show_tray);
     bool_of("show_mic", &mut cfg.show_mic);
-    bool_of("show_battery", &mut cfg.show_battery);
+    bool_of("show_window_title", &mut cfg.show_window_title);
     bool_of("show_clock", &mut cfg.show_clock);
     bool_of("autohide_fullscreen", &mut cfg.autohide_fullscreen);
     if let Some(v) = bar["opacity"].as_u64() {
@@ -178,11 +175,10 @@ fn save(cfg: &BarCfg) {
         "opacity": cfg.opacity,
         "height": cfg.height,
         "icon_size": cfg.icon_size,
-        "show_workspace": cfg.show_workspace,
         "show_media": cfg.show_media,
         "show_tray": cfg.show_tray,
         "show_mic": cfg.show_mic,
-        "show_battery": cfg.show_battery,
+        "show_window_title": cfg.show_window_title,
         "show_clock": cfg.show_clock,
         "autohide_fullscreen": cfg.autohide_fullscreen,
     });

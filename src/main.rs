@@ -31,34 +31,34 @@
 
 mod anim;
 mod apps;
-mod bar;
 mod assets;
+mod bar;
 mod barcfg;
 mod caps;
 mod capture;
-mod display;
-mod greeting;
 mod cava;
-mod media;
 mod clipboard;
 mod colorexport;
 mod control_center;
+mod display;
+mod greeting;
 mod hypr;
 mod hyprconnect;
-mod ipc;
 mod idle;
-mod overview;
+mod ipc;
+mod lock;
+mod media;
 mod ota;
-mod panels;
+mod overview;
 mod palette;
+mod panels;
+mod search;
+mod settings;
+mod squircle;
 mod start_menu;
 mod superkey;
-mod search;
-mod squircle;
-mod settings;
 mod theme;
 mod tray;
-mod lock;
 mod wallpaper;
 
 use gtk4::gdk;
@@ -90,8 +90,6 @@ window.cc-window { background: transparent; }
 .win-title-sm.ws-desktop { font-weight: 700; }
 .win-title-sm { font-size: 10.5px; }
 .clock-date { font-size: 10.5px; }
-.batt-pct { font-size: 13.5px; font-weight: 600; }
-.batt-pct.low { color: #F68E66; }
 .flat-btn { background: transparent; border: none; box-shadow: none; padding: 8px 10px; border-radius: 10px; }
 .flat-btn.start-btn { padding: 8px 10px; border-radius: 10px; }
 button.media-chip-btn { border-radius: 10px; padding: 0; }
@@ -99,7 +97,6 @@ button.media-chip-btn { border-radius: 10px; padding: 0; }
 .rec-dot { background: #FF453A; border-radius: 999px; }
 .rec-label { color: #FFFFFF; font-weight: 600; font-feature-settings: \"tnum\"; }
 .side-chip { background: transparent; border-radius: 10px; }
-.caps-label { font-size: 10px; font-weight: 700; }
 .clock-btn { padding: 2px 10px; }
 .cluster-btn { padding: 5px 10px; }
 .task-button { background: transparent; border: none; box-shadow: none; outline: none; padding: 3px 7px 1px 7px; border-radius: 10px; }
@@ -345,7 +342,11 @@ pub(crate) fn repin_all() {
                 apply_pin(&window, target.as_deref());
             }
         }
-        crate::bar::refresh_bar_theme();
+        // The bar window is pinned to the primary
+        // monitor's long axis; re-apply its settings
+        // so the pin follows the monitor it just
+        // moved to instead of keeping the old length.
+        crate::bar::apply_bar_settings();
     });
 }
 
@@ -389,15 +390,26 @@ pub(crate) fn primary_monitor_logical_size() -> Option<(i32, i32)> {
     let monitors = display.monitors();
     let mut gdk_mons: Vec<gdk::Monitor> = Vec::new();
     for i in 0..monitors.n_items() {
-        if let Some(monitor) = monitors.item(i).and_then(|item| item.downcast::<gdk::Monitor>().ok()) {
+        if let Some(monitor) = monitors
+            .item(i)
+            .and_then(|item| item.downcast::<gdk::Monitor>().ok())
+        {
             gdk_mons.push(monitor);
         }
     }
     let target = primary_target_name();
     let monitor = target
         .as_deref()
-        .and_then(|name| gdk_mons.iter().find(|m| m.connector().as_deref() == Some(name)))
-        .or_else(|| gdk_mons.iter().find(|m| m.connector().as_deref() == Some("eDP-1")))
+        .and_then(|name| {
+            gdk_mons
+                .iter()
+                .find(|m| m.connector().as_deref() == Some(name))
+        })
+        .or_else(|| {
+            gdk_mons
+                .iter()
+                .find(|m| m.connector().as_deref() == Some("eDP-1"))
+        })
         .or_else(|| gdk_mons.first())?;
     let geo = monitor.geometry();
     Some((geo.width(), geo.height()))
@@ -410,7 +422,9 @@ fn apply_pin(window: &ApplicationWindow, target: Option<&str>) {
     let monitors = display.monitors();
     let mut gdk_mons: Vec<gdk::Monitor> = Vec::new();
     for i in 0..monitors.n_items() {
-        let Some(item) = monitors.item(i) else { continue };
+        let Some(item) = monitors.item(i) else {
+            continue;
+        };
         let Ok(monitor) = item.downcast::<gdk::Monitor>() else {
             continue;
         };
@@ -466,7 +480,7 @@ pub(crate) mod grow_slot {
     use gtk4::prelude::*;
     use gtk4::subclass::prelude::*;
     use std::cell::{Cell, RefCell};
-    
+
     #[derive(Default)]
     pub struct GrowSlot {
         pub child: RefCell<Option<gtk4::Widget>>,
@@ -490,11 +504,7 @@ pub(crate) mod grow_slot {
     }
 
     impl WidgetImpl for GrowSlot {
-        fn measure(
-            &self,
-            orientation: gtk4::Orientation,
-            for_size: i32,
-        ) -> (i32, i32, i32, i32) {
+        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             // Rotated, the axes swap: the grown length
             // runs down the bar (the vertical measure
             // reports it) and the cross size is the
@@ -505,9 +515,7 @@ pub(crate) mod grow_slot {
                     (w, w, -1, -1)
                 } else {
                     match self.child.borrow().as_ref() {
-                        Some(child) => {
-                            child.measure(gtk4::Orientation::Vertical, for_size)
-                        }
+                        Some(child) => child.measure(gtk4::Orientation::Vertical, for_size),
                         None => (0, 0, -1, -1),
                     }
                 }
@@ -574,12 +582,7 @@ pub(crate) mod grow_slot {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            let rect = gtk4::graphene::Rect::new(
-                0.0,
-                0.0,
-                obj.width() as f32,
-                obj.height() as f32,
-            );
+            let rect = gtk4::graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
             snapshot.push_clip(&rect);
             if let Some(child) = self.child.borrow().as_ref() {
                 obj.snapshot_child(child, snapshot);
@@ -652,11 +655,7 @@ pub(crate) mod cap_slot {
     }
 
     impl WidgetImpl for CapSlot {
-        fn measure(
-            &self,
-            orientation: gtk4::Orientation,
-            for_size: i32,
-        ) -> (i32, i32, i32, i32) {
+        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let Some(child) = self.child.borrow().as_ref().cloned() else {
                 return (0, 0, -1, -1);
             };
@@ -678,12 +677,7 @@ pub(crate) mod cap_slot {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            let rect = gtk4::graphene::Rect::new(
-                0.0,
-                0.0,
-                obj.width() as f32,
-                obj.height() as f32,
-            );
+            let rect = gtk4::graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
             snapshot.push_clip(&rect);
             if let Some(child) = self.child.borrow().as_ref() {
                 obj.snapshot_child(child, snapshot);
@@ -759,4 +753,3 @@ pub(crate) fn cmd_spawn(program: &str, args: &[&str]) {
         .stderr(std::process::Stdio::null())
         .spawn();
 }
-

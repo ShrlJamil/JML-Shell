@@ -150,14 +150,11 @@ fn slider_row(
             let genctr = genctr.clone();
             let on_commit = on_commit.clone();
             let s2 = s.clone();
-            gtk4::glib::timeout_add_local_once(
-                std::time::Duration::from_millis(220),
-                move || {
-                    if genctr.get() == g {
-                        on_commit(s2.value());
-                    }
-                },
-            );
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(220), move || {
+                if genctr.get() == g {
+                    on_commit(s2.value());
+                }
+            });
         });
     }
     {
@@ -317,7 +314,10 @@ fn refresh(ui: &Ui, cfg: &BarCfg) {
     // auto-enable from firing while the page repaints.
     ui.guard.set(true);
     ui.pos_dropdown.set_selected(
-        POSITIONS.iter().position(|p| *p == cfg.position).unwrap_or(0) as u32,
+        POSITIONS
+            .iter()
+            .position(|p| *p == cfg.position)
+            .unwrap_or(0) as u32,
     );
     for (mode, btn) in &ui.mode_cards {
         if *mode == cfg.mode {
@@ -328,17 +328,15 @@ fn refresh(ui: &Ui, cfg: &BarCfg) {
     }
     let height_pct = (cfg.height - 40) as f64 / 16.0 * 100.0;
     ui.height_scale.set_value(height_pct);
-    ui.height_value
-        .set_text(&(ui.height_readout)(height_pct));
+    ui.height_value.set_text(&(ui.height_readout)(height_pct));
     let icon_pct = (cfg.icon_size - 20) as f64 / 16.0 * 100.0;
     ui.icon_scale.set_value(icon_pct);
     ui.icon_value.set_text(&(ui.icon_readout)(icon_pct));
     let shows = [
-        cfg.show_workspace,
         cfg.show_media,
         cfg.show_tray,
         cfg.show_mic,
-        cfg.show_battery,
+        cfg.show_window_title,
         cfg.show_clock,
     ];
     for (sw, on) in ui.widget_switches.iter().zip(shows) {
@@ -370,7 +368,10 @@ pub fn build() -> GtkBox {
     pos_dropdown.add_css_class("set-dropdown");
     pos_dropdown.set_hexpand(true);
     pos_dropdown.set_selected(
-        POSITIONS.iter().position(|p| *p == cfg.position).unwrap_or(0) as u32,
+        POSITIONS
+            .iter()
+            .position(|p| *p == cfg.position)
+            .unwrap_or(0) as u32,
     );
     pos_dropdown.connect_selected_notify(move |dd| {
         if let Some(pos) = POSITIONS.get(dd.selected() as usize) {
@@ -388,7 +389,10 @@ pub fn build() -> GtkBox {
     page.append(&section_label("Bar Mode"));
     let mode_row = GtkBox::new(Orientation::Horizontal, 10);
     let mode_cards: Vec<(BarMode, Button)> = vec![
-        (BarMode::Attached, mode_option_card(BarMode::Attached, "Attached")),
+        (
+            BarMode::Attached,
+            mode_option_card(BarMode::Attached, "Attached"),
+        ),
         (BarMode::Float, mode_option_card(BarMode::Float, "Float")),
         (BarMode::Island, mode_option_card(BarMode::Island, "Island")),
     ];
@@ -450,12 +454,19 @@ pub fn build() -> GtkBox {
     let widgets_card = card();
     let widgets_in = card_inner(&widgets_card);
     widgets_in.append(&section_label("Show on the bar"));
-    let toggles: [(&str, bool, Rc<dyn Fn(&mut BarCfg, bool)>); 6] = [
-        ("Workspace widget", cfg.show_workspace, Rc::new(|c, on| c.show_workspace = on)),
-        ("Media chip", cfg.show_media, Rc::new(|c, on| c.show_media = on)),
+    let toggles: [(&str, bool, Rc<dyn Fn(&mut BarCfg, bool)>); 5] = [
+        (
+            "Media chip",
+            cfg.show_media,
+            Rc::new(|c, on| c.show_media = on),
+        ),
         ("Tray", cfg.show_tray, Rc::new(|c, on| c.show_tray = on)),
         ("Microphone", cfg.show_mic, Rc::new(|c, on| c.show_mic = on)),
-        ("Battery", cfg.show_battery, Rc::new(|c, on| c.show_battery = on)),
+        (
+            "Window title",
+            cfg.show_window_title,
+            Rc::new(|c, on| c.show_window_title = on),
+        ),
         ("Clock", cfg.show_clock, Rc::new(|c, on| c.show_clock = on)),
     ];
     let grid = gtk4::Grid::new();

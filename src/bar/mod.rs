@@ -1,17 +1,18 @@
 //! The bottom bar itself: the layer-shell window
 //! on the primary monitor, its generated CSS, and
 //! the assembly of every surface that lives on
-//! it — the left workspace/title widget, the
-//! start button and centred task group, the media
+//! it — the start button at the left end (its tiles
+//! are the workspace indicator), the centred task
+//! group, the media
 //! chip, and the right status cluster — plus the
 //! live application of the Bar settings page
 //! (mode, transparency, height, icon size, widget
 //! visibility, fullscreen autohide).
 //!
 //! Submodules hold the bar's surfaces:
-//! left (workspace/title), tasks (the centred
+//! tasks (the centred
 //! group), status (the right cluster), popovers
-//! (battery and clock/calendar).
+//! (clock/calendar).
 
 pub mod left;
 pub mod popovers;
@@ -31,19 +32,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::apps::{
-    collect_apps, load_launch_counts, load_pins, load_search_history, State,
-};
-use crate::assets::{asset_texture, start_icon_texture, tint_key};
-use crate::{
-    capture, clipboard, cmd_out, cmd_run, control_center, hypr, ipc, overview, panels,
-    pin_to_primary, settings, start_menu, superkey, tray, wallpaper, SHELL_CSS,
+use crate::apps::{State, collect_apps, load_launch_counts, load_pins, load_search_history};
+use crate::assets::{
+    asset_texture, asset_texture_tinted, start_icon_workspace_texture, tint_key,
+    volume_texture,
 };
 use crate::hypr::{Client, HyprEvent};
-use left::{build_left_widget, update_left, LeftWidget};
+use crate::{
+    SHELL_CSS, capture, clipboard, cmd_out, cmd_run, control_center, hypr, ipc, overview, panels,
+    pin_to_primary, settings, start_menu, superkey, tray, wallpaper,
+};
+use left::{TitleColumn, build_title_column, update_title};
 use status::{
-    build_battery_widget, build_caps_chip, build_mic_button, build_status_cluster,
-    start_battery_alerts, update_clock,
+    build_mic_button, build_status_cluster, start_battery_alerts, start_volume_watcher,
+    update_clock,
 };
 use tasks::refresh;
 
@@ -57,7 +59,8 @@ thread_local! {
     /// refresh_bar_theme so they re-bake under the new
     /// colours immediately.
     static BAR_REFRESHERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
-}/// The bar family's colours, generated from the current
+}
+/// The bar family's colours, generated from the current
 /// theme so the bar follows the wallpaper like the
 /// panels do: the bar itself wears the panels' own
 /// background colour (the Control Center's and the
@@ -112,7 +115,6 @@ button.media-chip-btn:active {{ background-color: {bar_surface}; }}
 .bar-clock-hour {{ color: {icon}; font-size: 16px; font-weight: 700; }}
 .bar-clock-min {{ color: {icon}; font-size: 16px; font-weight: 700; }}
 .ws-name {{ color: {text}; }}
-.batt-pct {{ color: {text}; }}
 .win-title-sm {{ color: {text}; }}
 .tray-menu-row {{ background-image: none; background-color: transparent; border: none; box-shadow: none; }}
 .tray-icon-btn {{ background-image: none; background-color: transparent; border: none; box-shadow: none; }}
@@ -181,17 +183,15 @@ struct BarUi {
     window: ApplicationWindow,
     bar: CenterBox,
     cap: crate::cap_slot::CapSlotWidget,
-    left: GtkBox,
-    left_full: LeftWidget,
     cc_pill: GtkBox,
     cc_wifi: Image,
-    cc_bluetooth: Image,
     cc_volume: Image,
+    cc_battery: Image,
+    cc_battery_refresh: Rc<dyn Fn()>,
     rec_orient: Rc<dyn Fn(bool)>,
     clock_box: GtkBox,
     clock_min: Label,
     mic: Button,
-    battery: Button,
     clock: Button,
     state: Rc<RefCell<State>>,
     tasks: GtkBox,
@@ -203,6 +203,7 @@ struct BarUi {
     zone_group: gtk4::SizeGroup,
     zone_push: GtkBox,
     menu_button: Button,
+    title: TitleColumn,
 }
 
 thread_local! {
@@ -228,6 +229,26 @@ pub(crate) fn refresh_app_icons() {
         ui.state.borrow().icon_textures.borrow_mut().clear();
         refresh(&ui.state, &ui.tasks);
     });
+}
+
+/// The start button's centre in its monitor's frame,
+/// with the monitor's logical size: the start menu
+/// seats its card on the button, wherever the bar's
+/// position and mode have put it (an island's left
+/// end moves with its content, so the seat is read
+/// from the live allocation, not assumed).
+pub(crate) fn start_button_seat() -> Option<(i32, i32, i32, i32)> {
+    BAR_UI.with(|slot| {
+        let slot = slot.borrow();
+        let ui = slot.as_ref()?;
+        let geo = ui.window.monitor()?.geometry();
+        let bounds = ui.menu_button.compute_bounds(&ui.window)?;
+        let cx = crate::panels::bar_axis_offset(&ui.window, &geo, true)
+            + (bounds.x() + bounds.width() / 2.0).round() as i32;
+        let cy = crate::panels::bar_axis_offset(&ui.window, &geo, false)
+            + (bounds.y() + bounds.height() / 2.0).round() as i32;
+        Some((cx, cy, geo.width(), geo.height()))
+    })
 }
 
 pub(crate) fn apply_bar_settings() {
@@ -291,9 +312,7 @@ pub(crate) fn apply_bar_settings() {
         // Orientation: the whole bar reflows along
         // its edge. The CenterBox and every zone flip
         // together, the clock pair stacks, the
-        // battery and the Control Center pill stack,
-        // and the workspace widget shrinks to its
-        // number (see left::update_left).
+        // the Control Center pill stacks.
         let vertical = cfg.vertical();
         let orient = if vertical {
             Orientation::Vertical
@@ -351,6 +370,13 @@ pub(crate) fn apply_bar_settings() {
             }
         }
         ui.start_box.set_orientation(orient);
+        ui.title.column.set_visible(!vertical && cfg.show_window_title);
+        update_title(&ui.state, &ui.title);
+        if let Some(mb) = ui.menu_button.parent() {
+            if let Ok(mb) = mb.downcast::<GtkBox>() {
+                mb.set_orientation(orient);
+            }
+        }
         ui.zone_group.set_mode(if vertical {
             gtk4::SizeGroupMode::Vertical
         } else {
@@ -370,7 +396,7 @@ pub(crate) fn apply_bar_settings() {
             // Every mode reserves the bar height plus
             // its edge margin. The island's shadow
             // room above it is not bar height.
-            let reserve = cfg.height + edge_m;
+            let reserve = cfg.height + edge_m + if cfg.mode == M::Attached { 10 } else { 0 };
             ui.window.set_exclusive_zone(reserve);
         }
         ui.zone_push.set_hexpand(!vertical);
@@ -410,37 +436,20 @@ pub(crate) fn apply_bar_settings() {
             ui.clock_min.set_margin_start(0);
             ui.clock_min.set_margin_top(0);
         }
-        if let Some(child) = ui.battery.child() {
-            if let Ok(inner) = child.downcast::<GtkBox>() {
-                inner.set_orientation(orient);
-                // The percentage text is gone from
-                // the bar in every orientation now:
-                // the icon alone carries the charge,
-                // and the popover keeps the full
-                // figures for whoever wants them.
-                let mut w = inner.first_child();
-                while let Some(c) = w {
-                    if c.downcast_ref::<Label>().is_some() {
-                        c.set_visible(false);
-                    }
-                    w = c.next_sibling();
-                }
-            }
-        }
         ui.cc_pill.set_orientation(orient);
         // The pill's inter-glyph gaps ride on
         // margin_start, a logical left margin that
         // does not rotate with the box. Turned
         // vertical, that left margin shoves the
-        // Bluetooth and volume glyphs off the Wi-Fi
+        // volume and battery glyphs off the Wi-Fi
         // glyph's axis by half the gap. Move the gap
         // onto margin_top there, and put it back on
         // margin_start when horizontal.
         let (gap_start, gap_top) = if vertical { (0, 6) } else { (6, 0) };
-        ui.cc_bluetooth.set_margin_start(gap_start);
-        ui.cc_bluetooth.set_margin_top(gap_top);
         ui.cc_volume.set_margin_start(gap_start);
         ui.cc_volume.set_margin_top(gap_top);
+        ui.cc_battery.set_margin_start(gap_start);
+        ui.cc_battery.set_margin_top(gap_top);
         // The Wi-Fi glyph's gap rides on whichever
         // margin runs along the bar's axis, driven by
         // the indicator grow animation (see
@@ -478,25 +487,14 @@ pub(crate) fn apply_bar_settings() {
             gtk4::Align::Fill
         };
         ui.cc_wifi.set_halign(cross);
-        ui.cc_bluetooth.set_halign(cross);
         ui.cc_volume.set_halign(cross);
+        ui.cc_battery.set_halign(cross);
         if let Some(ind) = ui.cc_pill.first_child() {
             ind.set_halign(cross);
             if let Ok(inner) = ind.downcast::<GtkBox>() {
                 inner.set_orientation(orient);
             }
         }
-        // The left widget keeps its badge in both
-        // orientations; only the text column beside
-        // it comes and goes, and the widget centres
-        // itself when the column is gone.
-        ui.left_full.column.set_visible(!vertical);
-        ui.left_full.widget.set_halign(if vertical {
-            gtk4::Align::Center
-        } else {
-            gtk4::Align::Start
-        });
-        update_left(&ui.state, &ui.left_full);
         crate::tray::apply_position();
         crate::media::apply_orientation();
         // Island packs its groups tighter (Sahrul's
@@ -534,35 +532,47 @@ pub(crate) fn apply_bar_settings() {
         if island {
             ui.zone_group.set_mode(gtk4::SizeGroupMode::None);
         }
+        // Pin the window to the monitor's long axis in
+        // every mode. Anchoring both ends is not enough
+        // on its own: gtk-layer-shell renegotiates the
+        // surface to the content's natural length when
+        // that changes, so turning a contextual
+        // indicator (caffeine, mirror, ...) off used to
+        // shrink-wrap an Attached bar to its content at
+        // the left edge, dragging the right cluster and
+        // clock with it. Island already pinned for the
+        // same reason; Attached pins the full length
+        // and Float the length minus its two side
+        // margins, so the pin never runs past the edge.
+        if let Some((mw, mh)) = crate::primary_monitor_logical_size() {
+            let long = if cfg.vertical() { mh } else { mw };
+            let pin = if cfg.mode == crate::barcfg::BarMode::Float {
+                long - 20
+            } else {
+                long
+            };
+            if cfg.vertical() {
+                ui.window.set_size_request(-1, pin.max(0));
+            } else {
+                ui.window.set_size_request(pin.max(0), -1);
+            }
+        }
         // Island cap: keep the shrink-wrapped bar inside
         // the primary monitor with a 12px margin at each
         // end of its long axis, whatever stretches it.
         if island {
-            // Pin the window to the monitor's long axis:
-            // content changes otherwise shrink-wrap the
-            // layer surface to the island at the left edge.
-            if let Some((mw, mh)) = crate::primary_monitor_logical_size() {
-                if cfg.vertical() {
-                    ui.window.set_size_request(-1, mh);
-                } else {
-                    ui.window.set_size_request(mw, -1);
-                }
-            }
             let cap_len = crate::primary_monitor_logical_size()
                 .map(|(mw, mh)| if cfg.vertical() { mh } else { mw } - 24)
                 .unwrap_or(0);
             ui.cap.set_cap(cap_len.max(0), cfg.vertical());
         } else {
-            // The island pin must not leak into float
-            // or attached: a window pinned to the full
-            // monitor width plus float side margins
-            // runs past the right edge.
-            ui.window.set_size_request(-1, -1);
             ui.cap.set_cap(0, cfg.vertical());
         }
-        ui.left.set_visible(cfg.show_workspace);
         ui.mic.set_visible(cfg.show_mic);
-        ui.battery.set_visible(cfg.show_battery);
+        // The battery glyph lives in the pill now
+        // and always shows; its refresh owns the
+        // orientation of the mark.
+        (ui.cc_battery_refresh)();
         ui.clock.set_visible(cfg.show_clock);
         crate::tray::refresh_visibility();
         crate::media::poke_chip_refresh();
@@ -710,12 +720,11 @@ pub(crate) fn build_bar(app: &Application) {
     // restart. The monitor only wakes on a change.
     {
         let watch_state = state.clone();
-        for dir in [
-            "/usr/share/applications",
-            "/usr/local/share/applications",
-        ] {
+        for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
             let file = gio::File::for_path(dir);
-            if let Ok(monitor) = file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+            if let Ok(monitor) =
+                file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+            {
                 let st = watch_state.clone();
                 monitor.connect_changed(move |_, _, _, _| {
                     st.borrow_mut().db = collect_apps();
@@ -726,7 +735,9 @@ pub(crate) fn build_bar(app: &Application) {
         if let Some(home) = std::env::var_os("HOME") {
             let dir = std::path::Path::new(&home).join(".local/share/applications");
             let file = gio::File::for_path(&dir);
-            if let Ok(monitor) = file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>) {
+            if let Ok(monitor) =
+                file.monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
+            {
                 let st = watch_state.clone();
                 monitor.connect_changed(move |_, _, _, _| {
                     st.borrow_mut().db = collect_apps();
@@ -753,18 +764,18 @@ pub(crate) fn build_bar(app: &Application) {
     let menu_box = GtkBox::new(Orientation::Horizontal, 0);
     let menu_button = Button::new();
     menu_button.add_css_class("flat-btn");
-    // The start button's background is as wide as a task
-    // button's (icon 24 + 10px each side = 44, matching the
-    // centre apps' 30 + 7px each side), so its hover and
-    // open highlight sit in proportion with the task area.
+    // The start button now anchors the bar's left end
+    // (it replaced the workspace widget there), so its
+    // mark is sized like a task icon: 30px, up from the
+    // 24 it carried inside the centre group.
     menu_button.add_css_class("start-btn");
     let menu_icon = Image::new();
-    if let Some(mark) = start_icon_texture() {
+    if let Some(mark) = start_icon_workspace_texture(hypr::active_workspace()) {
         menu_icon.set_paintable(Some(&mark));
     } else {
         menu_icon.set_icon_name(Some("view-app-grid-symbolic"));
     }
-    menu_icon.set_pixel_size(24);
+    menu_icon.set_pixel_size(30);
     // In a vertical bar the start button must
     // stretch across its box or its glyph sits left
     // of the app column's axis; in a horizontal bar
@@ -844,6 +855,11 @@ pub(crate) fn build_bar(app: &Application) {
     // the notifications page is a swipe away inside the panel.
     let cluster = build_status_cluster();
     (cluster.refresh)();
+    // Volume changes land on the pill the moment the
+    // audio server reports them; the slow timer below
+    // stays as the fallback for Wi-Fi and a dead
+    // watcher, not as the volume's only clock.
+    start_volume_watcher(cluster.refresh_volume.clone());
 
     let cc_button = Button::new();
     cc_button.add_css_class("flat-btn");
@@ -886,8 +902,10 @@ pub(crate) fn build_bar(app: &Application) {
         });
     }
 
-    // Radios and volume also change outside the panel (volume keys,
-    // network drops); a slow timer keeps the glyphs honest.
+    // Radios also change outside the panel (network
+    // drops); a slow timer keeps the glyphs honest.
+    // Volume rides its own audio-event watcher above,
+    // with this timer as a stale-state safety net.
     let timer_refresh = cluster.refresh.clone();
     glib::timeout_add_seconds_local(10, move || {
         timer_refresh();
@@ -972,26 +990,15 @@ pub(crate) fn build_bar(app: &Application) {
     let system_zone = GtkBox::new(Orientation::Horizontal, 0);
     system_zone.set_valign(gtk4::Align::Center);
     system_zone.append(&tray.button);
-    // Microphone, then battery, then the Control Center pill:
-    // the QML bar's order (mic just left of the battery), with
-    // the battery immediately left of the pill as asked.
+    // Microphone, then the Control Center pill, whose
+    // glyphs are Wi-Fi, volume and the battery.
     let (mic_button, mic_refresh) = build_mic_button();
     mic_refresh();
     system_zone.append(&mic_button);
-    // Caps Lock chip: appears next to the mic while
-    // Caps is engaged (polled from the keyboard LED).
-    let caps_chip = build_caps_chip();
-    system_zone.append(&caps_chip);
-    let (battery_widget, battery_refresh) = build_battery_widget();
-    battery_refresh();
+    let battery_refresh = cluster.battery_refresh.clone();
     start_battery_alerts(app);
     crate::ota::start();
     crate::colorexport::start();
-    {
-        let app = app.clone();
-        battery_widget.connect_clicked(move |btn| popovers::toggle_battery(&app, btn));
-    }
-    system_zone.append(&battery_widget);
     {
         let refresh = mic_refresh.clone();
         let indicators = cluster.refresh_indicators.clone();
@@ -1018,7 +1025,7 @@ pub(crate) fn build_bar(app: &Application) {
             list.push(cluster.refresh.clone());
             let menu_icon2 = menu_icon.clone();
             let start_refresh: Rc<dyn Fn()> = Rc::new(move || {
-                if let Some(mark) = start_icon_texture() {
+                if let Some(mark) = start_icon_workspace_texture(hypr::active_workspace()) {
                     menu_icon2.set_paintable(Some(&mark));
                 }
             });
@@ -1028,22 +1035,27 @@ pub(crate) fn build_bar(app: &Application) {
     system_zone.append(&cc_button);
     system_zone.append(&clock_button);
 
-    // Left end: the two-row widget the user specced, workspace
-    // over window title. The start button leaves the left end
-    // and joins the apps in the centre, Windows 11 style.
-    let left_widget = build_left_widget();
-
+    // Centre: the apps alone, truly centred now that
+    // the start button has left the group.
     let center_zone = GtkBox::new(Orientation::Horizontal, 4);
     center_zone.set_valign(gtk4::Align::Center);
-    center_zone.append(&menu_box);
     center_zone.append(&tasks);
 
-    // Start slot: the workspace widget, then the
-    // media chip (MPRIS) to its right — the placement
-    // Sahrul specified, left of the centred apps.
+    // Start slot: the start button at the bar's left
+    // end, where the workspace widget used to sit —
+    // its tiles and star are the workspace indicator
+    // now, so the number badge is gone, but the
+    // two-line column (app name over window title)
+    // stays beside it. The media chip (MPRIS) stays
+    // to its right.
     let media_chip = crate::media::build_bar_chip(app, &window);
+    // The focused window's app name over its title,
+    // two lines beside the start button, as the old
+    // left widget had them.
+    let title_label = build_title_column();
     let start_box = GtkBox::new(Orientation::Horizontal, 10);
-    start_box.append(&left_widget.widget);
+    start_box.append(&menu_box);
+    start_box.append(&title_label.column);
     start_box.append(&media_chip);
     // Empty spacers flanking the centred app group,
     // widened only in Island mode (see apply_bar_settings).
@@ -1092,8 +1104,7 @@ pub(crate) fn build_bar(app: &Application) {
         let bar_ref = bar.clone();
         let last = std::cell::Cell::new((i32::MIN, 0, 0, 0));
         window.add_tick_callback(move |win, _clock| {
-            let island =
-                crate::barcfg::get().mode == crate::barcfg::BarMode::Island;
+            let island = crate::barcfg::get().mode == crate::barcfg::BarMode::Island;
             let rect = if island {
                 let alloc = bar_ref.allocation();
                 let (ox, oy) = bar_ref
@@ -1113,9 +1124,7 @@ pub(crate) fn build_bar(app: &Application) {
                 if let Some(surface) = win.surface() {
                     if island {
                         let region = gtk4::cairo::Region::create_rectangle(
-                            &gtk4::cairo::RectangleInt::new(
-                                rect.0, rect.1, rect.2, rect.3,
-                            ),
+                            &gtk4::cairo::RectangleInt::new(rect.0, rect.1, rect.2, rect.3),
                         );
                         surface.set_input_region(Some(&region));
                     } else {
@@ -1132,17 +1141,15 @@ pub(crate) fn build_bar(app: &Application) {
             window: window.clone(),
             bar: bar.clone(),
             cap: cap.clone(),
-            left: left_widget.widget.clone(),
-            left_full: left_widget.clone(),
             cc_pill: cluster.widget.clone(),
             cc_wifi: cluster.wifi.clone(),
-            cc_bluetooth: cluster.bluetooth.clone(),
             cc_volume: cluster.volume.clone(),
+            cc_battery: cluster.battery.clone(),
+            cc_battery_refresh: cluster.battery_refresh.clone(),
             rec_orient: cluster.orient_rec.clone(),
             clock_box: clock_box.clone(),
             clock_min: clock_min.clone(),
             mic: mic_button.clone(),
-            battery: battery_widget.clone(),
             clock: clock_button.clone(),
             state: state.clone(),
             tasks: tasks.clone(),
@@ -1154,6 +1161,7 @@ pub(crate) fn build_bar(app: &Application) {
             zone_group,
             zone_push,
             menu_button: menu_button.clone(),
+            title: title_label.clone(),
         });
     });
     apply_bar_settings();
@@ -1213,15 +1221,9 @@ pub(crate) fn build_bar(app: &Application) {
     upload.append(&upload_label);
     upload.set_visible(false);
     bar_overlay.add_overlay(&upload);
-    let dt = gtk4::DropTarget::new(
-        gdk::FileList::static_type(),
-        gdk::DragAction::COPY,
-    );
+    let dt = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     dt.set_preload(true);
-    dt.set_types(&[
-        gdk::FileList::static_type(),
-        String::static_type(),
-    ]);
+    dt.set_types(&[gdk::FileList::static_type(), String::static_type()]);
     let up = upload.clone();
     let lbl = upload_label.clone();
     let cap_size = bar.clone();
@@ -1281,10 +1283,7 @@ pub(crate) fn build_bar(app: &Application) {
         let mut sent = false;
         for path in paths {
             if path.is_file() {
-                crate::hyprconnect::send_file_with_feedback(
-                    device.clone(),
-                    path,
-                );
+                crate::hyprconnect::send_file_with_feedback(device.clone(), path);
                 sent = true;
             }
         }
@@ -1303,37 +1302,46 @@ pub(crate) fn build_bar(app: &Application) {
 
     // Initial population, then live updates from the event socket.
     refresh(&state, &tasks);
-    update_left(&state, &left_widget);
+    update_title(&state, &title_label);
     let (tx, rx) = async_channel::unbounded::<HyprEvent>();
     std::thread::spawn(move || hypr::event_listener(tx));
     let state_events = state.clone();
-    let left_events = left_widget.clone();
+    let start_icon_events = menu_icon.clone();
+    let title_events = title_label.clone();
     glib::MainContext::default().spawn_local(async move {
         while let Ok(event) = rx.recv().await {
             match event {
                 HyprEvent::WindowsChanged => {
                     refresh(&state_events, &tasks);
-                    update_left(&state_events, &left_events);
+                    update_title(&state_events, &title_events);
                 }
                 HyprEvent::ActiveChanged(address) => {
                     state_events.borrow_mut().active_address = address;
                     refresh(&state_events, &tasks);
-                    update_left(&state_events, &left_events);
+                    update_title(&state_events, &title_events);
                 }
                 HyprEvent::WorkspaceChanged => {
-                    update_left(&state_events, &left_events);
+                    // The start mark is the workspace
+                    // indicator: relight its tiles for the
+                    // workspace just switched to.
+                    if let Some(mark) = start_icon_workspace_texture(hypr::active_workspace()) {
+                        start_icon_events.set_paintable(Some(&mark));
+                    }
+                    update_title(&state_events, &title_events);
                 }
             }
         }
     });
 
-    // The on-screen display for the volume and brightness keys:
+    // The on-screen display for the volume and brightness keys
+    // and for Caps Lock changes:
     // a pill at the bottom centre, icon plus level bar plus
     // percentage, gone again after a second and a half. The
     // keys are bound to this binary's --osd client mode, which
     // lands here as an IPC command; the shell performs the
     // change itself (the same wpctl and brightnessctl calls the
     // Control Center makes) and then shows the result.
+    let osd_volume_refresh = cluster.refresh_volume.clone();
     let osd_show: Rc<dyn Fn(&str)> = {
         let window = ApplicationWindow::builder()
             .application(app)
@@ -1388,16 +1396,42 @@ pub(crate) fn build_bar(app: &Application) {
             "brightness-medium",
             "brightness-high",
         ];
+        // Volume bands use the redesigned speaker;
+        // brightness keeps its bundled glyphs.
+        let bake_osd = || -> HashMap<&'static str, gdk::Texture> {
+            let mut map: HashMap<&'static str, gdk::Texture> = OSD_NAMES
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| {
+                    let tex = if i < 4 {
+                        volume_texture(i as u8, None)
+                    } else {
+                        asset_texture(n)
+                    };
+                    tex.map(|t| (*n, t))
+                })
+                .collect();
+            // Caps Lock wears the bundled lock glyph: the
+            // full icon tint while engaged, the muted text
+            // tint while off, so the two states read apart
+            // at a glance next to their labels.
+            if let Some(tex) = asset_texture("set-lock") {
+                map.insert("caps-on", tex);
+            }
+            let m = crate::theme::load_theme().text_muted;
+            if let Some(tex) =
+                asset_texture_tinted("set-lock", (m.0 as f32, m.1 as f32, m.2 as f32))
+            {
+                map.insert("caps-off", tex);
+            }
+            map
+        };
         let osd_textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> =
-            Rc::new(RefCell::new(
-                OSD_NAMES
-                    .iter()
-                    .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-                    .collect(),
-            ));
+            Rc::new(RefCell::new(bake_osd()));
         let osd_built = Rc::new(Cell::new(tint_key()));
         Rc::new(move |kind: &str| {
             let is_volume = kind.starts_with("volume");
+            let is_caps = kind.starts_with("caps");
             match kind {
                 "volume-up" => cmd_run(
                     "wpctl",
@@ -1407,24 +1441,24 @@ pub(crate) fn build_bar(app: &Application) {
                     "wpctl",
                     &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%-"],
                 ),
-                "volume-mute" => {
-                    cmd_run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-                }
+                "volume-mute" => cmd_run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
                 "brightness-up" => cmd_run("brightnessctl", &["set", "5%+"]),
                 "brightness-down" => cmd_run("brightnessctl", &["set", "5%-"]),
+                // Caps changes nothing here; the watcher
+                // below only reports the LED's new state.
+                "caps-on" | "caps-off" => {}
                 _ => return,
             }
             if osd_built.get() != tint_key() {
-                *osd_textures.borrow_mut() = OSD_NAMES
-                    .iter()
-                    .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-                    .collect();
+                *osd_textures.borrow_mut() = bake_osd();
                 osd_built.set(tint_key());
             }
             let osd_textures = osd_textures.borrow();
-            let (fraction, muted) = if is_volume {
-                let out = cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
-                    .unwrap_or_default();
+            let (fraction, muted) = if is_caps {
+                (if kind == "caps-on" { 1.0 } else { 0.0 }, false)
+            } else if is_volume {
+                let out =
+                    cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).unwrap_or_default();
                 let vol = out
                     .split_whitespace()
                     .nth(1)
@@ -1442,14 +1476,26 @@ pub(crate) fn build_bar(app: &Application) {
                 (pct / 100.0, false)
             };
             let pct = (fraction * 100.0).round() as i32;
-            if is_volume {
-                // The QML OSD's bands: thirds, with the off
-                // glyph carrying mute and zero.
+            if is_caps {
+                if let Some(texture) = osd_textures.get(kind) {
+                    icon.set_paintable(Some(texture));
+                }
+                label.set_text(if kind == "caps-on" {
+                    "Caps On"
+                } else {
+                    "Caps Off"
+                });
+            } else if is_volume {
+                // The pill follows the key press at once,
+                // not at the watcher's next event.
+                osd_volume_refresh();
+                // The OSD's bands: high from 60%, with the
+                // off glyph carrying mute and zero.
                 let name = if muted || pct == 0 {
                     "volume-off"
                 } else if pct <= 33 {
                     "volume-low"
-                } else if pct <= 66 {
+                } else if pct < 60 {
                     "volume-medium"
                 } else {
                     "volume-high"
@@ -1482,16 +1528,31 @@ pub(crate) fn build_bar(app: &Application) {
             hide_gen.set(generation);
             let gen_check = hide_gen.clone();
             let win = window.clone();
-            glib::timeout_add_local_once(
-                std::time::Duration::from_millis(1500),
-                move || {
-                    if gen_check.get() == generation {
-                        win.set_visible(false);
-                    }
-                },
-            );
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                if gen_check.get() == generation {
+                    win.set_visible(false);
+                }
+            });
         })
     };
+
+    // Caps Lock lives in the OSD only, no bar chip: poll
+    // the keyboard LED (see crate::caps) and flash the
+    // pill on every change. The starting state is taken
+    // as-is, so shell start never flashes it. A tiny file
+    // read a few times a second is the whole cost.
+    {
+        let caps_state = Rc::new(Cell::new(crate::caps::is_on()));
+        let osd = osd_show.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let on = crate::caps::is_on();
+            if on != caps_state.get() {
+                caps_state.set(on);
+                osd(if on { "caps-on" } else { "caps-off" });
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     // IPC commands from keybinds and scripts (see src/ipc.rs):
     // the SUPER tap bind re-invokes this binary with

@@ -15,8 +15,8 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Grid, Image, Label,
-    Orientation, RecentManager, ScrolledWindow, Stack, StackTransitionType,
+    Application, ApplicationWindow, Box as GtkBox, Button, Entry, Grid, Image, Label, Orientation,
+    RecentManager, ScrolledWindow, Stack, StackTransitionType,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use crate::apps::{note_launch, note_search_launch, AppEntry, State};
+use crate::apps::{AppEntry, State, note_launch, note_search_launch};
 use crate::bar::tasks::task_icon;
 
 pub struct StartMenu {
@@ -145,10 +145,30 @@ fn set_nav_state(btn: &Button, img: &Image, name: &str, on: bool) {
 /// the search entry currently holds.
 fn set_page(ui: &Rc<Ui>, page: SmPage) {
     *ui.page.borrow_mut() = page;
-    set_nav_state(&ui.nav_search_btn, &ui.nav_search_img, "sm-search", page == SmPage::Search);
-    set_nav_state(&ui.nav_files_btn, &ui.nav_files_img, "sm-files", page == SmPage::Files);
-    set_nav_state(&ui.nav_apps_btn, &ui.nav_apps_img, "sm-apps", page == SmPage::Apps);
-    set_nav_state(&ui.nav_clip_btn, &ui.nav_clip_img, "sm-clipboard", page == SmPage::Clipboard);
+    set_nav_state(
+        &ui.nav_search_btn,
+        &ui.nav_search_img,
+        "sm-search",
+        page == SmPage::Search,
+    );
+    set_nav_state(
+        &ui.nav_files_btn,
+        &ui.nav_files_img,
+        "sm-files",
+        page == SmPage::Files,
+    );
+    set_nav_state(
+        &ui.nav_apps_btn,
+        &ui.nav_apps_img,
+        "sm-apps",
+        page == SmPage::Apps,
+    );
+    set_nav_state(
+        &ui.nav_clip_btn,
+        &ui.nav_clip_img,
+        "sm-clipboard",
+        page == SmPage::Clipboard,
+    );
     match page {
         SmPage::Search => {
             ui.search.set_placeholder_text(Some("Search anything..."));
@@ -172,7 +192,12 @@ fn set_page(ui: &Rc<Ui>, page: SmPage) {
                 let u = ui.clone();
                 Rc::new(move |e: Rc<AppEntry>| launch(&u, &e))
             };
-            ui.apps.reload(&shown_apps(&ui.state), &ui.state, &launch_cb, &ui.on_pins_changed);
+            ui.apps.reload(
+                &shown_apps(&ui.state),
+                &ui.state,
+                &launch_cb,
+                &ui.on_pins_changed,
+            );
         }
         SmPage::Clipboard => {
             ui.search.set_placeholder_text(Some("Search clipboard..."));
@@ -277,12 +302,8 @@ fn special_dir(dir: glib::UserDirectory, fallback: &str) -> PathBuf {
 
 fn rebuild_results(ui: &Rc<Ui>, query: &str) {
     let history = ui.state.borrow().search_history.clone();
-    let hits = crate::search::search_apps(
-        &shown_apps(&ui.state),
-        query,
-        &history,
-        crate::unix_now(),
-    );
+    let hits =
+        crate::search::search_apps(&shown_apps(&ui.state), query, &history, crate::unix_now());
     clear(&ui.results);
     ui.selected.set(0);
     for (i, hit) in hits.iter().enumerate() {
@@ -400,10 +421,8 @@ fn rebuild_recent(ui: &Rc<Ui>) {
         let window = ui.window.clone();
         let uri = info.uri().to_string();
         btn.connect_clicked(move |_| {
-            let _ = gio::AppInfo::launch_default_for_uri(
-                &uri,
-                Option::<&gio::AppLaunchContext>::None,
-            );
+            let _ =
+                gio::AppInfo::launch_default_for_uri(&uri, Option::<&gio::AppLaunchContext>::None);
             request_hide();
         });
         ui.recent.append(&btn);
@@ -484,11 +503,7 @@ fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
         side,
         side,
     );
-    let scaled = cropped.scale_simple(
-        size,
-        size,
-        gtk4::gdk_pixbuf::InterpType::Bilinear,
-    )?;
+    let scaled = cropped.scale_simple(size, size, gtk4::gdk_pixbuf::InterpType::Bilinear)?;
     let surface =
         gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, size, size).ok()?;
     let ctx = gtk4::cairo::Context::new(&surface).ok()?;
@@ -500,14 +515,16 @@ fn round_face_texture(path: &PathBuf, size: i32) -> Option<gtk4::gdk::Texture> {
     drop(ctx);
     let stride = surface.stride() as usize;
     let data = surface.take_data().ok()?;
-    Some(gtk4::gdk::MemoryTexture::new(
-        size,
-        size,
-        gtk4::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-        &glib::Bytes::from_owned(data.to_vec()),
-        stride,
+    Some(
+        gtk4::gdk::MemoryTexture::new(
+            size,
+            size,
+            gtk4::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+            &glib::Bytes::from_owned(data.to_vec()),
+            stride,
+        )
+        .upcast(),
     )
-    .upcast())
 }
 
 fn open_path(path: PathBuf) {
@@ -580,7 +597,6 @@ fn muted_tint() -> (f32, f32, f32) {
     (m.0 as f32, m.1 as f32, m.2 as f32)
 }
 
-
 /// One bundled start-menu glyph as an image: the full icon
 /// tint, or the muted tint for inactive and decorative seats.
 fn glyph_img(name: &str, size: i32, muted: bool) -> Image {
@@ -644,11 +660,8 @@ fn qa_row(ui: &Rc<Ui>, icon: &str, label: &str, path: PathBuf) -> (Button, Image
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     row.append(&spacer);
-    let arrow = crate::control_center::glyph_image(
-        "right-arrow",
-        crate::theme::load_theme().icon,
-        15,
-    );
+    let arrow =
+        crate::control_center::glyph_image("right-arrow", crate::theme::load_theme().icon, 15);
     crate::control_center::register_dynamic_icon(&arrow, "right-arrow");
     arrow.set_valign(gtk4::Align::Center);
     row.append(&arrow);
@@ -667,10 +680,14 @@ pub(crate) mod cover_picture;
 
 mod files;
 
-/// Seat the menu card against the bar's current
-/// edge: centred along the bar's long axis, hugging
-/// the bar's side, popping from the side the bar
-/// stands on.
+/// Seat the menu card on the start button: the card
+/// centres on the button along the bar's long axis
+/// (clamped to the output's edges, so at the bar's
+/// left end it hugs the wall), hugs the bar's side,
+/// and pops from the button's spot. The seat is read
+/// from the button's live allocation, so every bar
+/// position and mode — an island's moving left end
+/// included — lands the card on the button.
 fn place_sm(ui: &Rc<Ui>) {
     use crate::barcfg::BarPos as P;
     let win = &ui.window;
@@ -681,21 +698,65 @@ fn place_sm(ui: &Rc<Ui>) {
         win.set_anchor(edge, true);
     }
     let card = &ui.card_bg;
-    let (top_vexpand, tail_vexpand, halign, ms, me, mt, mb, ax, ay) =
-        match crate::barcfg::get().position {
-            P::Bottom => (true, false, gtk4::Align::Center, 0, 0, 0, 10, 0.5, 1.0),
-            P::Top => (false, true, gtk4::Align::Center, 0, 0, 10, 0, 0.5, 0.0),
-            P::Left => (true, true, gtk4::Align::Start, 12, 0, 0, 0, 0.0, 0.5),
-            P::Right => (true, true, gtk4::Align::End, 0, 12, 0, 0, 1.0, 0.5),
-        };
-    ui.backdrop_spacer.set_vexpand(top_vexpand);
-    ui.backdrop_tail.set_vexpand(tail_vexpand);
-    card.set_halign(halign);
-    card.set_margin_start(ms);
-    card.set_margin_end(me);
-    card.set_margin_top(mt);
-    card.set_margin_bottom(mb);
-    card.set_anchor(ax, ay);
+    let pos = crate::barcfg::get().position;
+    let seat = crate::bar::start_button_seat();
+    match pos {
+        P::Bottom | P::Top => {
+            let bottom = pos == P::Bottom;
+            ui.backdrop_spacer.set_vexpand(bottom);
+            ui.backdrop_spacer.set_size_request(-1, -1);
+            ui.backdrop_tail.set_vexpand(!bottom);
+            card.set_margin_top(if bottom { 0 } else { 10 });
+            card.set_margin_bottom(if bottom { 10 } else { 0 });
+            card.set_margin_end(0);
+            match seat {
+                Some((cx, _, geo_w, _)) => {
+                    let nat = card.measure(gtk4::Orientation::Horizontal, -1).1;
+                    let margin = (cx - nat / 2).clamp(8, (geo_w - nat - 8).max(8));
+                    let frac = ((cx - margin) as f32 / nat.max(1) as f32).clamp(0.0, 1.0);
+                    card.set_halign(gtk4::Align::Start);
+                    card.set_margin_start(margin);
+                    card.set_anchor(frac, if bottom { 1.0 } else { 0.0 });
+                }
+                None => {
+                    card.set_halign(gtk4::Align::Center);
+                    card.set_margin_start(0);
+                    card.set_anchor(0.5, if bottom { 1.0 } else { 0.0 });
+                }
+            }
+        }
+        P::Left | P::Right => {
+            let left = pos == P::Left;
+            card.set_halign(if left {
+                gtk4::Align::Start
+            } else {
+                gtk4::Align::End
+            });
+            card.set_margin_start(if left { 12 } else { 0 });
+            card.set_margin_end(if left { 0 } else { 12 });
+            card.set_margin_top(0);
+            card.set_margin_bottom(0);
+            match seat {
+                Some((_, cy, _, geo_h)) => {
+                    let nat = card.measure(gtk4::Orientation::Vertical, -1).1
+                        + card.margin_top()
+                        + card.margin_bottom();
+                    let top = (cy - nat / 2).clamp(8, (geo_h - nat - 8).max(8));
+                    let frac = ((cy - top) as f32 / nat.max(1) as f32).clamp(0.0, 1.0);
+                    ui.backdrop_spacer.set_vexpand(false);
+                    ui.backdrop_spacer.set_size_request(-1, top);
+                    ui.backdrop_tail.set_vexpand(true);
+                    card.set_anchor(if left { 0.0 } else { 1.0 }, frac);
+                }
+                None => {
+                    ui.backdrop_spacer.set_vexpand(true);
+                    ui.backdrop_spacer.set_size_request(-1, -1);
+                    ui.backdrop_tail.set_vexpand(true);
+                    card.set_anchor(if left { 0.0 } else { 1.0 }, 0.5);
+                }
+            }
+        }
+    }
 }
 
 pub fn build_start_menu(

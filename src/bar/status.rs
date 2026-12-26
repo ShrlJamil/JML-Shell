@@ -1,12 +1,12 @@
 //! The bar's right-hand status cluster: mic, the
-//! caps indicator, battery, the Control Center
-//! pill and the two-row clock, with the battery
-//! and clock popovers one click away. The task
+//! Control Center pill
+//! (Wi-Fi, volume and the battery) and the
+//! two-row clock, with the clock popover one
+//! click away. The task
 //! indicator's slide/fade driver also lives here;
 //! the task group animates its dots through it.
 
 use gtk4::gdk;
-use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, Image, Label, Orientation};
@@ -15,23 +15,164 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::assets::{
-    asset_texture, asset_texture_charge_fill, asset_texture_fitted, asset_texture_two_tone,
-    glyph_tint, tint_key,
+    asset_texture, asset_texture_fitted, battery_texture, caffeine_texture, tint_key,
+    volume_texture, wifi_texture, WifiState,
 };
 use crate::{cmd_out, state_json_path};
 use crate::grow_slot;
 
+/// The volume ladder's glyph names, low to high; the
+/// first carries mute and zero.
+const CLUSTER_NAMES: [&str; 4] = [
+    "volume-off",
+    "volume-low",
+    "volume-medium",
+    "volume-high",
+];
+
+/// Bake the volume ladder in the palette's current
+/// icon colour.
+fn bake_volume_textures() -> HashMap<&'static str, gdk::Texture> {
+    CLUSTER_NAMES
+        .iter()
+        .enumerate()
+        .filter_map(|(level, name)| {
+            volume_texture(level as u8, None).map(|t| (*name, t))
+        })
+        .collect()
+}
+
+/// The speaker band for one `wpctl get-volume` reply:
+/// high from 60%, with the off glyph carrying mute
+/// and zero.
+fn volume_band(out: Option<&str>) -> &'static str {
+    let Some(out) = out else {
+        return "volume-off";
+    };
+    let level = out
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let pct = (level * 100.0) as i32;
+    if out.contains("MUTED") || pct <= 0 {
+        "volume-off"
+    } else if pct < 34 {
+        "volume-low"
+    } else if pct < 60 {
+        "volume-medium"
+    } else {
+        "volume-high"
+    }
+}
+
+/// Whether one `pactl subscribe` line can move the
+/// pill's speaker: a sink's volume or mute, the
+/// default sink switching (a server change), or a
+/// sink arriving or leaving. Sink-input and source
+/// traffic is other surfaces' business.
+fn audio_event_relevant(line: &str) -> bool {
+    line.contains(" on sink ")
+        || line.contains(" on server")
+        || line.contains(" on card ")
+}
+
+/// Watch the audio server for volume changes and
+/// poke the pill's speaker the moment one lands,
+/// instead of leaving it to the bar's slow poll:
+/// volume keys, external wpctl/pactl, the Control
+/// Center slider and default-sink switches all
+/// surface here as sink or server events. One
+/// `pactl subscribe` child, bound to the shell's
+/// lifetime with PR_SET_PDEATHSIG so a restart or
+/// crash leaves no orphan behind; if the audio
+/// server itself restarts the child exits and the
+/// watcher reconnects after a short backoff. Events
+/// are coalesced over a few tens of milliseconds (a
+/// slider drag fires a stream of them) and the
+/// refresh itself repaints only on a band change.
+pub(crate) fn start_volume_watcher(refresh_volume: Rc<dyn Fn()>) {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut backoff = std::time::Duration::from_millis(500);
+        loop {
+            let mut cmd = std::process::Command::new("pactl");
+            cmd.arg("subscribe")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    if let Some(stdout) = child.stdout.take() {
+                        let reader = std::io::BufReader::new(stdout);
+                        for line in reader.lines() {
+                            let Ok(line) = line else { break };
+                            backoff = std::time::Duration::from_millis(500);
+                            if audio_event_relevant(&line) {
+                                let _ = tx.try_send(());
+                            }
+                        }
+                    }
+                    let _ = child.wait();
+                }
+                Err(_) => {}
+            }
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+        }
+    });
+    let generation: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+    glib::MainContext::default().spawn_local(async move {
+        while rx.recv().await.is_ok() {
+            while rx.try_recv().is_ok() {}
+            let stamp = generation.get() + 1;
+            generation.set(stamp);
+            let generation = generation.clone();
+            let refresh_volume = refresh_volume.clone();
+            glib::timeout_add_local_once(
+                std::time::Duration::from_millis(60),
+                move || {
+                    if generation.get() == stamp {
+                        refresh_volume();
+                    }
+                },
+            );
+        }
+    });
+}
+
 pub(crate) struct StatusCluster {
     pub(crate) widget: GtkBox,
     pub(crate) refresh: Rc<dyn Fn()>,
+    /// Re-reads only the output volume and repaints
+    /// the speaker glyph when its band or mute state
+    /// moved; the audio event watcher and the OSD
+    /// call it so the pill tracks volume changes the
+    /// moment they happen, wherever they came from.
+    pub(crate) refresh_volume: Rc<dyn Fn()>,
     pub(crate) refresh_indicators: Rc<dyn Fn()>,
-    /// The Wi-Fi, Bluetooth and volume glyphs, whose
+    /// The Wi-Fi, volume and battery glyphs, whose
     /// gap margins and cross-axis alignment the bar
     /// re-aims when it turns vertical (see
     /// apply_bar_settings).
     pub(crate) wifi: Image,
-    pub(crate) bluetooth: Image,
     pub(crate) volume: Image,
+    pub(crate) battery: Image,
+    /// Re-reads the battery and repaints its icon
+    /// when the charge, the charging state or the
+    /// palette moved; the bar's slow poll and theme
+    /// refresh call it.
+    pub(crate) battery_refresh: Rc<dyn Fn()>,
     /// Re-aims the record chip for the bar's
     /// orientation: rotated a quarter turn on a
     /// vertical bar, so its length runs down the
@@ -154,9 +295,10 @@ fn drive_indicator(
     });
 }
 
-/// The Control Center trigger: Wi-Fi, Bluetooth and volume glyphs in
-/// a row inside one pill button (the Quickshell bar's status cluster),
-/// each following live system state.
+/// The Control Center trigger: Wi-Fi, volume and battery
+/// glyphs in a row inside one pill button, each following
+/// live system state. Bluetooth left the pill when the
+/// battery moved in; it lives in the panel itself.
 /// The first battery under /sys/class/power_supply, as
 /// (percent, status): the widget's whole data source.
 pub(crate) fn read_battery() -> Option<(i32, String)> {
@@ -176,187 +318,10 @@ pub(crate) fn read_battery() -> Option<(i32, String)> {
     None
 }
 
-/// The bar's battery widget, a port of the QML BatteryWidget:
-/// the Microsoft Fluent glyph ladder from the bundled assets
-/// (battery-0 .. battery-9 in 10% floor steps, battery-full
-/// at 100, the charge glyph while charging), accent-tinted
-/// while charging or critically low (discharging at 15% or
-/// under), with the percentage beside the glyph. The QML
-/// A click opens the battery popover (the popovers
-/// module), which shows the estimate and health rows.
-pub(crate) fn build_battery_widget() -> (Button, Rc<dyn Fn()>) {
-    let widget = GtkBox::new(Orientation::Horizontal, 3);
-    widget.set_valign(gtk4::Align::Center);
-    let image = Image::new();
-    image.set_pixel_size(24);
-    let label = Label::new(None);
-    label.add_css_class("batt-pct");
-    widget.append(&image);
-    widget.append(&label);
-
-    const NAMES: [&str; 12] = [
-        "battery-0",
-        "battery-1",
-        "battery-2",
-        "battery-3",
-        "battery-4",
-        "battery-5",
-        "battery-6",
-        "battery-7",
-        "battery-8",
-        "battery-9",
-        "battery-full",
-        "battery-charge",
-    ];
-    // Three ladders of two-tone textures: the shell
-    // always takes the glyph tint, the fill takes the
-    // tint too at a healthy charge, amber at 30% and
-    // red at 20% (his thresholds). The ladders are
-    // baked textures, so they live behind RefCells:
-    // when the palette moves, the refresh rebuilds
-    // them under the new colours instead of leaving
-    // the glyphs at the old tint.
-    const AMBER: (f32, f32, f32) = (255.0, 214.0, 10.0);
-    const RED: (f32, f32, f32) = (255.0, 69.0, 58.0);
-    let build_ladder = |inner: (f32, f32, f32)| {
-        NAMES
-            .iter()
-            .filter_map(|n| asset_texture_two_tone(n, glyph_tint(), inner).map(|t| (*n, t)))
-            .collect::<HashMap<&'static str, gdk::Texture>>()
-    };
-    let plain = Rc::new(RefCell::new(build_ladder(glyph_tint())));
-    let amber = Rc::new(RefCell::new(build_ladder(AMBER)));
-    let red = Rc::new(RefCell::new(build_ladder(RED)));
-    // Charging textures are generated per stage
-    // instead of living in a ladder: the charge
-    // glyph ships empty and its fill is painted in,
-    // so the cache holds the composites.
-    let charge_cache: Rc<RefCell<HashMap<i32, gdk::Texture>>> =
-        Rc::new(RefCell::new(HashMap::new()));
-    let built_key = Rc::new(Cell::new(tint_key()));
-
-    let button = Button::new();
-    button.add_css_class("flat-btn");
-    button.add_css_class("cluster-btn");
-    button.add_css_class("side-chip");
-    button.set_child(Some(&widget));
-    button.set_size_request(-1, 34);
-    let refresh: Rc<dyn Fn()> = {
-        let widget = button.clone();
-        Rc::new(move || {
-            let Some((percent, status)) = read_battery() else {
-                widget.set_visible(false);
-                return;
-            };
-            widget.set_visible(true);
-            if built_key.get() != tint_key() {
-                *plain.borrow_mut() = build_ladder(glyph_tint());
-                *amber.borrow_mut() = build_ladder(AMBER);
-                *red.borrow_mut() = build_ladder(RED);
-                charge_cache.borrow_mut().clear();
-                built_key.set(tint_key());
-            }
-            let plain = plain.borrow();
-            let amber = amber.borrow();
-            let red = red.borrow();
-            let charging = status == "Charging";
-            let low = status == "Discharging" && percent <= 15;
-            let name: &str = if charging {
-                "battery-charge"
-            } else if percent >= 100 {
-                "battery-full"
-            } else {
-                match (percent.clamp(0, 99)) / 10 {
-                    0 => "battery-0",
-                    1 => "battery-1",
-                    2 => "battery-2",
-                    3 => "battery-3",
-                    4 => "battery-4",
-                    5 => "battery-5",
-                    6 => "battery-6",
-                    7 => "battery-7",
-                    8 => "battery-8",
-                    _ => "battery-9",
-                }
-            };
-            // Discharging, the fill's tone follows the
-            // charge alone: red at 20%, amber at 30%,
-            // the plain tint above that. Charging shows
-            // the charge glyph with a fill painted into
-            // its shell at the same stage the discharge
-            // ladder would show, but its fill stays the
-            // plain tint at every level (his call): the
-            // warnings are for a draining battery, and
-            // the plug stays plain too.
-            let texture = if charging {
-                let stage = if percent >= 100 {
-                    10
-                } else {
-                    (percent.clamp(0, 99)) / 10
-                };
-                let cached = charge_cache.borrow().get(&stage).cloned();
-                match cached {
-                    Some(tex) => Some(tex),
-                    None => {
-                        let built =
-                            asset_texture_charge_fill(stage, glyph_tint(), glyph_tint());
-                        if let Some(tex) = &built {
-                            charge_cache.borrow_mut().insert(stage, tex.clone());
-                        }
-                        built
-                    }
-                }
-            } else if percent <= 20 {
-                red.get(name).cloned()
-            } else if percent <= 30 {
-                amber.get(name).cloned()
-            } else {
-                plain.get(name).cloned()
-            }
-            .or_else(|| plain.get(name).cloned());
-            if let Some(texture) = texture {
-                image.set_paintable(Some(&texture));
-            }
-            label.set_text(&format!("{percent}%"));
-            if low {
-                label.add_css_class("low");
-            } else {
-                label.remove_css_class("low");
-            }
-        })
-    };
-    (button, refresh)
-}
-
 /// The bar's microphone indicator, a port of the QML one: the
 /// bundled mic glyph (on / off by the default source's mute),
 /// and a click toggles that mute through wpctl, the same call
 /// the Control Center's audio code makes.
-/// The Caps Lock indicator: a small "CAPS" chip that
-/// is only visible while Caps Lock is on. Polled once
-/// a second from the LED (see crate::caps).
-pub(crate) fn build_caps_chip() -> GtkBox {
-    let chip = GtkBox::new(Orientation::Horizontal, 0);
-    chip.add_css_class("side-chip");
-    chip.set_size_request(-1, 34);
-    chip.set_valign(gtk4::Align::Center);
-    let label = Label::new(Some("CAPS"));
-    label.add_css_class("caps-label");
-    label.set_margin_start(8);
-    label.set_margin_end(8);
-    chip.append(&label);
-    chip.set_visible(crate::caps::is_on());
-    let chip_ref = chip.clone();
-    glib::timeout_add_seconds_local(1, move || {
-        let on = crate::caps::is_on();
-        if chip_ref.is_visible() != on {
-            chip_ref.set_visible(on);
-        }
-        glib::ControlFlow::Continue
-    });
-    chip
-}
-
 pub(crate) fn build_mic_button() -> (Button, Rc<dyn Fn()>) {
     let button = Button::new();
     button.add_css_class("flat-btn");
@@ -467,14 +432,19 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
     let widget = GtkBox::new(Orientation::Horizontal, 0);
     widget.set_valign(gtk4::Align::Center);
 
-    // Glyph sizes from the QML cluster: Wi-Fi 23, Bluetooth 19,
-    // volume 21 (all three sat at a too-small 17 before).
-    let wifi = Image::from_icon_name("network-wireless-symbolic");
+    // Glyph sizes: the Wi-Fi mark is 22x19 logical,
+    // the volume mark 22x18. The battery sits a touch
+    // shorter so its solid fill does not outweigh its
+    // neighbours: 30x16 logical with its reserved
+    // bolt slot, so its pixel size is the long side.
+    let wifi = Image::new();
     wifi.set_pixel_size(23);
-    let bluetooth = Image::new();
-    bluetooth.set_pixel_size(19);
+    wifi.set_valign(gtk4::Align::Center);
     let volume = Image::new();
-    volume.set_pixel_size(21);
+    volume.set_pixel_size(22);
+    let battery = Image::new();
+    battery.set_pixel_size(30);
+    battery.set_valign(gtk4::Align::Center);
 
     // Persistent-feature indicators: glyphs for the Control
     // Center toggles that stay on (Caffeine, Mirror, Night
@@ -535,7 +505,12 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
         // finished growing into its new width; the animation
         // driver fades it in at the end.
         img.set_opacity(0.0);
-        if let Some(tex) = asset_texture_fitted(name) {
+        let tex = if name == "coffee" {
+            caffeine_texture(None)
+        } else {
+            asset_texture_fitted(name)
+        };
+        if let Some(tex) = tex {
             img.set_paintable(Some(&tex));
         }
         let full = img.measure(gtk4::Orientation::Horizontal, -1).1;
@@ -721,85 +696,144 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
     // moment they happen, states included, no probing.
     crate::control_center::set_persistent_hook(apply_indicators);
 
-    bluetooth.set_margin_start(6);
     volume.set_margin_start(6);
+    battery.set_margin_start(6);
     widget.append(&wifi);
-    widget.append(&bluetooth);
     widget.append(&volume);
+    widget.append(&battery);
 
-    // The Bluetooth and volume ladders, and beside them
-    // the Wi-Fi set: the Wi-Fi glyphs' shapes come from
-    // the icon theme's symbolic set, but they are baked
-    // with the palette's icon colour like everything
-    // else in the pill. All of it sits behind RefCells
-    // so a palette move re-bakes the lot.
-    const CLUSTER_NAMES: [&str; 8] = [
-        "bluetooth-off",
-        "bluetooth-on",
-        "bluetooth-signal",
-        "bluetooth-connect",
-        "volume-off",
-        "volume-low",
-        "volume-medium",
-        "volume-high",
+    // The volume ladder, and beside it
+    // the Wi-Fi set: both are the shell's own marks
+    // (see assets::volume_texture and
+    // assets::wifi_texture), baked with the palette's
+    // icon colour like everything else in the pill.
+    // All of it sits behind RefCells so a palette
+    // move re-bakes the lot.
+    const WIFI_STATES: [(&str, WifiState); 7] = [
+        ("wifi-disabled", WifiState::Disabled),
+        ("wifi-offline", WifiState::Offline),
+        ("wifi-excellent", WifiState::Excellent),
+        ("wifi-good", WifiState::Good),
+        ("wifi-ok", WifiState::Ok),
+        ("wifi-weak", WifiState::Weak),
+        ("wifi-none", WifiState::None),
     ];
-    // The Wi-Fi set is drawn for the shell (a dot
-    // under three arcs, the inactive arcs dimmed),
-    // replacing the icon theme's wireless glyphs.
-    const WIFI_NAMES: [&str; 7] = [
-        "wifi-disabled",
-        "wifi-offline",
-        "wifi-excellent",
-        "wifi-good",
-        "wifi-ok",
-        "wifi-weak",
-        "wifi-none",
-    ];
-    let textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
-        CLUSTER_NAMES
+    let bake_wifi_textures = || {
+        WIFI_STATES
             .iter()
-            .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
-            .collect(),
-    ));
-    let wifi_textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> = Rc::new(RefCell::new(
-        WIFI_NAMES
-            .iter()
-            .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-            .collect(),
-    ));
+            .filter_map(|(name, state)| {
+                wifi_texture(*state, None).map(|t| (*name, t))
+            })
+            .collect::<HashMap<&'static str, gdk::Texture>>()
+    };
+    // The volume ladder is the redesigned solid
+    // speaker (see assets::volume_texture), baked
+    // per band like the glyphs it replaces.
+    let textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> =
+        Rc::new(RefCell::new(bake_volume_textures()));
+    let wifi_textures: Rc<RefCell<HashMap<&'static str, gdk::Texture>>> =
+        Rc::new(RefCell::new(bake_wifi_textures()));
     let built_key = Rc::new(Cell::new(tint_key()));
+
+    // The speaker's own refresh, split out of the
+    // cluster refresh so the audio watcher can poke
+    // just it: one wpctl read, and a repaint only
+    // when the band or the palette actually moved.
+    let volume_built_key = Rc::new(Cell::new(tint_key()));
+    let last_volume: Rc<Cell<Option<&'static str>>> =
+        Rc::new(Cell::new(None));
+    let refresh_volume: Rc<dyn Fn()> = {
+        let volume = volume.clone();
+        let textures = textures.clone();
+        Rc::new(move || {
+            let rebaked = volume_built_key.get() != tint_key();
+            if rebaked {
+                *textures.borrow_mut() = bake_volume_textures();
+                volume_built_key.set(tint_key());
+            }
+            let name = volume_band(
+                cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                    .as_deref(),
+            );
+            if !rebaked && last_volume.get() == Some(name) {
+                return;
+            }
+            last_volume.set(Some(name));
+            if let Some(texture) = textures.borrow().get(name) {
+                volume.set_paintable(Some(texture));
+            }
+        })
+    };
+
+    // The battery icon's own refresh: repaint only
+    // when the charge, the charging state or the
+    // palette actually moved,
+    // so the slow poll costs a sysfs read and
+    // nothing else. The glyph always shows in
+    // the pill; there is no toggle for it.
+    let battery_state: Rc<
+        RefCell<Option<(i32, bool, bool, (crate::theme::Rgb, crate::theme::Rgb))>>,
+    > =
+        Rc::new(RefCell::new(None));
+    let battery_refresh: Rc<dyn Fn()> = {
+        let battery = battery.clone();
+        Rc::new(move || {
+            let reading = read_battery();
+            let (percent, charging) = match &reading {
+                Some((percent, status)) => (*percent, status == "Charging"),
+                None => (0, false),
+            };
+            let show = reading.is_some();
+            let key = (percent, charging, show, tint_key());
+            if *battery_state.borrow() == Some(key)
+                && battery.is_visible() == show
+            {
+                return;
+            }
+            *battery_state.borrow_mut() = Some(key);
+            battery.set_visible(show);
+            if show {
+                if let Some(tex) =
+                    battery_texture(percent, charging)
+                {
+                    battery.set_paintable(Some(&tex));
+                }
+            }
+        })
+    };
+    battery_refresh();
 
     // Handles for the bar's orientation pass, cloned
     // before the refresh closure takes the originals.
-    let bluetooth_out = bluetooth.clone();
     let wifi_out = wifi.clone();
     let volume_out = volume.clone();
+    let battery_out = battery.clone();
+    let battery_refresh_main = battery_refresh.clone();
+    let refresh_volume_main = refresh_volume.clone();
     let refresh_indicators_main = refresh_indicators.clone();
     let refresh: Rc<dyn Fn()> = Rc::new(move || {
         if built_key.get() != tint_key() {
-            *textures.borrow_mut() = CLUSTER_NAMES
-                .iter()
-                .filter_map(|name| asset_texture(name).map(|t| (*name, t)))
-                .collect();
-            *wifi_textures.borrow_mut() = WIFI_NAMES
-                .iter()
-                .filter_map(|n| asset_texture(n).map(|t| (*n, t)))
-                .collect();
+            *textures.borrow_mut() = bake_volume_textures();
+            *wifi_textures.borrow_mut() = bake_wifi_textures();
             for (img, name) in ind_images.iter().zip([
                 "coffee",
                 "display-mode",
                 "moon",
                 "bell-off",
             ]) {
-                if let Some(tex) = asset_texture_fitted(name) {
+                let tex = if name == "coffee" {
+                    caffeine_texture(None)
+                } else {
+                    asset_texture_fitted(name)
+                };
+                if let Some(tex) = tex {
                     img.set_paintable(Some(&tex));
                 }
             }
             built_key.set(tint_key());
         }
-        let textures = textures.borrow();
         let wifi_textures = wifi_textures.borrow();
-        // Wi-Fi: bundled glyph by radio, connection and
+        // Wi-Fi: the shell's mark by radio, connection and
         // signal level; the glyph itself carries the
         // dimming for the off and unconnected states.
         let radio_on = cmd_out("nmcli", &["radio", "wifi"]).as_deref() == Some("enabled");
@@ -830,61 +864,21 @@ pub(crate) fn build_status_cluster() -> StatusCluster {
             }
         }
 
-        // Bluetooth: the glyph itself carries the state.
-        let powered = cmd_out("bluetoothctl", &["show"])
-            .map(|out| out.contains("Powered: yes"))
-            .unwrap_or(false);
-        // A connected device takes the connect glyph, as in the
-        // QML cluster (the signal glyph there means scanning,
-        // which this cluster does not track).
-        let bt_name = if !powered {
-            "bluetooth-off"
-        } else if cmd_out("bluetoothctl", &["devices", "Connected"])
-            .map(|out| !out.is_empty())
-            .unwrap_or(false)
-        {
-            "bluetooth-connect"
-        } else {
-            "bluetooth-on"
-        };
-        if let Some(texture) = textures.get(bt_name) {
-            bluetooth.set_paintable(Some(texture));
-        }
-
-        // Volume: level bands and mute, as in the QML cluster.
-        let vol_name = match cmd_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-            Some(out) => {
-                let level = out
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .unwrap_or(0.0);
-                let pct = (level * 100.0) as i32;
-                if out.contains("MUTED") || pct <= 0 {
-                    "volume-off"
-                } else if pct < 34 {
-                    "volume-low"
-                } else if pct < 67 {
-                    "volume-medium"
-                } else {
-                    "volume-high"
-                }
-            }
-            None => "volume-off",
-        };
-        if let Some(texture) = textures.get(vol_name) {
-            volume.set_paintable(Some(texture));
-        }
+        drop(wifi_textures);
+        refresh_volume_main();
+        battery_refresh_main();
         refresh_indicators_main();
     });
 
     StatusCluster {
         widget,
         refresh,
+        refresh_volume,
         refresh_indicators,
         wifi: wifi_out,
-        bluetooth: bluetooth_out,
         volume: volume_out,
+        battery: battery_out,
+        battery_refresh,
         orient_rec,
     }
 }
@@ -1076,4 +1070,40 @@ pub(crate) fn start_battery_alerts(app: &gtk4::Application) {
         check();
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audio_event_relevant, volume_band};
+
+    #[test]
+    fn volume_bands_follow_wpctl() {
+        assert_eq!(volume_band(Some("Volume: 0.70")), "volume-high");
+        assert_eq!(volume_band(Some("Volume: 0.60")), "volume-high");
+        assert_eq!(volume_band(Some("Volume: 0.59")), "volume-medium");
+        assert_eq!(volume_band(Some("Volume: 0.50")), "volume-medium");
+        assert_eq!(volume_band(Some("Volume: 0.20")), "volume-low");
+        assert_eq!(volume_band(Some("Volume: 0.00")), "volume-off");
+        assert_eq!(
+            volume_band(Some("Volume: 0.70 [MUTED]")),
+            "volume-off"
+        );
+        assert_eq!(volume_band(None), "volume-off");
+    }
+
+    #[test]
+    fn audio_events_filter_to_speaker() {
+        assert!(audio_event_relevant("Event 'change' on sink #59"));
+        assert!(audio_event_relevant("Event 'change' on server"));
+        assert!(audio_event_relevant("Event 'new' on sink #60"));
+        assert!(!audio_event_relevant(
+            "Event 'change' on sink-input #123"
+        ));
+        assert!(!audio_event_relevant(
+            "Event 'change' on source #58"
+        ));
+        assert!(!audio_event_relevant(
+            "Event 'change' on client #2402"
+        ));
+    }
 }

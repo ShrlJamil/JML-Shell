@@ -5,8 +5,9 @@
 //! compositor owns the lock state, and the LED file is
 //! the one place a shell can read it back without a
 //! keyboard grab. Reading it is a tiny file read, so
-//! the bar polls it once a second — cheap enough that
-//! no event machinery is warranted.
+//! the OSD watcher polls it a few times a second —
+//! cheap enough that no event machinery is warranted,
+//! and fast enough that the Caps OSD feels instant.
 
 use std::cell::RefCell;
 use std::path::PathBuf;

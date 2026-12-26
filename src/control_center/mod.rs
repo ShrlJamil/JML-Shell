@@ -172,6 +172,18 @@ pub(crate) fn glyph_bytes(name: &str) -> Option<&'static [u8]> {
         "left-arrow" => include_bytes!("../../assets/left-arrow-svgrepo-com.svg"),
         "right-arrow" => include_bytes!("../../assets/right-arrow-svgrepo-com.svg"),
         "down-arrow" => include_bytes!("../../assets/down-arrow-svgrepo-com.svg"),
+        "bluetooth-on" => include_bytes!("../../assets/bluetooth-on-svgrepo-com.svg"),
+        "bluetooth-off" => include_bytes!("../../assets/bluetooth-off-svgrepo-com.svg"),
+        "bluetooth-connect" => {
+            include_bytes!("../../assets/bluetooth-connect-svgrepo-com.svg")
+        }
+        "bluetooth-signal" => {
+            include_bytes!("../../assets/bluetooth-signal-svgrepo-com.svg")
+        }
+        "tray-chevron-up" => include_bytes!("../../assets/chevron-up.svg"),
+        "tray-chevron-down" => include_bytes!("../../assets/chevron-down.svg"),
+        "tray-chevron-left" => include_bytes!("../../assets/chevron-left.svg"),
+        "tray-chevron-right" => include_bytes!("../../assets/chevron-right.svg"),
         _ => return None,
     };
     Some(bytes)
@@ -285,16 +297,6 @@ fn themed_image(names: &[&str], size: i32, css_class: &str) -> Image {
     let image = Image::new();
     image.set_pixel_size(size);
     image
-}
-
-fn set_themed(image: &Image, names: &[&str]) {
-    let theme = icon_theme();
-    for name in names {
-        if theme.has_icon(name) {
-            image.set_icon_name(Some(name));
-            return;
-        }
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -1266,21 +1268,29 @@ fn rebuild_wifi_list(ui: &Rc<Ui>) {
     for net in &nets {
         let row = list_row();
         let band = if net.active || net.signal >= 75 {
-            "network-wireless-signal-excellent-symbolic"
+            crate::assets::WifiState::Excellent
         } else if net.signal >= 50 {
-            "network-wireless-signal-good-symbolic"
+            crate::assets::WifiState::Good
         } else if net.signal >= 25 {
-            "network-wireless-signal-ok-symbolic"
+            crate::assets::WifiState::Ok
         } else if net.signal > 0 {
-            "network-wireless-signal-weak-symbolic"
+            crate::assets::WifiState::Weak
         } else {
-            "network-wireless-signal-none-symbolic"
+            crate::assets::WifiState::None
         };
-        let img = themed_image(
-            &[band, "network-wireless-symbolic"],
-            20,
-            if net.active { "qs-ic" } else { "qs-ic-muted" },
-        );
+        let theme = load_theme();
+        let img = Image::new();
+        if let Some(tex) = crate::assets::wifi_texture(
+            band,
+            Some(if net.active {
+                theme.icon
+            } else {
+                theme.text_muted
+            }),
+        ) {
+            img.set_paintable(Some(&tex));
+        }
+        img.set_pixel_size(20);
         img.set_valign(gtk4::Align::Center);
         row.append(&img);
 
@@ -1518,10 +1528,21 @@ fn rebuild_bt_list(ui: &Rc<Ui>) {
     }
     for dev in &devs {
         let row = list_row();
-        let img = themed_image(
-            &["bluetooth-symbolic", "bluetooth"],
+        let theme = load_theme();
+        let img = glyph_image(
+            if dev.connected {
+                "bluetooth-connect"
+            } else if dev.paired {
+                "bluetooth-on"
+            } else {
+                "bluetooth-signal"
+            },
+            if dev.connected {
+                theme.icon
+            } else {
+                theme.text_muted
+            },
             20,
-            if dev.connected { "qs-ic" } else { "qs-ic-muted" },
         );
         img.set_valign(gtk4::Align::Center);
         row.append(&img);
@@ -1755,16 +1776,6 @@ fn rebuild_current_list(ui: &Rc<Ui>) {
     }
 }
 
-fn set_icon_state(img: &Image, on: bool) {
-    if on {
-        img.remove_css_class("qs-ic");
-        img.add_css_class("qs-ic-on");
-    } else {
-        img.remove_css_class("qs-ic-on");
-        img.add_css_class("qs-ic");
-    }
-}
-
 fn set_tile(ui: &Ui, key: &str, on: bool, glyph_name: &'static str) {
     let Some(tile) = ui.tiles.get(key) else { return };
     let t = ui.theme.borrow();
@@ -1774,7 +1785,12 @@ fn set_tile(ui: &Ui, key: &str, on: bool, glyph_name: &'static str) {
         tile.btn.remove_css_class("on");
     }
     let tint = if on { t.on_active } else { t.icon };
-    if let Some(tex) = glyph(glyph_name, tint) {
+    let tex = if glyph_name == "coffee" {
+        crate::assets::caffeine_texture(Some(tint))
+    } else {
+        glyph(glyph_name, tint)
+    };
+    if let Some(tex) = tex {
         tile.img.set_paintable(Some(&tex));
     }
 }
@@ -1803,11 +1819,19 @@ fn refresh_widgets(ui: &Ui) {
     } else {
         ui.wifi.circle.remove_css_class("on");
     }
-    set_themed(
-        &ui.wifi.circle_img,
-        &["network-wireless-symbolic", "network-wireless"],
-    );
-    set_icon_state(&ui.wifi.circle_img, sys.wifi_on);
+    if let Some(tex) = crate::assets::wifi_texture(
+        if sys.wifi_on {
+            crate::assets::WifiState::Excellent
+        } else {
+            crate::assets::WifiState::Disabled
+        },
+        Some(if sys.wifi_on { t.on_active } else { t.icon }),
+    ) {
+        // Narrower canvas than the other hero glyphs:
+        // 23 wide keeps the same optical height.
+        ui.wifi.circle_img.set_pixel_size(23);
+        ui.wifi.circle_img.set_paintable(Some(&tex));
+    }
     ui.wifi.sub.set_text(if !sys.wifi_on {
         "Off"
     } else if !sys.ssid.is_empty() {
@@ -1822,8 +1846,19 @@ fn refresh_widgets(ui: &Ui) {
     } else {
         ui.bt.circle.remove_css_class("on");
     }
-    set_themed(&ui.bt.circle_img, &["bluetooth-symbolic", "bluetooth"]);
-    set_icon_state(&ui.bt.circle_img, sys.bt_on);
+    // The prepared dynamic set: crossed glyph when off,
+    // plain when on, connect dots when a device is linked.
+    let bt_glyph = if !sys.bt_on {
+        "bluetooth-off"
+    } else if !sys.bt_connected_name.is_empty() {
+        "bluetooth-connect"
+    } else {
+        "bluetooth-on"
+    };
+    if let Some(tex) = glyph(bt_glyph, if sys.bt_on { t.on_active } else { t.icon }) {
+        ui.bt.circle_img.set_pixel_size(24);
+        ui.bt.circle_img.set_paintable(Some(&tex));
+    }
     ui.bt.sub.set_text(if !sys.bt_on {
         "Off"
     } else if !sys.bt_connected_name.is_empty() {
@@ -1876,18 +1911,18 @@ fn refresh_widgets(ui: &Ui) {
         format!("{}%", sys.vol)
     };
     ui.sound_val.set_text(&sound_text);
-    let sound_glyph = if sys.muted || sys.vol <= 0 {
-        "volume-off"
+    let sound_level: u8 = if sys.muted || sys.vol <= 0 {
+        0
     } else if sys.vol < 34 {
-        "volume-low"
-    } else if sys.vol < 67 {
-        "volume-medium"
+        1
+    } else if sys.vol < 60 {
+        2
     } else {
-        "volume-high"
+        3
     };
-    if let Some(tex) = glyph(
-        sound_glyph,
-        if sys.muted { t.text_muted } else { t.icon },
+    if let Some(tex) = crate::assets::volume_texture(
+        sound_level,
+        Some(if sys.muted { t.text_muted } else { t.icon }),
     ) {
         ui.sound_img.set_paintable(Some(&tex));
     }
@@ -3541,6 +3576,19 @@ pub fn build_control_center(app: &Application) -> ControlCenter {
     ];
     for (i, (key, label)) in tile_defs.iter().enumerate() {
         let tile = quick_tile(label);
+        if *key == "caffeine" {
+            // The mug is a wide mark on its square
+            // canvas, so at the shared 30px its content
+            // stood shorter than the other tiles' and
+            // read as floating high. 36px brings the
+            // content to their height; the margins give
+            // the 6px back so the icon centre and the
+            // label stay exactly where the other
+            // tiles have them.
+            tile.img.set_pixel_size(36);
+            tile.img.set_margin_top(10);
+            tile.label.set_margin_top(3);
+        }
         grid.attach(&tile.btn, (i % 4) as i32, (i / 4) as i32, 1, 1);
         tiles.insert(key, tile);
     }
